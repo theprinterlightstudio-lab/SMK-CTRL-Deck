@@ -102,6 +102,7 @@ static struct {
     uint8_t st_ok;                                      /* the titles' record was there and whole */
     uint32_t saves, fails;
     uint8_t page, dn, used;                             /* the page shown; PATCH held, something done while held */
+    uint8_t lastp;                                      /* the pad last pressed on this page + 1 (0 none): framed */
     uint32_t dn_ms;
     uint8_t kv[AM_PP_PAGES][AM_PP_KNOBS];               /* AM_KT_CC knobs' values */
     uint16_t latch[AM_PP_PAGES];                        /* TOGGLE pads on */
@@ -547,6 +548,7 @@ static void am_pp_goto(uint32_t pg)
         am_pp_abs(0, apt.ax, apt.ay);
     apt.page = (uint8_t)(pg % AM_PP_PAGES);
     apt.last_ms = 0;
+    apt.lastp = 0;
     am_mouse_sel_up(7, apt.page);                       /* (the helper's editor: this page) */
     am.dirty |= AM_D_HEAD | AM_D_CARDS | AM_D_STRIP | AM_D_PADS | AM_D_FOOT;
 }
@@ -605,6 +607,7 @@ static void am_pp_pad(uint32_t p, uint32_t vel)
             return;
         apt.held |= (uint16_t)(1u << p);
         apt.held_pg[p] = (uint8_t)pg;
+        apt.lastp = (uint8_t)(p + 1u);
         am_mouse_sel_up(5, pg * AM_PP_PADS + p);
     } else {
         if (!((apt.held >> p) & 1u))
@@ -659,7 +662,7 @@ static void am_pp_pad(uint32_t p, uint32_t vel)
     }
     if (vel && q->t)
         am_pp_fired(p, q);
-    am.dirty |= AM_D_PADS;
+    am.dirty |= AM_D_PADS | AM_D_CARDS;                 /* (the screen's pad cards too, am_ui.c am_draw_patch) */
 }
 static void am_pp_knob(uint32_t i, int32_t d)
 {

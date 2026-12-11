@@ -3,6 +3,7 @@
  * header black and the footer a dark red band, each with a red rule):
  *    0 ..  21  header: ARBI MIDI, MIDI activity, the page and bank (MIDI CTRL: "KNOBS B") or the personality (yellow)
  *   22 .. 190  the body: the 2 x 4 knob cards (am_knob.c: the BANNER metal knob), K1..K4 on top, K5..K8 below; or
+ *              a PATCH page (two thin knob rows, the 16 pads under them: am_draw_patch); or
  *              the fader page (4 vertical faders); or the DAW personality's message
  *  192 .. 221  the strip: learn; the program number; the 4 horizontal faders (a fader moved on the knob grid); or the
  *              last note and its velocity (3+ notes held: the chord's name) with a 37-key keyboard, the keys held lit
@@ -1120,6 +1121,110 @@ static void am_draw_padpage(void)
     }
 }
 
+/* ---- the PATCH pages (MIDI CTRL): the 8 knobs as two thin rows (K1..K4, K5..K8: the label, the value top right,
+ * the title or what it does) and the page's 16 pads under them, two rows of 8 as on the SMK. A pad card is in the
+ * colour its LED shows (am_pp_pad_led: its colour, white while held or on, the page map while PATCH is held), dark
+ * when empty; the pad last pressed framed white. A row is drawn only when what it shows changed. ---- */
+#define AM_PPK_Y 23                                     /* knob rows: y 23 and 58, 34 high */
+#define AM_PPK_H 34
+#define AM_PPP_Y 96                                     /* pad rows: y 96 and 144, 48 high (the card 44, its frame) */
+#define AM_PPP_H 48
+typedef struct {
+    uint8_t rgb[3], sel;
+    char n[AM_PP_TN + 1];
+} am_ppshow_t;
+static am_card_t am_ppk_shown[8];
+static am_ppshow_t am_ppp_shown[16];
+static uint8_t am_pp_shown_ok;                          /* bit per row: the knob rows 0, 1; the pad rows 2, 3 */
+static void am_pp_view(uint32_t p, am_ppshow_t *s)
+{
+    memset(s, 0, sizeof *s);
+    am_pp_pad_led(p, s->rgb);
+    s->sel = (uint8_t)(!apt.dn && apt.lastp == p + 1u);
+    if (!apt.dn)
+        am_pp_title(apt.page, p, s->n);
+}
+static void am_draw_pp_knobs(uint32_t r, const am_card_t *c)
+{
+    uint32_t k;
+    cv_begin(240, AM_PPK_H, T_BG);
+    for (k = 0; k < 4u; k++) {
+        uint32_t i = r * 4u + k;
+        const am_card_t *q = &c[i];
+        int32_t x = AM_CARD_X(k), w = AM_CARD_W;
+        int hot = q->hot && !q->dim;
+        uint16_t bg = hot ? BK_COL[i & 3u] : T_SURF;
+        uint16_t lc = q->dim ? T_DIM : hot ? RGB(0, 0, 0) : T_MID;
+        uint16_t vc = q->dim ? T_DIM : hot ? RGB(0, 0, 0) : RGB(250, 250, 250);
+        uint16_t mc = q->dim ? T_DIM : hot ? RGB(0, 0, 0) : q->title[0] ? (q->tcol ? q->tcol : BK_COL[i & 3u]) : UX_NAME;
+        const char *s = q->title[0] ? q->title : q->val;
+        const aafont_t *f = text_w(&AF_M, s) <= w - 4 ? &AF_M : &AF_S;
+        char t[16];
+        text_fit(t, sizeof t, s, f, w - 4);
+        cv_rect(x, 0, w, AM_PPK_H, bg);
+        cv_text(x + 4, 4 - AF_S_CAP_Y, &AF_S, q->label, lc);
+        if (q->unit[0])
+            cv_text(x + w - 4 - text_w(&AF_S, q->unit), 4 - AF_S_CAP_Y, &AF_S, q->unit, vc);
+        cv_text_in(x, 19 - (f == &AF_M ? AF_M_CAP_Y : AF_S_CAP_Y), w, f, t, mc, bg);
+        cv_frame(x, 0, w, AM_PPK_H, T_LINE);
+    }
+    cv_blit(0, (uint32_t)(AM_PPK_Y + (AM_PPK_H + 1) * (int32_t)r));
+}
+static void am_draw_pp_pads(uint32_t r, const am_ppshow_t *v)
+{
+    uint32_t c;
+    cv_begin(240, AM_PPP_H, T_BG);
+    for (c = 0; c < 8u; c++) {
+        uint32_t q = r * 8u + c;
+        int32_t x = 2 + 30 * (int32_t)c;
+        int on = v[q].rgb[0] | v[q].rgb[1] | v[q].rgb[2];
+        uint16_t col = on ? RGB(v[q].rgb[0], v[q].rgb[1], v[q].rgb[2]) : T_SURF;
+        uint16_t tc = on ? RGB(0, 0, 0) : T_MID;
+        char n[4];
+        cv_rect(x, 2, 26, AM_PPP_H - 4, col);
+        if (v[q].sel) {
+            cv_frame(x - 2, 0, 30, AM_PPP_H, RGB(250, 250, 250));
+            cv_frame(x - 1, 1, 28, AM_PPP_H - 2, RGB(250, 250, 250));
+        }
+        fmt_int(n, (int32_t)q + 1);
+        cv_text(x + 13 - text_w(&AF_S, n) / 2, 2 + CAP_IN(S, 28), &AF_S, n, tc);
+        if (v[q].n[0]) {                                /* a title: its first characters that fit */
+            char tt[AM_PP_TN + 1];
+            uint32_t k;
+            str_cpy(tt, v[q].n, sizeof tt);
+            for (k = str_len(tt); k > 1u && text_w(&AF_S, tt) > 24; k--)
+                tt[k - 1u] = 0;
+            cv_text(x + 13 - text_w(&AF_S, tt) / 2, 2 + 24 + CAP_IN(S, 16), &AF_S, tt, tc);
+        }
+    }
+    cv_blit(0, (uint32_t)(AM_PPP_Y + AM_PPP_H * (int32_t)r));
+}
+static void am_draw_patch(int all)
+{
+    am_card_t now[8];
+    am_ppshow_t v[16];
+    uint32_t r, i;
+    am_pp_cards(now);
+    for (i = 0; i < 16u; i++)
+        am_pp_view(i, &v[i]);
+    for (r = 0; r < 2u; r++) {
+        int same = !all && ((am_pp_shown_ok >> r) & 1u);
+        for (i = r * 4u; same && i < r * 4u + 4u; i++)
+            same = am_card_same(&now[i], &am_ppk_shown[i]);
+        if (!same) {
+            am_draw_pp_knobs(r, now);
+            for (i = r * 4u; i < r * 4u + 4u; i++)
+                am_ppk_shown[i] = now[i];
+            am_pp_shown_ok |= (uint8_t)(1u << r);
+        }
+        if (all || !((am_pp_shown_ok >> (2u + r)) & 1u) || memcmp(&v[r * 8u], &am_ppp_shown[r * 8u], 8u * sizeof v[0])) {
+            am_draw_pp_pads(r, v);
+            memcpy(&am_ppp_shown[r * 8u], &v[r * 8u], 8u * sizeof v[0]);
+            am_pp_shown_ok |= (uint8_t)(4u << r);
+        }
+    }
+}
+
 /* ---- Mouse Mode, fader 3 / 4 moved: the volume alone on the whole screen (BANNER style) until AM_VOL_SHOW_MS
  * without a move: "SYSTEM VOL" / "INPUT VOL", the level big, a horizontal fader (the fill the level, the cap where
  * the fader stands: grey and the level marked in yellow until it takes over), what is going on under it. Drawn as two
@@ -1267,6 +1372,14 @@ static void am_ui_frame(void)
         }
         if (d & (AM_D_CARDS | AM_D_BODY))
             am_draw_faders((d & AM_D_BODY) != 0);
+    } else if (am.pers == AM_P_DUMB && am.page == AM_PG_PATCH) {
+        if (d & AM_D_BODY) {
+            lcd_fill(0, AM_HEAD_H, 240, AM_STRIP_Y - AM_HEAD_H, T_BG);
+            am_shown_ok = 0;                            /* (the knob cards: drawn again when back) */
+            am_pp_shown_ok = 0;
+        }
+        if (d & (AM_D_CARDS | AM_D_BODY | AM_D_PADS))  /* (the pad cards follow the LEDs: AM_D_PADS too) */
+            am_draw_patch((d & AM_D_BODY) != 0);
     } else if (d & (AM_D_CARDS | AM_D_BODY)) {
         if (d & AM_D_BODY)
             lcd_fill(0, AM_HEAD_H, 240, AM_STRIP_Y - AM_HEAD_H, T_BG);

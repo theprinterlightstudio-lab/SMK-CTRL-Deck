@@ -4194,10 +4194,20 @@ int main(int argc, char **argv)
         }
         redraw();
         dump("patch_page");
+        /* the screen: two thin knob rows (K1 at y 23), the 16 pads under them (row 1 at y 96): P1 in its LED colour,
+         * P6 (empty) dark, nothing framed yet */
+        {
+            uint8_t c0[3];
+            am_pp_pad_led(0, c0);
+            CHECK(fb[100 * 240 + 4] == RGB(c0[0], c0[1], c0[2]) && fb[100 * 240 + 154] == T_SURF &&
+                  fb[150 * 240 + 4] == T_SURF && fb[25 * 240 + 5] == T_SURF && fb[97 * 240 + 0] == T_BG);
+        }
         /* P1: CC 20 127 on ARBI KEYS ch 3; let go: 0 */
         nsent = 0;
         ev(AM_EV_PAD, 0, 100);
         CHECK(nsent == 1 && CBL(0) == AM_CBL_KEYS && PST(0) == 0xB2 && PD1(0) == 20 && PD2(0) == 127);
+        frame();                                        /* (only what changed: P1 white while held, framed) */
+        CHECK(fb[100 * 240 + 4] == RGB(240, 240, 240) && fb[97 * 240 + 0] == RGB(250, 250, 250) && apt.lastp == 1);
         CHECK(strncmp(apt.last, "P1 VOL UP  CC 20", 16) == 0);
         ev(AM_EV_PAD, 0, 0);
         CHECK(nsent == 2 && PD2(1) == 0);
@@ -4247,6 +4257,9 @@ int main(int argc, char **argv)
         ev(AM_EV_PAD, 1, 100);
         redraw();
         CHECK(padled_rgb[1] == 0xF0F0F0u);
+        CHECK(fb[100 * 240 + 34] == RGB(240, 240, 240) && fb[97 * 240 + 30] == RGB(250, 250, 250) &&
+              fb[97 * 240 + 0] == T_BG);                /* (P2 held and framed; P1 no longer) */
+        dump("patch_pads_held");
         /* leaving with a key held: let go */
         am_hq_r = am_hq_w;
         press(AM_B_KNOB_BANK);

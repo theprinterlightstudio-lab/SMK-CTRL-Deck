@@ -501,7 +501,11 @@ page; KNOB / FADER BANK leave. DAW MODE keeps its own meaning for these buttons.
   CW / CCW MIDI, or CW / CCW HOTKEY.
 - The screen:
   - The header shows "PATCH n", or the page's name in its colour.
-  - Each knob card shows its title and what it does.
+  - The 8 knob cards are two thin rows (K1..K4, K5..K8): the label, its value top right (a CC knob's value, CW),
+    and its title, or what it does in yellow. A knob being turned lights in its colour.
+  - Under them, the page's 16 pads as cards, two rows of 8 as on the SMK, with their number and title. Each card is
+    the colour its LED shows (white while held or toggled on, dark when empty; the page map while PATCH is held),
+    and the pad last pressed is framed white.
   - The strip shows the last pad used (for 3 s), or the help while PATCH is held.
   - The pads light in their colour when set, white while held or toggled on, and stay dark when empty.
 - USB: the HID interface gains two reports.
@@ -600,7 +604,7 @@ other tabs keep the SMK CTRL Deck layout.
 - The record lives in 0xF2000..0xF3FFF, the top two sectors of the SMK map's free window. ARBI MPE uses only
   0xEB000..0xECFFF of that window, so both firmwares keep their own settings. Four records fit a sector; the two
   sectors take turns, with one erase per 4 saves.
-- Host test: `firmware/arbi_midi/test/run.sh`, run after `./build-arbi-midi.sh`. It covers 1087 checks and writes the screens
+- Host test: `firmware/arbi_midi/test/run.sh`, run after `./build-arbi-midi.sh`. It covers 1090 checks and writes the screens
   to `build/arbi-midi/screens/`.
 ## Files
 
