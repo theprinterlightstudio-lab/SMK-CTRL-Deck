@@ -14,7 +14,7 @@ showed and, for MIDI, what a MIDI monitor (MIDI-OX, Protokol) received.
 
 - [ ] The stock SMK-37 Elite package and the manufacturer's updater are on this PC (the way back).
 - [ ] Note what the unit runs now (stock, ARBI MPE 1, ...) so you can put it back.
-- [ ] `pip3 install mido python-rtmidi` (for `tools/fm1_install.py`).
+- [ ] `py -m pip install mido python-rtmidi` (for `tools/fm1_install.py`).
 - [ ] Install the Deck built here: `tools/arbi-mouse-helper/install-helper.bat`. The installed deck3 is older than the
       firmware and drops the ports and channels on some GLOBAL updates. (The Start Menu shortcut "SMK CTRL Deck"
       currently points to a missing folder; the install recreates it.)
@@ -22,7 +22,7 @@ showed and, for MIDI, what a MIDI monitor (MIDI-OX, Protokol) received.
 
 ## 1. Install and boot
 
-- [ ] `python3 tools/fm1_install.py build/arbi-midi-smk37-elite.fwsc` finishes; the keyboard restarts.
+- [ ] `py toolsm1_install.py buildrbi-midi-smk37-elite.fwsc` finishes; the keyboard restarts.
 - [ ] The screen shows ARBI MIDI's knob grid (black header, 2 × 4 knob cards, red footer). No flicker, no garbled text.
 - [ ] Power off and on: it boots the same way (two failed boots in a row would enter UBOOT instead).
 
@@ -30,7 +30,7 @@ showed and, for MIDI, what a MIDI monitor (MIDI-OX, Protokol) received.
 
 - [ ] Hold OCTAVE- + OCTAVE+ for 5 s: the unit enters UBOOT, and the manufacturer's updater sees it.
 - [ ] With the manufacturer's updater, install the stock package; the unit boots stock firmware.
-- [ ] From stock, `python3 tools/fm1_install.py build/arbi-midi-smk37-elite.fwsc` again; it boots ARBI MIDI.
+- [ ] From stock, `py toolsm1_install.py buildrbi-midi-smk37-elite.fwsc` again; it boots ARBI MIDI.
       (`fm1_install.py` talks to a running firmware, not to UBOOT.)
 
 If either step fails, stop and go back to the firmware you noted in section 0.
