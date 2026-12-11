@@ -1,0 +1,771 @@
+// ARBI Mouse Helper, stage 2p: the SMK-37's PATCH pages (MIDI CTRL). 16 pages, each 16 pads and 8 knobs; what each does
+// is set here and kept in Documents\SMK37_Mouse\patch.ini (the master copy: the SMK gets it at every link when it
+// differs), the 8-character slot titles too (the SMK keeps a copy, PP_INFO_UP's CRC says when it lost them).
+//   firmware/arbi_midi/am_patch.c (the engine), am_hid.h (AM_VH_PP_*), keyboard and absolute pointer: HID IDs 3 / 4.
+// Built with ArbiMouseHelper.cs (build-helper.bat).
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Text;
+using System.Windows.Forms;
+
+namespace ArbiMouseHelper
+{
+    static class PP
+    {
+        public const byte PADS_UP = 0x39, KNOBS_UP = 0x3A, SEQ_UP = 0x3B, INFO_UP = 0x3C, RUN = 0x3D, STITLES_UP = 0x3E;
+        public const byte PADS = 0x8D, KNOBS = 0x8E, SEQ = 0x8F, GET = 0x93, STITLES = 0x94;
+        public const byte TK_PPAGE = 3;                            // TITLES kind: a PATCH page's name
+        public const byte SK_PAD = 5, SK_KNOB = 6, SK_PAGE = 7;    // SELECT_UP kinds
+        public const int PAGES = 16, PADS_N = 16, KNOBS_N = 8, SLOTS = 24, SEQS = 64, STEPS = 16, TN = 8;
+        // a pad's action (am_patch.c AM_PK_*)
+        public const int PK_NONE = 0, PK_CC = 1, PK_NOTE = 2, PK_MOVE = 3, PK_CLICK = 4, PK_RIGHT = 5, PK_MIDDLE = 6,
+                         PK_KEY = 7, PK_TEXT = 8, PK_APP = 9, PK_MULTI = 10;
+        public static readonly string[] PK_NAMES = { "NONE", "MIDI CC", "MIDI NOTE", "MOUSE MOVE", "CLICK", "RIGHT CLICK",
+                                                     "MIDDLE CLICK", "SHORTCUT", "KEY STRING", "OPEN APP", "MULTI-ACTION" };
+        // a knob's (AM_KT_*); MOUSE's axis
+        public const int KT_NONE = 0, KT_CC = 1, KT_MOUSE = 2, KT_CWMIDI = 3, KT_CWKEY = 4;
+        public static readonly string[] KT_NAMES = { "NONE", "MIDI CC", "MOUSE MOVE", "CW / CCW MIDI", "CW / CCW HOTKEY" };
+        public static readonly string[] AXES = { "POINTER X", "POINTER Y", "WHEEL", "H WHEEL" };
+        // a step (AM_SO_*); MOVE and TYPE are the helper's: MOVE = MOVEX + MOVEY, TYPE = one CHAR a character
+        public const int SO_END = 0, SO_KEY = 1, SO_DOWN = 2, SO_UP = 3, SO_CHAR = 4, SO_DELAY = 5, SO_CC = 6, SO_NOTE = 7,
+                         SO_CLICK = 8, SO_MOVEX = 9, SO_MOVEY = 10, SO_WHEEL = 11, SO_APP = 12, SO_NEXT = 13;
+        public const int SO_MOVE = 100, SO_TYPE = 101;
+        public static readonly int[] STEP_OPS = { SO_KEY, SO_DOWN, SO_UP, SO_TYPE, SO_DELAY, SO_CC, SO_NOTE, SO_CLICK, SO_MOVE,
+                                                  SO_WHEEL, SO_APP };
+        public static readonly string[] STEP_NAMES = { "SHORTCUT (tap)", "KEYS DOWN (hold)", "ALL KEYS UP", "TYPE TEXT",
+                                                       "DELAY", "MIDI CC", "MIDI NOTE", "CLICK", "MOVE POINTER", "WHEEL", "OPEN APP" };
+        public static readonly string[] PORTS = { "ARBI MIDI", "ARBI KEYS", "BOTH" };
+        public static readonly string[] BUTTONS = { "LEFT", "RIGHT", "MIDDLE" };
+        public static readonly string[] CLICK_MODES = { "CLICK", "DOWN", "UP" };
+
+        // the keys (HID usages) the editor offers, and their names
+        public static readonly List<KeyValuePair<string, int>> KEYS = MakeKeys();
+        static List<KeyValuePair<string, int>> MakeKeys()
+        {
+            List<KeyValuePair<string, int>> l = new List<KeyValuePair<string, int>>();
+            for (int i = 0; i < 26; i++) l.Add(new KeyValuePair<string, int>(((char)('A' + i)).ToString(), 0x04 + i));
+            for (int i = 1; i <= 9; i++) l.Add(new KeyValuePair<string, int>(i.ToString(), 0x1D + i));
+            l.Add(new KeyValuePair<string, int>("0", 0x27));
+            for (int i = 1; i <= 12; i++) l.Add(new KeyValuePair<string, int>("F" + i, 0x39 + i));
+            for (int i = 13; i <= 24; i++) l.Add(new KeyValuePair<string, int>("F" + i, 0x68 + i - 13));
+            string[] n = { "ENTER", "ESC", "BKSP", "TAB", "SPACE", "-", "=", "[", "]", "\\", ";", "'", "`", ",", ".", "/",
+                           "PRTSC", "SCRLK", "PAUSE", "INS", "HOME", "PGUP", "DEL", "END", "PGDN", "RIGHT", "LEFT", "DOWN", "UP",
+                           "MENU", "KP/", "KP*", "KP-", "KP+", "KPENTER", "MUTE", "VOL UP", "VOL DOWN" };
+            int[] u = { 0x28, 0x29, 0x2A, 0x2B, 0x2C, 0x2D, 0x2E, 0x2F, 0x30, 0x31, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38,
+                        0x46, 0x47, 0x48, 0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E, 0x4F, 0x50, 0x51, 0x52, 0x65, 0x54, 0x55, 0x56, 0x57, 0x58,
+                        0x7F, 0x80, 0x81 };
+            for (int i = 0; i < n.Length; i++) l.Add(new KeyValuePair<string, int>(n[i], u[i]));
+            return l;
+        }
+        public static string KeyName(int usage)
+        {
+            foreach (KeyValuePair<string, int> k in KEYS) if (k.Value == usage) return k.Key;
+            return usage == 0 ? "" : "KEY " + usage;
+        }
+        public static int KeyIndex(int usage)
+        {
+            for (int i = 0; i < KEYS.Count; i++) if (KEYS[i].Value == usage) return i;
+            return -1;
+        }
+        public static string Combo(int mods, int key)                // "CTRL+SHIFT+C"
+        {
+            string[] mn = { "CTRL", "SHIFT", "ALT", "WIN" };
+            List<string> p = new List<string>();
+            for (int i = 0; i < 4; i++) if ((((mods | mods >> 4) >> i) & 1) != 0) p.Add(mn[i]);
+            if (key != 0) p.Add(KeyName(key));
+            return p.Count == 0 ? "-" : string.Join("+", p.ToArray());
+        }
+        // the US layout: a character's key | 0x200 shifted, 0 none (the firmware's AM_US_KEYS)
+        static readonly byte[] US = {
+            0x2C, 0x9E, 0xB4, 0xA0, 0xA1, 0xA2, 0xA4, 0x34, 0xA6, 0xA7, 0xA5, 0xAE, 0x36, 0x2D, 0x37, 0x38, 0x27, 0x1E, 0x1F,
+            0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0xB3, 0x33, 0xB6, 0x2E, 0xB7, 0xB8, 0x9F, 0x84, 0x85, 0x86, 0x87, 0x88,
+            0x89, 0x8A, 0x8B, 0x8C, 0x8D, 0x8E, 0x8F, 0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9A, 0x9B,
+            0x9C, 0x9D, 0x2F, 0x31, 0x30, 0xA3, 0xAD, 0x35, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E,
+            0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0xAF, 0xB1, 0xB0, 0xB5 };
+        public static bool Typable(char c) { return c == '\n' || c == '\t' || (c >= 32 && c <= 126); }
+        public static int UsKey(char c)
+        {
+            if (c == '\n') return 0x28;
+            if (c == '\t') return 0x2B;
+            if (c < 32 || c > 126) return 0;
+            return (US[c - 32] & 0x7F) | ((US[c - 32] & 0x80) != 0 ? 0x200 : 0);
+        }
+        public static string CleanTitle(string t)                  // 8: A-Z 0-9 space (as the SMK keeps them)
+        {
+            StringBuilder b = new StringBuilder();
+            foreach (char ch in (t ?? "").ToUpperInvariant())
+                if (b.Length < TN && ((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == ' '))
+                    b.Append(ch);
+            return b.ToString().TrimEnd();
+        }
+        public static uint Crc32(byte[] b)                         // (am_crc32)
+        {
+            uint c = 0xFFFFFFFFu;
+            foreach (byte x in b) {
+                c ^= x;
+                for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+            }
+            return ~c;
+        }
+        public static string B64(string s) { return Convert.ToBase64String(Encoding.UTF8.GetBytes(s ?? "")); }
+        public static string Un64(string s)
+        {
+            try { return Encoding.UTF8.GetString(Convert.FromBase64String(s)); } catch (Exception) { return ""; }
+        }
+    }
+
+    class PStep
+    {
+        public int Op = PP.SO_KEY, A, B;
+        public string S = "";                                      // TYPE: the text; APP: the path
+        public PStep Clone() { PStep s = (PStep)MemberwiseClone(); return s; }
+        public string Describe()
+        {
+            switch (Op) {
+            case PP.SO_KEY: return "SHORTCUT " + PP.Combo(A, B);
+            case PP.SO_DOWN: return "HOLD " + PP.Combo(A, B);
+            case PP.SO_UP: return "ALL KEYS UP";
+            case PP.SO_TYPE: return "TYPE \"" + (S.Length > 24 ? S.Substring(0, 24) + "..." : S).Replace("\n", "⏎") + "\"";
+            case PP.SO_DELAY: return "DELAY " + A + " ms";
+            case PP.SO_CC: return "CC " + A + " = " + B;
+            case PP.SO_NOTE: return B > 0 ? "NOTE " + A + " ON " + B : "NOTE " + A + " OFF";
+            case PP.SO_CLICK: return PP.BUTTONS[Bit(A)] + " " + PP.CLICK_MODES[B % 3];
+            case PP.SO_MOVE: return "MOVE TO " + A + ", " + B;
+            case PP.SO_WHEEL: return "WHEEL " + (A != 0 ? "V " + A : "") + (B != 0 ? " H " + B : "");
+            case PP.SO_APP: return "OPEN " + Path.GetFileName(S);
+            }
+            return "?";
+        }
+        static int Bit(int a) { return (a & 2) != 0 ? 1 : (a & 4) != 0 ? 2 : 0; }
+        public string Ser() { return Op + ":" + A + ":" + B + ":" + PP.B64(S); }
+        public static PStep De(string t)
+        {
+            string[] f = t.Split(':');
+            PStep s = new PStep();
+            if (f.Length < 4) return null;
+            int.TryParse(f[0], out s.Op);
+            int.TryParse(f[1], out s.A);
+            int.TryParse(f[2], out s.B);
+            s.S = PP.Un64(f[3]);
+            return s;
+        }
+    }
+
+    class PPad
+    {
+        public int T, Ch, Port, A, B = 127, C, Col, X, Y;
+        public bool Toggle, AtPoint;
+        public string Title = "", Text = "", App = "";
+        public List<PStep> Steps = new List<PStep>();
+        public PPad Clone()
+        {
+            PPad p = (PPad)MemberwiseClone();
+            p.Steps = new List<PStep>();
+            foreach (PStep s in Steps) p.Steps.Add(s.Clone());
+            return p;
+        }
+        public string Describe()
+        {
+            switch (T) {
+            case PP.PK_CC: return "CC " + A + (Toggle ? " TOGGLE" : "") + (Ch != 0 ? " CH" + (Ch + 1) : "");
+            case PP.PK_NOTE: return "NOTE " + A + (Toggle ? " TOGGLE" : "") + (Ch != 0 ? " CH" + (Ch + 1) : "");
+            case PP.PK_MOVE: return "MOVE " + X + "," + Y;
+            case PP.PK_CLICK: case PP.PK_RIGHT: case PP.PK_MIDDLE:
+                return PP.PK_NAMES[T] + (AtPoint ? " AT POINT" : "");
+            case PP.PK_KEY: return PP.Combo(A, B);
+            case PP.PK_TEXT: return "\"" + (Text.Length > 12 ? Text.Substring(0, 12) + "..." : Text).Replace("\n", "⏎") + "\"";
+            case PP.PK_APP: return "OPEN " + Path.GetFileNameWithoutExtension(App);
+            case PP.PK_MULTI: return Steps.Count + (Steps.Count == 1 ? " STEP" : " STEPS");
+            }
+            return "";
+        }
+        public bool Used { get { return T != 0 || Title.Length > 0; } }
+    }
+
+    class PKnob
+    {
+        public int T, Ch, Port, A, B, C, D, Col;
+        public string Title = "";
+        public PKnob Clone() { return (PKnob)MemberwiseClone(); }
+        public string Describe()
+        {
+            switch (T) {
+            case PP.KT_CC: return "CC " + A + (Ch != 0 ? " CH" + (Ch + 1) : "");
+            case PP.KT_MOUSE: return PP.AXES[A % 4] + " x" + B;
+            case PP.KT_CWMIDI: return "CW CC" + A + "=" + B + " / CCW CC" + C + "=" + D;
+            case PP.KT_CWKEY: return "CW " + PP.Combo(A, B) + " / CCW " + PP.Combo(C, D);
+            }
+            return "";
+        }
+        public bool Used { get { return T != 0 || Title.Length > 0; } }
+        // for a tile: a line or two that fit 70 px ("CW CC40=127" / "CCW CC41=1")
+        public string Tile()
+        {
+            switch (T) {
+            case PP.KT_CC: return "CC " + A + (Ch != 0 ? "\nCH " + (Ch + 1) : "");
+            case PP.KT_MOUSE: return PP.AXES[A % 4] + "\nx" + B;
+            case PP.KT_CWMIDI: return "\u25B6 CC" + A + "=" + B + "\n\u25C0 CC" + C + "=" + D;
+            case PP.KT_CWKEY: return "\u25B6 " + PP.Combo(A, B) + "\n\u25C0 " + PP.Combo(C, D);
+            }
+            return "";
+        }
+    }
+
+    // the 16 pages: what each pad / knob does (in the editor's words), the page names; compiled to the SMK's bytes
+    class PatchBook
+    {
+        public PPad[,] Pad = new PPad[PP.PAGES, PP.PADS_N];
+        public PKnob[,] Knob = new PKnob[PP.PAGES, PP.KNOBS_N];
+        public string[] PageName = new string[PP.PAGES];
+        public string Path;
+        public bool HasFile;                                       // patch.ini was there (else: the SMK's adopted)
+        public PatchBook(string path)
+        {
+            Path = path;
+            Clear();
+            Load();
+        }
+        public void Clear()
+        {
+            for (int p = 0; p < PP.PAGES; p++) {
+                PageName[p] = "";
+                for (int i = 0; i < PP.PADS_N; i++) Pad[p, i] = new PPad();
+                for (int i = 0; i < PP.KNOBS_N; i++) Knob[p, i] = new PKnob();
+            }
+        }
+        public PatchBook Clone()
+        {
+            PatchBook b = (PatchBook)MemberwiseClone();
+            b.Pad = new PPad[PP.PAGES, PP.PADS_N];
+            b.Knob = new PKnob[PP.PAGES, PP.KNOBS_N];
+            b.PageName = (string[])PageName.Clone();
+            for (int p = 0; p < PP.PAGES; p++) {
+                for (int i = 0; i < PP.PADS_N; i++) b.Pad[p, i] = Pad[p, i].Clone();
+                for (int i = 0; i < PP.KNOBS_N; i++) b.Knob[p, i] = Knob[p, i].Clone();
+            }
+            return b;
+        }
+        public bool PageUsed(int p)
+        {
+            if (PageName[p].Length > 0) return true;
+            for (int i = 0; i < PP.PADS_N; i++) if (Pad[p, i].Used) return true;
+            for (int i = 0; i < PP.KNOBS_N; i++) if (Knob[p, i].Used) return true;
+            return false;
+        }
+        public bool Any() { for (int p = 0; p < PP.PAGES; p++) if (PageUsed(p)) return true; return false; }
+        public string Ser()
+        {
+            StringBuilder b = new StringBuilder();
+            b.AppendLine("; ARBI Mouse Helper: the SMK-37's PATCH pages (the master copy; the SMK gets it when it differs)");
+            for (int p = 0; p < PP.PAGES; p++) {
+                if (PageName[p].Length > 0) b.AppendLine("N" + p + "=" + PP.B64(PageName[p]));
+                for (int i = 0; i < PP.PADS_N; i++) {
+                    PPad d = Pad[p, i];
+                    if (!d.Used) continue;
+                    List<string> st = new List<string>();
+                    foreach (PStep s in d.Steps) st.Add(s.Ser());
+                    b.AppendLine("P" + p + "." + i + "=" + string.Join(",", new string[] {
+                        d.T.ToString(), d.Ch.ToString(), d.Port.ToString(), d.A.ToString(), d.B.ToString(), d.C.ToString(),
+                        d.Col.ToString(), d.X.ToString(), d.Y.ToString(), d.Toggle ? "1" : "0", d.AtPoint ? "1" : "0",
+                        PP.B64(d.Title), PP.B64(d.Text), PP.B64(d.App), string.Join(";", st.ToArray()) }));
+                }
+                for (int i = 0; i < PP.KNOBS_N; i++) {
+                    PKnob k = Knob[p, i];
+                    if (!k.Used) continue;
+                    b.AppendLine("K" + p + "." + i + "=" + string.Join(",", new string[] {
+                        k.T.ToString(), k.Ch.ToString(), k.Port.ToString(), k.A.ToString(), k.B.ToString(), k.C.ToString(),
+                        k.D.ToString(), k.Col.ToString(), PP.B64(k.Title) }));
+                }
+            }
+            return b.ToString();
+        }
+        public void Load()
+        {
+            try {
+                if (Path == null || !File.Exists(Path)) return;
+                HasFile = true;
+                Deser(File.ReadAllLines(Path));
+            } catch (Exception) {
+            }
+        }
+        public void Deser(string[] lines)
+        {
+            Clear();
+            foreach (string line in lines) {
+                int eq = line.IndexOf('=');
+                if (eq < 2 || line.StartsWith(";")) continue;
+                string k = line.Substring(0, eq).Trim(), v = line.Substring(eq + 1).Trim();
+                int p, i;
+                if (k[0] == 'N' && int.TryParse(k.Substring(1), out p) && p >= 0 && p < PP.PAGES) {
+                    PageName[p] = Titles.Clean(PP.Un64(v));
+                    continue;
+                }
+                string[] pi = k.Substring(1).Split('.');
+                if (pi.Length != 2 || !int.TryParse(pi[0], out p) || !int.TryParse(pi[1], out i) || p < 0 || p >= PP.PAGES || i < 0)
+                    continue;
+                string[] f = v.Split(',');
+                int[] n = new int[11];
+                for (int j = 0; j < 11 && j < f.Length; j++) int.TryParse(f[j], out n[j]);
+                if (k[0] == 'P' && i < PP.PADS_N && f.Length >= 15) {
+                    PPad d = new PPad();
+                    d.T = n[0]; d.Ch = n[1]; d.Port = n[2]; d.A = n[3]; d.B = n[4]; d.C = n[5]; d.Col = n[6]; d.X = n[7]; d.Y = n[8];
+                    d.Toggle = n[9] != 0; d.AtPoint = n[10] != 0;
+                    d.Title = PP.CleanTitle(PP.Un64(f[11]));
+                    d.Text = PP.Un64(f[12]);
+                    d.App = PP.Un64(f[13]);
+                    foreach (string s in f[14].Split(';')) {
+                        PStep st = s.Length > 0 ? PStep.De(s) : null;
+                        if (st != null) d.Steps.Add(st);
+                    }
+                    Pad[p, i] = d;
+                } else if (k[0] == 'K' && i < PP.KNOBS_N && f.Length >= 9) {
+                    PKnob q = new PKnob();
+                    q.T = n[0]; q.Ch = n[1]; q.Port = n[2]; q.A = n[3]; q.B = n[4]; q.C = n[5]; q.D = n[6]; q.Col = n[7];
+                    q.Title = PP.CleanTitle(PP.Un64(f[8]));
+                    Knob[p, i] = q;
+                }
+            }
+        }
+        public void Save()
+        {
+            try {
+                if (Path == null) return;
+                File.WriteAllText(Path, Ser());
+                HasFile = true;
+            } catch (Exception) {
+            }
+        }
+
+        // ---- the SMK's bytes ----
+        public class Compiled
+        {
+            public byte[][] Pads = new byte[PP.PAGES][];           // 16 x 12 a page
+            public byte[][] Knobs = new byte[PP.PAGES][];          // 8 x 7
+            public byte[][] Pool = new byte[PP.SEQS][];            // 16 x 3
+            public byte[] Titles = new byte[PP.PAGES * PP.SLOTS * PP.TN];
+            public List<string> StepApps = new List<string>();     // a step's app (index: its a)
+            public int SeqsUsed;
+            public string Error;
+        }
+        static int Clamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+        static byte Cp(int ch, int port, bool toggle, bool point)
+        {
+            return (byte)((ch & 15) | (Clamp(port, 0, 2) << 4) | (toggle ? 0x40 : 0) | (point ? 0x80 : 0));
+        }
+        // a pad's steps as the SMK runs them (3 B each, no END)
+        static List<byte[]> Raw(PPad d, Compiled c)
+        {
+            List<byte[]> r = new List<byte[]>();
+            if (d.T == PP.PK_TEXT) {
+                foreach (char ch in d.Text.Replace("\r\n", "\n"))
+                    if (PP.Typable(ch)) r.Add(new byte[] { PP.SO_CHAR, (byte)ch, 0 });
+                return r;
+            }
+            foreach (PStep s in d.Steps) {
+                switch (s.Op) {
+                case PP.SO_TYPE:
+                    foreach (char ch in (s.S ?? "").Replace("\r\n", "\n"))
+                        if (PP.Typable(ch)) r.Add(new byte[] { PP.SO_CHAR, (byte)ch, 0 });
+                    break;
+                case PP.SO_MOVE: {
+                    int x = Clamp(s.A, 0, 32767), y = Clamp(s.B, 0, 32767);
+                    r.Add(new byte[] { PP.SO_MOVEX, (byte)x, (byte)(x >> 8) });
+                    r.Add(new byte[] { PP.SO_MOVEY, (byte)y, (byte)(y >> 8) });
+                    break;
+                }
+                case PP.SO_DELAY:
+                    for (int ms = Clamp(s.A, 0, 600000); ms > 0; ms -= 60000) {
+                        int m = Math.Min(ms, 60000);
+                        r.Add(new byte[] { PP.SO_DELAY, (byte)m, (byte)(m >> 8) });
+                    }
+                    break;
+                case PP.SO_APP: {
+                    int k = c.StepApps.IndexOf(s.S ?? "");
+                    if (k < 0) { k = c.StepApps.Count; c.StepApps.Add(s.S ?? ""); }
+                    r.Add(new byte[] { PP.SO_APP, (byte)Math.Min(k, 255), 0 });
+                    break;
+                }
+                case PP.SO_CC:
+                case PP.SO_NOTE:
+                    r.Add(new byte[] { (byte)s.Op, (byte)Clamp(s.A, 0, 127), (byte)Clamp(s.B, 0, 127) });
+                    break;
+                case PP.SO_CLICK:
+                    r.Add(new byte[] { PP.SO_CLICK, (byte)(s.A & 7), (byte)Clamp(s.B, 0, 2) });
+                    break;
+                case PP.SO_WHEEL:
+                    r.Add(new byte[] { PP.SO_WHEEL, (byte)(sbyte)Clamp(s.A, -127, 127), (byte)(sbyte)Clamp(s.B, -127, 127) });
+                    break;
+                case PP.SO_KEY:
+                case PP.SO_DOWN:
+                    r.Add(new byte[] { (byte)s.Op, (byte)(s.A & 0xFF), (byte)(s.B & 0xFF) });
+                    break;
+                case PP.SO_UP:
+                    r.Add(new byte[] { PP.SO_UP, 0, 0 });
+                    break;
+                }
+            }
+            return r;
+        }
+        // into sequences: 16 a sequence, longer: 15 + NEXT; the first sequence's number (-1: no room)
+        static int Place(List<byte[]> r, Compiled c)
+        {
+            int first = c.SeqsUsed, i = 0;
+            if (r.Count == 0) {
+                if (c.SeqsUsed >= PP.SEQS) return -1;
+                c.Pool[c.SeqsUsed++] = new byte[48];
+                return first;
+            }
+            while (i < r.Count) {
+                if (c.SeqsUsed >= PP.SEQS) return -1;
+                byte[] s = new byte[48];
+                int n = r.Count - i <= 16 ? r.Count - i : 15;
+                for (int j = 0; j < n; j++) Array.Copy(r[i + j], 0, s, 3 * j, 3);
+                i += n;
+                int me = c.SeqsUsed++;
+                if (i < r.Count) { s[45] = PP.SO_NEXT; s[46] = (byte)(me + 1); }
+                c.Pool[me] = s;
+            }
+            return first;
+        }
+        public Compiled Compile()
+        {
+            Compiled c = new Compiled();
+            for (int p = 0; p < PP.PAGES; p++) {
+                c.Pads[p] = new byte[16 * 12];
+                c.Knobs[p] = new byte[8 * 7];
+                for (int i = 0; i < PP.PADS_N; i++) {
+                    PPad d = Pad[p, i];
+                    byte[] o = new byte[12];
+                    o[0] = (byte)Clamp(d.T, 0, 10);
+                    o[1] = Cp(d.Ch, d.Port, d.Toggle && (d.T == PP.PK_CC || d.T == PP.PK_NOTE), d.AtPoint);
+                    o[5] = (byte)Clamp(d.Col, 0, 16);
+                    int x = Clamp(d.X, 0, 32767), y = Clamp(d.Y, 0, 32767);
+                    o[6] = (byte)x; o[7] = (byte)(x >> 8); o[8] = (byte)y; o[9] = (byte)(y >> 8);
+                    switch (d.T) {
+                    case PP.PK_CC:
+                    case PP.PK_NOTE:
+                        o[2] = (byte)Clamp(d.A, 0, 127); o[3] = (byte)Clamp(d.B, 0, 127); o[4] = (byte)Clamp(d.C, 0, 127);
+                        break;
+                    case PP.PK_KEY:
+                        o[2] = (byte)(d.A & 0xFF); o[3] = (byte)(d.B & 0xFF);
+                        break;
+                    case PP.PK_TEXT:
+                    case PP.PK_MULTI: {
+                        int s = Place(Raw(d, c), c);
+                        if (s < 0) {
+                            c.Error = "Too many steps: the SMK keeps 64 x 16 (page " + (p + 1) + " pad " + (i + 1) + " left out).";
+                            o[0] = 0;
+                        } else
+                            o[2] = (byte)s;
+                        break;
+                    }
+                    }
+                    Array.Copy(o, 0, c.Pads[p], 12 * i, 12);
+                    Put(c.Titles, p * PP.SLOTS + i, d.Title);
+                }
+                for (int i = 0; i < PP.KNOBS_N; i++) {
+                    PKnob k = Knob[p, i];
+                    byte[] o = new byte[7];
+                    o[0] = (byte)Clamp(k.T, 0, 4);
+                    o[1] = Cp(k.Ch, k.Port, false, false);
+                    o[6] = (byte)Clamp(k.Col, 0, 16);
+                    if (k.T == PP.KT_CC) o[2] = (byte)Clamp(k.A, 0, 127);
+                    else if (k.T == PP.KT_MOUSE) { o[2] = (byte)Clamp(k.A, 0, 3); o[3] = (byte)Clamp(k.B, 1, 16); }
+                    else if (k.T == PP.KT_CWMIDI) {
+                        o[2] = (byte)Clamp(k.A, 0, 127); o[3] = (byte)Clamp(k.B, 0, 127);
+                        o[4] = (byte)Clamp(k.C, 0, 127); o[5] = (byte)Clamp(k.D, 0, 127);
+                    } else if (k.T == PP.KT_CWKEY) {
+                        o[2] = (byte)k.A; o[3] = (byte)k.B; o[4] = (byte)k.C; o[5] = (byte)k.D;
+                    }
+                    Array.Copy(o, 0, c.Knobs[p], 7 * i, 7);
+                    Put(c.Titles, p * PP.SLOTS + 16 + i, k.Title);
+                }
+            }
+            for (int s = 0; s < PP.SEQS; s++)
+                if (c.Pool[s] == null) c.Pool[s] = new byte[48];
+            return c;
+        }
+        static void Put(byte[] t, int slot, string title)
+        {
+            string s = PP.CleanTitle(title);
+            for (int k = 0; k < PP.TN; k++) t[slot * PP.TN + k] = (byte)(k < s.Length ? s[k] : 0);
+        }
+
+        // ---- the SMK's bytes back to the editor's words (a new PC: the SMK's pages adopted) ----
+        public void Adopt(byte[][] pads, byte[][] knobs, byte[][] pool, byte[] titles)
+        {
+            Clear();
+            for (int p = 0; p < PP.PAGES; p++) {
+                for (int i = 0; i < PP.PADS_N; i++) {
+                    byte[] o = new byte[12];
+                    Array.Copy(pads[p], 12 * i, o, 0, 12);
+                    PPad d = new PPad();
+                    d.T = o[0] <= 10 ? o[0] : 0;
+                    d.Ch = o[1] & 15; d.Port = Math.Min(2, (o[1] >> 4) & 3);
+                    d.Toggle = (o[1] & 0x40) != 0; d.AtPoint = (o[1] & 0x80) != 0;
+                    d.A = o[2]; d.B = o[3]; d.C = o[4]; d.Col = o[5];
+                    d.X = o[6] | o[7] << 8; d.Y = o[8] | o[9] << 8;
+                    if (d.T == PP.PK_TEXT || d.T == PP.PK_MULTI) {
+                        d.Steps = Decode(pool, o[2]);
+                        d.A = 0;
+                        if (d.T == PP.PK_TEXT) {
+                            StringBuilder b = new StringBuilder();
+                            foreach (PStep s in d.Steps) if (s.Op == PP.SO_TYPE) b.Append(s.S);
+                            d.Text = b.ToString();
+                            d.Steps.Clear();
+                        }
+                    }
+                    d.Title = Get(titles, p * PP.SLOTS + i);
+                    Pad[p, i] = d;
+                }
+                for (int i = 0; i < PP.KNOBS_N; i++) {
+                    PKnob k = new PKnob();
+                    int o = 7 * i;
+                    k.T = knobs[p][o] <= 4 ? knobs[p][o] : 0;
+                    k.Ch = knobs[p][o + 1] & 15; k.Port = Math.Min(2, (knobs[p][o + 1] >> 4) & 3);
+                    k.A = knobs[p][o + 2]; k.B = knobs[p][o + 3]; k.C = knobs[p][o + 4]; k.D = knobs[p][o + 5];
+                    k.Col = knobs[p][o + 6];
+                    k.Title = Get(titles, p * PP.SLOTS + 16 + i);
+                    Knob[p, i] = k;
+                }
+            }
+        }
+        public void AdoptTitles(byte[] t)
+        {
+            for (int p = 0; p < PP.PAGES; p++) {
+                for (int i = 0; i < PP.PADS_N; i++) Pad[p, i].Title = Get(t, p * PP.SLOTS + i);
+                for (int i = 0; i < PP.KNOBS_N; i++) Knob[p, i].Title = Get(t, p * PP.SLOTS + 16 + i);
+            }
+        }
+        static string Get(byte[] t, int slot)
+        {
+            if (t == null) return "";
+            StringBuilder b = new StringBuilder();
+            for (int k = 0; k < PP.TN && t[slot * PP.TN + k] != 0; k++) b.Append((char)t[slot * PP.TN + k]);
+            return PP.CleanTitle(b.ToString());
+        }
+        public static List<PStep> Decode(byte[][] pool, int seq)
+        {
+            List<PStep> l = new List<PStep>();
+            int hops = 0, step = 0, mx = -1;
+            while (seq < PP.SEQS && step < PP.STEPS && hops <= 16) {
+                int op = pool[seq][3 * step], a = pool[seq][3 * step + 1], b = pool[seq][3 * step + 2];
+                step++;
+                if (op == PP.SO_END) break;
+                if (op == PP.SO_NEXT) { seq = a; step = 0; hops++; continue; }
+                PStep s = new PStep();
+                s.Op = op; s.A = a; s.B = b;
+                if (op == PP.SO_CHAR) {
+                    PStep last = l.Count > 0 ? l[l.Count - 1] : null;
+                    if (last != null && last.Op == PP.SO_TYPE) { last.S += (char)a; continue; }
+                    s.Op = PP.SO_TYPE; s.S = ((char)a).ToString(); s.A = 0;
+                } else if (op == PP.SO_MOVEX) { mx = a | b << 8; continue; }
+                else if (op == PP.SO_MOVEY) { s.Op = PP.SO_MOVE; s.A = Math.Max(0, mx); s.B = a | b << 8; }
+                else if (op == PP.SO_DELAY) { s.A = a | b << 8; s.B = 0; }
+                else if (op == PP.SO_WHEEL) { s.A = (sbyte)a; s.B = (sbyte)b; }
+                else if (op == PP.SO_APP) { s.S = ""; }
+                l.Add(s);
+            }
+            return l;
+        }
+    }
+
+    partial class Helper
+    {
+        // ---- the PATCH pages (stage 2p): the master copy here, the SMK's as it sent it ----
+        public PatchBook PB;
+        public Action PatchChanged;                                // the SMK's copy / info came (the editor)
+        public volatile bool PPSeen;                               // this link: the SMK answered (stage 2p firmware)
+        public int PPPage = -1;                                    // the PATCH page the SMK shows (-1 not known)
+        public bool PPOnPatch, PPTitlesOk;
+        public uint PPTitlesCrc;
+        byte[][] smkPads = new byte[PP.PAGES][], smkKnobs = new byte[PP.PAGES][], smkPool = new byte[PP.SEQS][];
+        bool[] padBlk = new bool[64], knobPg = new bool[PP.PAGES], seqOk = new bool[PP.SEQS];
+        byte[] smkTitles = new byte[PP.PAGES * PP.SLOTS * PP.TN];
+        bool pushed;                                               // this link: the master copy compared and sent
+        List<string> stepApps = new List<string>();
+        public List<string> PPRefused = new List<string>();
+        public int PPSent;                                         // (the tests) reports sent by the last push
+        void PatchInit()
+        {
+            PB = new PatchBook(P.Path == null ? null : Path.Combine(Path.GetDirectoryName(P.Path), "patch.ini"));
+            for (int p = 0; p < PP.PAGES; p++) { smkPads[p] = new byte[16 * 12]; smkKnobs[p] = new byte[56]; }
+            for (int s = 0; s < PP.SEQS; s++) smkPool[s] = new byte[48];
+            stepApps = PB.Compile().StepApps;
+        }
+        void PatchLinkUp()
+        {
+            PPSeen = false;
+            pushed = false;
+            for (int i = 0; i < 64; i++) padBlk[i] = false;
+            for (int i = 0; i < PP.PAGES; i++) knobPg[i] = false;
+            for (int i = 0; i < PP.SEQS; i++) seqOk[i] = false;
+            Send(Proto.Msg(PP.GET, seq++, 1));                     // (every page and sequence; an older SMK: ignored)
+        }
+        bool SmkComplete()
+        {
+            foreach (bool b in padBlk) if (!b) return false;
+            foreach (bool b in knobPg) if (!b) return false;
+            foreach (bool b in seqOk) if (!b) return false;
+            return true;
+        }
+        // the master copy to the SMK: what differs (all: everything); titles when the SMK's CRC is not ours
+        public int PushPatch(bool all)
+        {
+            lock (this) {
+                if (!Online) return -1;
+                PatchBook.Compiled c = PB.Compile();
+                stepApps = c.StepApps;
+                int n = 0;
+                for (int p = 0; p < PP.PAGES; p++) {
+                    for (int b = 0; b < 4; b++) {
+                        bool same = padBlk[p * 4 + b] && !all;
+                        for (int j = 0; j < 48 && same; j++) same = c.Pads[p][48 * b + j] == smkPads[p][48 * b + j];
+                        if (same) continue;
+                        byte[] a = new byte[3 + 48];
+                        a[0] = (byte)p; a[1] = (byte)(4 * b); a[2] = 4;
+                        Array.Copy(c.Pads[p], 48 * b, a, 3, 48);
+                        Send(Proto.Msg(PP.PADS, seq++, a));
+                        n++;
+                    }
+                    bool ks = knobPg[p] && !all;
+                    for (int j = 0; j < 56 && ks; j++) ks = c.Knobs[p][j] == smkKnobs[p][j];
+                    if (!ks) {
+                        byte[] a = new byte[1 + 56];
+                        a[0] = (byte)p;
+                        Array.Copy(c.Knobs[p], 0, a, 1, 56);
+                        Send(Proto.Msg(PP.KNOBS, seq++, a));
+                        n++;
+                    }
+                }
+                for (int s = 0; s < PP.SEQS; s++) {
+                    bool same = seqOk[s] && !all;
+                    for (int j = 0; j < 48 && same; j++) same = c.Pool[s][j] == smkPool[s][j];
+                    if (same) continue;
+                    byte[] a = new byte[1 + 48];
+                    a[0] = (byte)s;
+                    Array.Copy(c.Pool[s], 0, a, 1, 48);
+                    Send(Proto.Msg(PP.SEQ, seq++, a));
+                    n++;
+                }
+                if (all || !PPTitlesOk || PPTitlesCrc != PP.Crc32(c.Titles))
+                    n += SendSlotTitles(c.Titles);
+                n += SendPageNames();
+                PPSent = n;
+                pushed = true;
+                return n;
+            }
+        }
+        int SendSlotTitles(byte[] t)
+        {
+            int n = 0;
+            for (int f = 0; f < PP.PAGES * PP.SLOTS; f += 7) {
+                int k = Math.Min(7, PP.PAGES * PP.SLOTS - f);
+                byte[] a = new byte[3 + 8 * k];
+                a[0] = (byte)f; a[1] = (byte)(f >> 8); a[2] = (byte)k;
+                Array.Copy(t, f * 8, a, 3, 8 * k);
+                Send(Proto.Msg(PP.STITLES, seq++, a));
+                n++;
+            }
+            return n;
+        }
+        int SendPageNames()                                        // TITLES kind 3, exactly (an empty one clears)
+        {
+            int n = 0;
+            for (int f = 0; f < PP.PAGES; f += 3) {
+                int k = Math.Min(3, PP.PAGES - f);
+                byte[] a = new byte[3 + 16 * k];
+                a[0] = (byte)(PP.TK_PPAGE | Proto.EXACT); a[1] = (byte)f; a[2] = (byte)k;
+                for (int j = 0; j < k; j++) {
+                    byte[] s = Encoding.ASCII.GetBytes(Titles.Clean(PB.PageName[f + j]));
+                    Array.Copy(s, 0, a, 3 + 16 * j, Math.Min(15, s.Length));
+                }
+                Send(Proto.Msg(Proto.TITLES, seq++, a));
+                n++;
+            }
+            return n;
+        }
+        void PatchIn(byte[] m)
+        {
+            switch (m[0]) {
+            case PP.PADS_UP: {
+                int p = m[2], f = m[3], n = Math.Min(4, (int)m[4]);
+                if (p >= PP.PAGES || f + n > 16 || f % 4 != 0) break;
+                Array.Copy(m, 5, smkPads[p], 12 * f, 12 * n);
+                padBlk[p * 4 + f / 4] = true;
+                break;
+            }
+            case PP.KNOBS_UP:
+                if (m[2] >= PP.PAGES) break;
+                Array.Copy(m, 3, smkKnobs[m[2]], 0, 56);
+                knobPg[m[2]] = true;
+                break;
+            case PP.SEQ_UP:
+                if (m[2] >= PP.SEQS) break;
+                Array.Copy(m, 3, smkPool[m[2]], 0, 48);
+                seqOk[m[2]] = true;
+                break;
+            case PP.STITLES_UP: {
+                int f = m[2] | m[3] << 8, n = Math.Min(7, (int)m[4]);
+                if (f + n <= PP.PAGES * PP.SLOTS) Array.Copy(m, 5, smkTitles, f * 8, 8 * n);
+                break;
+            }
+            case PP.INFO_UP:
+                PPPage = m[2] & 15;
+                PPTitlesOk = m[3] != 0;
+                PPTitlesCrc = (uint)(m[4] | m[5] << 8 | m[6] << 16 | m[7] << 24);
+                PPOnPatch = m[8] != 0;
+                break;
+            case PP.RUN:
+                RunApp(m[2], m[3], m[4]);
+                break;
+            default:
+                return;
+            }
+            PPSeen = true;
+            if (!pushed && SmkComplete()) {
+                if (PB.HasFile || PB.Any()) {
+                    PushPatch(false);                              // (the master copy: what the SMK lacks)
+                } else {
+                    bool any = false;
+                    for (int p = 0; p < PP.PAGES && !any; p++)
+                        for (int j = 0; j < 16 * 12 && !any; j += 12) any = smkPads[p][j] != 0;
+                    pushed = true;
+                    if (any) {                                     // (a new PC: the SMK's pages are the master now)
+                        PB.Adopt(smkPads, smkKnobs, smkPool, PPTitlesOk ? smkTitles : null);
+                        PB.Save();
+                        adoptTitles = true;
+                        Send(Proto.Msg(PP.GET, seq++, 2));         // (its titles: adopted when they come)
+                    }
+                }
+            }
+            if (m[0] == PP.STITLES_UP && adoptTitles && (m[2] | m[3] << 8) + m[4] >= PP.PAGES * PP.SLOTS) {
+                adoptTitles = false;                       // (the last of the SMK's titles: into the adopted pages)
+                PB.AdoptTitles(smkTitles);
+                PB.Save();
+            }
+            if (PatchChanged != null) PatchChanged();
+        }
+        bool adoptTitles;
+        public string LastRun = "";
+        void RunApp(int page, int pad, int idx)
+        {
+            string app = page < PP.PAGES && pad < PP.PADS_N ? PB.Pad[page, pad].App : idx < stepApps.Count ? stepApps[idx] : "";
+            LastRun = app;
+            if (string.IsNullOrEmpty(app) || NoLaunch) return;
+            try {
+                ProcessStartInfo si = new ProcessStartInfo(app);
+                si.UseShellExecute = true;
+                Process.Start(si);
+            } catch (Exception e) {
+                Program.Log("PATCH: could not open " + app + ": " + e.Message);
+            }
+        }
+        public bool NoLaunch;                                      // (the tests)
+        public bool SmkHasPatch { get { return PPSeen; } }
+        public void FeedForTests(byte[] m) { lock (this) PatchIn(m); }
+    }
+}

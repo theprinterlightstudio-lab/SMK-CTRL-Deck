@@ -1,0 +1,1057 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/* ARBI MIDI stage 2p: the PATCH pages (MIDI CTRL). 16 pages, each 16 pads and 8 knobs that do what the helper's
+ * editor set: a MIDI CC or note, a mouse point, a click (left / right / middle), a keyboard shortcut, a key string,
+ * an app (the helper opens it), or a multi-action (a list of steps with delays). The keys and faders play on.
+ *
+ *   PATCH tapped        the PATCH page shown last (from the knobs, faders, Mouse Mode, the play pages);
+ *                       on a PATCH page: the next page that has something on it
+ *   PATCH held          the page map on the pads (the page shown white, pages with something in their colour);
+ *     + a pad           that page
+ *     + < >             the page before / after
+ *   < > (on a page)     the page before / after;  KNOB / FADER BANK: back to the knobs / faders
+ *
+ * Where it is kept (the SMK map's free windows; arbi_midi.c asserts both):
+ *   AM_PP_LO..AM_PP_HI = 0xED000..0xEFFFF  three sectors taking turns: the PAGES record (16 pages: 16 pads x 12 B,
+ *                       8 knobs x 7 B) and the POOL record (64 sequences x 16 steps x 3 B), each one sector with a
+ *                       header (magic, kind, sequence number) and a CRC-32. A save writes the sector that holds
+ *                       neither live record (so one spare), reads it back, and only then is it the live one: a power
+ *                       cut during a save leaves the old record.
+ *   AM_PS_LO..AM_PS_HI = 0xFE000..0xFEFFF  the slots' titles, 8 characters (16 pages x 24 slots), one sector, no
+ *                       spare: a cut during that write loses them; the helper keeps the master copy, sees the CRC
+ *                       (AM_VH_PP_INFO_UP) and sends them again.
+ *   The pages' names: the titles record (am_store.c AM_TK_PPAGE). Nothing written until 1 s after a change.
+ *
+ * The keyboard and the absolute pointer: am_hid.h report IDs 3 and 4 (US layout for key strings). */
+
+#define AM_PP_LO 0x000ED000u
+#define AM_PP_HI 0x000F0000u
+#define AM_PS_LO 0x000FE000u
+#define AM_PS_HI 0x000FF000u
+#define AM_PP_PAGES 16u
+#define AM_PP_PADS 16u
+#define AM_PP_KNOBS 8u
+#define AM_PP_SLOTS (AM_PP_PADS + AM_PP_KNOBS)          /* a page's titled slots: the pads 0..15, the knobs 16..23 */
+#define AM_PP_SEQS 64u
+#define AM_PP_STEPS 16u
+#define AM_PP_TN 8u                                     /* a slot title: 8 characters (0-padded, no terminator kept) */
+#define AM_PP_MAGIC 0x5050414Du                         /* "MAPP" */
+#define AM_PS_MAGIC 0x5450414Du                         /* "MAPT" */
+#define AM_PP_VER 1u
+#define AM_PP_SAVE_MS 1000u
+#define AM_PP_RUNS 4u                                   /* multi-actions running at once */
+#define AM_PP_HOLD_MS 400u                              /* PATCH held this long: the map stays, the release does not
+                                                         * step */
+enum { AM_PPR_PAGES = 1, AM_PPR_POOL = 2 };
+
+/* a pad: t (AM_PK_*), cp (channel 0..3, port 4..5 AM_PT_*, 6 TOGGLE, 7 AT ITS POINT), a b c, col (0 the pad's
+ * colour, 1..16 pad n's), x y (0..32767, little-endian), 2 spare */
+enum { AM_PK_NONE, AM_PK_CC, AM_PK_NOTE, AM_PK_MOVE, AM_PK_CLICK, AM_PK_RIGHT, AM_PK_MIDDLE, AM_PK_KEY, AM_PK_TEXT,
+       AM_PK_APP, AM_PK_MULTI, AM_PK_N };
+#define AM_PC_TOGGLE 0x40u
+#define AM_PC_POINT 0x80u
+typedef struct { uint8_t t, cp, a, b, c, col, x[2], y[2], res[2]; } am_ppad_t;
+/* a knob: t (AM_KT_*), cp (channel, port), a b c d, col */
+enum { AM_KT_NONE, AM_KT_CC, AM_KT_MOUSE, AM_KT_CWMIDI, AM_KT_CWKEY, AM_KT_N };
+enum { AM_KA_X, AM_KA_Y, AM_KA_WHEEL, AM_KA_HWHEEL, AM_KA_N };   /* AM_KT_MOUSE's a; b the speed 1..16 */
+typedef struct { uint8_t t, cp, a, b, c, d, col; } am_pknob_t;
+typedef struct { am_ppad_t pad[AM_PP_PADS]; am_pknob_t knob[AM_PP_KNOBS]; } am_ppage_t;
+/* a step of a sequence (a key string, a multi-action) */
+enum { AM_SO_END, AM_SO_KEY, AM_SO_DOWN, AM_SO_UP, AM_SO_CHAR, AM_SO_DELAY, AM_SO_CC, AM_SO_NOTE, AM_SO_CLICK,
+       AM_SO_MOVEX, AM_SO_MOVEY, AM_SO_WHEEL, AM_SO_APP, AM_SO_NEXT, AM_SO_N };
+typedef struct { uint8_t op, a, b; } am_pstep_t;
+_Static_assert(sizeof(am_ppad_t) == 12u && sizeof(am_pknob_t) == 7u && sizeof(am_pstep_t) == 3u, "the compact slots");
+_Static_assert(sizeof(am_ppage_t) * AM_PP_PAGES == 3968u, "16 pages: 3968 B");
+
+typedef struct {
+    uint32_t magic;
+    uint8_t kind, ver;
+    uint16_t size;
+    uint32_t seq;
+    uint32_t res;
+    union {
+        am_ppage_t pg[AM_PP_PAGES];
+        am_pstep_t pool[AM_PP_SEQS][AM_PP_STEPS];
+    } u;
+    uint8_t reserved[4096u - 16u - 3968u - 4u];
+    uint32_t crc;
+} am_pprec_t;
+typedef struct {
+    uint32_t magic;
+    uint16_t ver, size;
+    uint32_t seq;
+    uint32_t res;
+    char t[AM_PP_PAGES * AM_PP_SLOTS][AM_PP_TN];
+    uint8_t reserved[4096u - 16u - AM_PP_PAGES * AM_PP_SLOTS * AM_PP_TN - 4u];
+    uint32_t crc;
+} am_psrec_t;
+_Static_assert(sizeof(am_pprec_t) == 4096u && sizeof(am_psrec_t) == 4096u, "one sector each");
+_Static_assert(AM_PP_LO + 3u * 4096u == AM_PP_HI && AM_PS_LO + 4096u == AM_PS_HI, "3 + 1 sectors");
+
+typedef struct {
+    uint8_t seq, step, hops, cp, on;
+    uint32_t wait_ms;                                   /* (fm1_ms) the next step not before */
+    uint16_t x;                                         /* AM_SO_MOVEX's, for AM_SO_MOVEY */
+} am_prun_t;
+static struct {
+    am_ppage_t pg[AM_PP_PAGES];
+    am_pstep_t pool[AM_PP_SEQS][AM_PP_STEPS];
+    char st[AM_PP_PAGES * AM_PP_SLOTS][AM_PP_TN];
+    int8_t sec[3];                                      /* the live sector of PAGES (sec[1]) / POOL (sec[2]); -1 none */
+    uint32_t seq;                                       /* the newest record's sequence number */
+    uint32_t pg_ms, pl_ms, st_ms;                       /* a change waiting to be saved (fm1_ms | 1) */
+    uint8_t st_ok;                                      /* the titles' record was there and whole */
+    uint32_t saves, fails;
+    uint8_t page, dn, used;                             /* the page shown; PATCH held, something done while held */
+    uint32_t dn_ms;
+    uint8_t kv[AM_PP_PAGES][AM_PP_KNOBS];               /* AM_KT_CC knobs' values */
+    uint16_t latch[AM_PP_PAGES];                        /* TOGGLE pads on */
+    uint16_t held;                                      /* pads held (their release: note off, CC off, key up ..) */
+    uint8_t held_pg[AM_PP_PADS];                        /* .. on the page they started on */
+    uint8_t kmods, kkeys[6];                            /* the keys the keyboard report holds (AM_SO_DOWN, a pad) */
+    uint8_t abtn;                                       /* the absolute pointer's buttons held */
+    uint8_t rbtn;                                       /* the relative one's, held by a sequence's CLICK DOWN */
+    uint16_t ax, ay;
+    am_prun_t run[AM_PP_RUNS];
+    char last[24];                                      /* the strip: the last pad fired */
+    uint32_t last_ms;
+    /* the helper link: what goes up (a bit per pad block page * 4 + block, knob page, sequence; the titles from) */
+    uint64_t up_pads, up_seqs;
+    uint16_t up_knobs;
+    uint16_t up_st;                                     /* the next slot title to send; 0xFFFF none */
+    uint8_t up_info;
+    uint32_t sets, refused, runs_app;
+} apt;
+static union {
+    am_pprec_t r;
+    am_psrec_t s;
+} am_pp_buf;
+
+static const uint8_t AM_US_KEYS[95] = {                 /* ' '..'~': the US layout's key, | 0x80 shifted */
+    0x2C, 0x9E, 0xB4, 0xA0, 0xA1, 0xA2, 0xA4, 0x34, 0xA6, 0xA7, 0xA5, 0xAE,
+    0x36, 0x2D, 0x37, 0x38, 0x27, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24,
+    0x25, 0x26, 0xB3, 0x33, 0xB6, 0x2E, 0xB7, 0xB8, 0x9F, 0x84, 0x85, 0x86,
+    0x87, 0x88, 0x89, 0x8A, 0x8B, 0x8C, 0x8D, 0x8E, 0x8F, 0x90, 0x91, 0x92,
+    0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9A, 0x9B, 0x9C, 0x9D, 0x2F,
+    0x31, 0x30, 0xA3, 0xAD, 0x35, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A,
+    0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16,
+    0x17, 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0xAF, 0xB1, 0xB0, 0xB5,
+};
+static uint32_t am_pp_char_key(uint32_t c)              /* a character: its key | 0x200 shift (0 none) */
+{
+    if (c == '\n' || c == '\r')
+        return 0x28u;                                   /* ENTER */
+    if (c == '\t')
+        return 0x2Bu;
+    if (c < 32u || c > 126u)
+        return 0;
+    return (AM_US_KEYS[c - 32u] & 0x7Fu) | ((AM_US_KEYS[c - 32u] & 0x80u) ? 0x200u : 0u);
+}
+
+/* ---- the slots as kept: valid or not ---- */
+static uint32_t am_pp_u16(const uint8_t *b) { return (uint32_t)b[0] | (uint32_t)b[1] << 8; }
+static int am_pp_pad_ok(const am_ppad_t *p)
+{
+    if (p->t >= AM_PK_N || ((p->cp >> 4) & 3u) >= AM_PT_N || p->col > 16u || am_pp_u16(p->x) > 32767u ||
+        am_pp_u16(p->y) > 32767u)
+        return 0;
+    if ((p->t == AM_PK_CC || p->t == AM_PK_NOTE) && (p->a > 127u || p->b > 127u || p->c > 127u))
+        return 0;
+    if ((p->t == AM_PK_TEXT || p->t == AM_PK_MULTI) && p->a >= AM_PP_SEQS)
+        return 0;
+    return 1;
+}
+static int am_pp_knob_ok(const am_pknob_t *k)
+{
+    if (k->t >= AM_KT_N || ((k->cp >> 4) & 3u) >= AM_PT_N || k->col > 16u)
+        return 0;
+    if (k->t == AM_KT_CC && k->a > 127u)
+        return 0;
+    if (k->t == AM_KT_MOUSE && (k->a >= AM_KA_N || k->b < 1u || k->b > 16u))
+        return 0;
+    if (k->t == AM_KT_CWMIDI && (k->a > 127u || k->b > 127u || k->c > 127u || k->d > 127u))
+        return 0;
+    return 1;
+}
+static int am_pp_step_ok(const am_pstep_t *s)
+{
+    if (s->op >= AM_SO_N)
+        return 0;
+    if (s->op == AM_SO_NEXT && s->a >= AM_PP_SEQS)
+        return 0;
+    if ((s->op == AM_SO_CC || s->op == AM_SO_NOTE) && (s->a > 127u || s->b > 127u))
+        return 0;
+    if ((s->op == AM_SO_MOVEX || s->op == AM_SO_MOVEY) && (s->a | s->b << 8) > 32767u)
+        return 0;
+    return s->op != AM_SO_CHAR || am_pp_char_key(s->a) != 0u;
+}
+static int am_pp_page_used(uint32_t pg)                 /* anything on the page, or a name */
+{
+    uint32_t i;
+    if (am_tt.ppage[pg % AM_PP_PAGES][0])
+        return 1;
+    for (i = 0; i < AM_PP_PADS; i++)
+        if (apt.pg[pg % AM_PP_PAGES].pad[i].t)
+            return 1;
+    for (i = 0; i < AM_PP_KNOBS; i++)
+        if (apt.pg[pg % AM_PP_PAGES].knob[i].t)
+            return 1;
+    return 0;
+}
+
+/* ---- the flash ---- */
+static int am_pprec_valid(const am_pprec_t *r, uint32_t kind)
+{
+    uint32_t i, j;
+    if (r->magic != AM_PP_MAGIC || r->kind != kind || r->ver != AM_PP_VER || r->size != 4096u ||
+        r->crc != am_crc32(r, 4096u - 4u))
+        return 0;
+    if (kind == AM_PPR_PAGES) {
+        for (i = 0; i < AM_PP_PAGES; i++) {
+            for (j = 0; j < AM_PP_PADS; j++)
+                if (!am_pp_pad_ok(&r->u.pg[i].pad[j]))
+                    return 0;
+            for (j = 0; j < AM_PP_KNOBS; j++)
+                if (!am_pp_knob_ok(&r->u.pg[i].knob[j]))
+                    return 0;
+        }
+    } else {
+        for (i = 0; i < AM_PP_SEQS; i++)
+            for (j = 0; j < AM_PP_STEPS; j++)
+                if (!am_pp_step_ok(&r->u.pool[i][j]))
+                    return 0;
+    }
+    return 1;
+}
+static int am_psrec_valid(const am_psrec_t *r)
+{
+    return r->magic == AM_PS_MAGIC && r->ver == AM_PP_VER && r->size == 4096u && r->crc == am_crc32(r, 4096u - 4u);
+}
+static uint32_t am_pp_st_crc(void) { return am_crc32(apt.st, sizeof apt.st); }
+/* the newest valid PAGES and POOL records (or nothing set), the slots' titles (or none) */
+static void am_pp_load(void)
+{
+    uint32_t s, k, best[3] = {0, 0, 0};
+    memset(apt.pg, 0, sizeof apt.pg);
+    memset(apt.pool, 0, sizeof apt.pool);
+    apt.sec[0] = apt.sec[1] = apt.sec[2] = -1;
+    apt.seq = 0;
+    for (s = 0; s < 3u; s++) {
+        if (am_fl_read(AM_PP_LO + s * 4096u, &am_pp_buf.r, 4096u))
+            continue;
+        for (k = AM_PPR_PAGES; k <= AM_PPR_POOL; k++) {
+            if (!am_pprec_valid(&am_pp_buf.r, k))
+                continue;
+            if (apt.sec[k] < 0 || (int32_t)(am_pp_buf.r.seq - best[k]) > 0) {
+                apt.sec[k] = (int8_t)s;
+                best[k] = am_pp_buf.r.seq;
+                if (k == AM_PPR_PAGES)
+                    memcpy(apt.pg, am_pp_buf.r.u.pg, sizeof apt.pg);
+                else
+                    memcpy(apt.pool, am_pp_buf.r.u.pool, sizeof apt.pool);
+            }
+            if ((int32_t)(am_pp_buf.r.seq - apt.seq) > 0)
+                apt.seq = am_pp_buf.r.seq;
+        }
+    }
+    memset(apt.st, 0, sizeof apt.st);
+    apt.st_ok = 0;
+    if (!am_fl_read(AM_PS_LO, &am_pp_buf.s, 4096u) && am_psrec_valid(&am_pp_buf.s)) {
+        memcpy(apt.st, am_pp_buf.s.t, sizeof apt.st);
+        apt.st_ok = 1;
+    }
+    apt.up_st = 0xFFFFu;
+}
+static int am_pp_readback(uint32_t off, const void *src)
+{
+    static uint8_t chk[256];
+    uint32_t k;
+    for (k = 0; k < 4096u; k += sizeof chk)
+        if (am_fl_read(off + k, chk, sizeof chk) || memcmp(chk, (const uint8_t *)src + k, sizeof chk))
+            return -1;
+    return 0;
+}
+/* a PAGES or POOL record: into the sector that holds neither live one; 0 done */
+static int am_pp_save(uint32_t kind)
+{
+    uint32_t s, off, other = kind == AM_PPR_PAGES ? AM_PPR_POOL : AM_PPR_PAGES;
+    for (s = 0; s < 3u; s++)
+        if ((int32_t)s != apt.sec[kind] && (int32_t)s != apt.sec[other])
+            break;
+    memset(&am_pp_buf.r, 0, sizeof am_pp_buf.r);
+    am_pp_buf.r.magic = AM_PP_MAGIC;
+    am_pp_buf.r.kind = (uint8_t)kind;
+    am_pp_buf.r.ver = AM_PP_VER;
+    am_pp_buf.r.size = 4096u;
+    am_pp_buf.r.seq = apt.seq + 1u;
+    if (kind == AM_PPR_PAGES)
+        memcpy(am_pp_buf.r.u.pg, apt.pg, sizeof apt.pg);
+    else
+        memcpy(am_pp_buf.r.u.pool, apt.pool, sizeof apt.pool);
+    am_pp_buf.r.crc = am_crc32(&am_pp_buf.r, 4096u - 4u);
+    off = AM_PP_LO + s * 4096u;
+    if (am_fl_erase(off) || am_fl_prog(off, &am_pp_buf.r, 4096u) || am_pp_readback(off, &am_pp_buf.r)) {
+        apt.fails++;
+        return -1;
+    }
+    apt.sec[kind] = (int8_t)s;
+    apt.seq = am_pp_buf.r.seq;
+    apt.saves++;
+    return 0;
+}
+static int am_pp_save_titles(void)
+{
+    memset(&am_pp_buf.s, 0, sizeof am_pp_buf.s);
+    am_pp_buf.s.magic = AM_PS_MAGIC;
+    am_pp_buf.s.ver = AM_PP_VER;
+    am_pp_buf.s.size = 4096u;
+    am_pp_buf.s.seq = apt.seq;
+    memcpy(am_pp_buf.s.t, apt.st, sizeof apt.st);
+    am_pp_buf.s.crc = am_crc32(&am_pp_buf.s, 4096u - 4u);
+    apt.st_ok = 0;                                      /* (until it is read back whole) */
+    if (am_fl_erase(AM_PS_LO) || am_fl_prog(AM_PS_LO, &am_pp_buf.s, 4096u) || am_pp_readback(AM_PS_LO, &am_pp_buf.s)) {
+        apt.fails++;
+        apt.up_info = 1;
+        return -1;
+    }
+    apt.st_ok = 1;
+    apt.saves++;
+    apt.up_info = 1;
+    return 0;
+}
+
+/* ---- the keyboard, the pointer ---- */
+static void am_pp_kb_send(uint32_t mods, uint32_t key)  /* the keys held + (mods, key) for one report */
+{
+    uint8_t k[6];
+    uint32_t i, n = 0;
+    for (i = 0; i < 6u; i++)
+        if (apt.kkeys[i])
+            k[n++] = apt.kkeys[i];
+    if (key && n < 6u)
+        k[n++] = (uint8_t)key;
+    while (n < 6u)
+        k[n++] = 0;
+    am_hid_push_kb(apt.kmods | mods, k);
+}
+static void am_pp_tap(uint32_t mods, uint32_t key)      /* pressed and let go: two reports */
+{
+    am_pp_kb_send(mods, key);
+    am_pp_kb_send(0, 0);
+}
+static void am_pp_key_down(uint32_t mods, uint32_t key)
+{
+    uint32_t i;
+    apt.kmods |= (uint8_t)mods;
+    for (i = 0; i < 6u && key; i++)
+        if (!apt.kkeys[i] || apt.kkeys[i] == key) {
+            apt.kkeys[i] = (uint8_t)key;
+            break;
+        }
+    am_pp_kb_send(0, 0);
+}
+static void am_pp_key_up(uint32_t mods, uint32_t key)   /* (mods 0xFF, key 0: everything up) */
+{
+    uint32_t i;
+    apt.kmods &= (uint8_t)~mods;
+    for (i = 0; i < 6u; i++)
+        if (!key || apt.kkeys[i] == key)
+            apt.kkeys[i] = 0;
+    am_pp_kb_send(0, 0);
+}
+static void am_pp_abs(uint32_t btn, uint32_t x, uint32_t y)
+{
+    apt.abtn = (uint8_t)btn;
+    apt.ax = (uint16_t)x;
+    apt.ay = (uint16_t)y;
+    am_hid_push_abs(btn, x, y);
+}
+static void am_pp_midi(uint32_t cp, uint32_t type, uint32_t d1, uint32_t d2)
+{
+    uint32_t t = (cp >> 4) & 3u;
+    am_txc = (uint8_t)(t == AM_PT_KEYS ? AM_CBL_KEYS : t == AM_PT_BOTH ? AM_CBL_BOTH : AM_CBL_MIDI);
+    am_tx(am_midi_proto(), type, cp & 15u, d1, d2, 0);
+}
+
+/* ---- sequences ---- */
+static void am_pp_run(uint32_t seq, uint32_t cp)
+{
+    uint32_t i;
+    for (i = 0; i < AM_PP_RUNS; i++)
+        if (!apt.run[i].on) {
+            memset(&apt.run[i], 0, sizeof apt.run[i]);
+            apt.run[i].on = 1;
+            apt.run[i].seq = (uint8_t)(seq % AM_PP_SEQS);
+            apt.run[i].cp = (uint8_t)cp;
+            apt.run[i].wait_ms = fm1_ms;
+            return;
+        }
+    am_say("PATCH BUSY", 0);
+}
+static void am_pp_app(uint32_t page, uint32_t pad, uint32_t idx)
+{
+    uint8_t a[3];
+    a[0] = (uint8_t)page;
+    a[1] = (uint8_t)pad;
+    a[2] = (uint8_t)idx;
+    if (!amm.linked) {
+        am_say("NO HELPER", 0);
+        return;
+    }
+    if (am_vh_send(AM_VH_PP_RUN, a, 3))
+        apt.runs_app++;
+}
+/* one step; 0: wait (the HID ring is full), else 1 */
+static int am_pp_step(am_prun_t *r)
+{
+    const am_pstep_t *s;
+    uint32_t v;
+    if (r->step >= AM_PP_STEPS) {
+        r->on = 0;
+        return 1;
+    }
+    s = &apt.pool[r->seq][r->step];
+    if (s->op != AM_SO_END && s->op != AM_SO_DELAY && s->op != AM_SO_NEXT && am_hq_w - am_hq_r > AM_HQ - 4u)
+        return 0;
+    r->step++;
+    v = (uint32_t)s->a | (uint32_t)s->b << 8;
+    switch (s->op) {
+    case AM_SO_END:
+        r->on = 0;
+        break;
+    case AM_SO_KEY:
+        am_pp_tap(s->a, s->b);
+        break;
+    case AM_SO_DOWN:
+        am_pp_key_down(s->a, s->b);
+        break;
+    case AM_SO_UP:
+        am_pp_key_up(0xFFu, 0);
+        break;
+    case AM_SO_CHAR: {
+        uint32_t k = am_pp_char_key(s->a);
+        am_pp_tap(k & 0x200u ? 0x02u : 0u, k & 0xFFu);
+        break;
+    }
+    case AM_SO_DELAY:
+        r->wait_ms = fm1_ms + v;
+        break;
+    case AM_SO_CC:
+        am_pp_midi(r->cp, AM_M_CC, s->a, s->b);
+        break;
+    case AM_SO_NOTE:
+        am_pp_midi(r->cp, s->b ? AM_M_NOTE_ON : AM_M_NOTE_OFF, s->a, s->b);
+        break;
+    case AM_SO_CLICK: {                                 /* a: the buttons; b 0 click, 1 down, 2 up: where the pointer
+                                                         * is (after a MOVE: there), the relative report's buttons */
+        uint32_t btn = s->a & 7u;
+        if (s->b == 1u)
+            apt.rbtn |= (uint8_t)btn;
+        else
+            apt.rbtn &= (uint8_t)~btn;
+        if (s->b == 0u)
+            am_hid_push(apt.rbtn | btn, 0, 0, 0, 0);
+        am_hid_push(apt.rbtn, 0, 0, 0, 0);
+        break;
+    }
+    case AM_SO_MOVEX:
+        r->x = (uint16_t)v;
+        break;
+    case AM_SO_MOVEY:
+        am_pp_abs(apt.abtn, r->x, v);
+        break;
+    case AM_SO_WHEEL:
+        am_hid_push(0, 0, 0, (int8_t)s->a, (int8_t)s->b);
+        break;
+    case AM_SO_APP:
+        am_pp_app(0xFFu, 0xFFu, s->a);
+        break;
+    case AM_SO_NEXT:                                    /* (a string longer than 16: the sequence it goes on in) */
+        if (++r->hops > 16u) {
+            r->on = 0;
+            break;
+        }
+        r->seq = s->a;
+        r->step = 0;
+        break;
+    default:
+        break;
+    }
+    return 1;
+}
+static void am_pp_run_poll(void)
+{
+    uint32_t i, k;
+    for (i = 0; i < AM_PP_RUNS; i++) {
+        am_prun_t *r = &apt.run[i];
+        for (k = 0; k < 8u && r->on && (int32_t)(fm1_ms - r->wait_ms) >= 0; k++)
+            if (!am_pp_step(r))
+                break;
+    }
+}
+
+/* ---- what a slot does, in words (the cards, the strip, the helper's checks) ---- */
+static void am_pp_key_name(uint32_t mods, uint32_t key, char *b, uint32_t n)   /* "CTRL+SHIFT+C" */
+{
+    static const char *const MN[4] = {"CTRL+", "SHIFT+", "ALT+", "WIN+"};
+    uint32_t i;
+    char k[8];
+    b[0] = 0;
+    for (i = 0; i < 4u; i++)
+        if (((mods | mods >> 4) >> i) & 1u)
+            str_cpy(b + str_len(b), MN[i], n - str_len(b));
+    if (key >= 0x04u && key <= 0x1Du) {
+        k[0] = (char)('A' + key - 0x04u);
+        k[1] = 0;
+    } else if (key >= 0x1Eu && key <= 0x27u) {
+        k[0] = (char)(key == 0x27u ? '0' : '1' + key - 0x1Eu);
+        k[1] = 0;
+    } else if (key >= 0x3Au && key <= 0x45u) {
+        k[0] = 'F';
+        fmt_int(k + 1, (int32_t)(key - 0x3Au + 1u));
+    } else {
+        static const uint8_t KC[] = {0x28, 0x29, 0x2A, 0x2B, 0x2C, 0x4F, 0x50, 0x51, 0x52, 0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E};
+        static const char *const KN[] = {"ENTER", "ESC", "BKSP", "TAB", "SPACE", "RIGHT", "LEFT", "DOWN", "UP", "INS",
+                                         "HOME", "PGUP", "DEL", "END", "PGDN"};
+        str_cpy(k, key ? "KEY" : "", sizeof k);
+        for (i = 0; i < sizeof KC; i++)
+            if (KC[i] == key)
+                str_cpy(k, KN[i], sizeof k);
+    }
+    str_cpy(b + str_len(b), k, n - str_len(b));
+    if (str_len(b) && b[str_len(b) - 1u] == '+')
+        b[str_len(b) - 1u] = 0;
+}
+static void am_pp_pad_does(const am_ppad_t *p, char *b, uint32_t n)
+{
+    static const char *const K[AM_PK_N] = {"-", "CC", "NOTE", "MOVE", "CLICK", "RIGHT", "MIDDLE", "", "TEXT", "APP",
+                                          "MULTI"};
+    str_cpy(b, K[p->t % AM_PK_N], n);
+    if (p->t == AM_PK_CC || p->t == AM_PK_NOTE) {
+        str_cpy(b + str_len(b), " ", n - str_len(b));
+        fmt_int(b + str_len(b), p->a);
+    } else if (p->t == AM_PK_KEY) {
+        am_pp_key_name(p->a, p->b, b, n);
+    }
+}
+static void am_pp_title(uint32_t pg, uint32_t slot, char *b)   /* a slot's title (9: 8 + 0) */
+{
+    memcpy(b, apt.st[(pg % AM_PP_PAGES) * AM_PP_SLOTS + slot % AM_PP_SLOTS], AM_PP_TN);
+    b[AM_PP_TN] = 0;
+}
+
+/* ---- the controls ---- */
+static void am_pp_goto(uint32_t pg)
+{
+    am_pp_key_up(0xFFu, 0);                             /* (nothing left held across pages: keys, buttons) */
+    if (apt.abtn)
+        am_pp_abs(0, apt.ax, apt.ay);
+    apt.page = (uint8_t)(pg % AM_PP_PAGES);
+    apt.last_ms = 0;
+    am_mouse_sel_up(7, apt.page);                       /* (the helper's editor: this page) */
+    am.dirty |= AM_D_HEAD | AM_D_CARDS | AM_D_STRIP | AM_D_PADS | AM_D_FOOT;
+}
+static void am_pp_step_page(int32_t d, int used_only)   /* the page before / after (used_only: one with something) */
+{
+    uint32_t i, p = apt.page;
+    for (i = 0; i < AM_PP_PAGES; i++) {
+        p = (p + (d > 0 ? 1u : AM_PP_PAGES - 1u)) % AM_PP_PAGES;
+        if (!used_only || am_pp_page_used(p))
+            break;
+    }
+    if (i == AM_PP_PAGES)                               /* (nothing anywhere: the next one) */
+        p = (apt.page + (d > 0 ? 1u : AM_PP_PAGES - 1u)) % AM_PP_PAGES;
+    am_pp_goto(p);
+}
+static void am_pp_leave(void)                           /* (am_page_to: off the PATCH pages) */
+{
+    uint32_t p;
+    for (p = 0; p < AM_PP_PADS; p++)
+        if ((apt.held >> p) & 1u) {
+            const am_ppad_t *q = &apt.pg[apt.held_pg[p]].pad[p];
+            if (q->t == AM_PK_NOTE && !(q->cp & AM_PC_TOGGLE))
+                am_pp_midi(q->cp, AM_M_NOTE_OFF, q->a, 0);
+        }
+    apt.held = 0;
+    am_pp_key_up(0xFFu, 0);
+    if (apt.abtn)
+        am_pp_abs(0, apt.ax, apt.ay);
+    apt.rbtn = 0;
+    am_hid_push(0, 0, 0, 0, 0);                         /* (a relative click held: up) */
+    apt.dn = 0;
+}
+static void am_pp_fired(uint32_t p, const am_ppad_t *q)   /* the strip: "P5 COPY  CTRL+C" */
+{
+    char t[AM_PP_TN + 1], d[16];
+    str_cpy(apt.last, "P", sizeof apt.last);
+    fmt_int(apt.last + 1, (int32_t)p + 1);
+    am_pp_title(apt.page, p, t);
+    if (t[0]) {
+        str_cpy(apt.last + str_len(apt.last), " ", sizeof apt.last - str_len(apt.last));
+        str_cpy(apt.last + str_len(apt.last), t, sizeof apt.last - str_len(apt.last));
+    }
+    am_pp_pad_does(q, d, sizeof d);
+    str_cpy(apt.last + str_len(apt.last), "  ", sizeof apt.last - str_len(apt.last));
+    str_cpy(apt.last + str_len(apt.last), d, sizeof apt.last - str_len(apt.last));
+    apt.last_ms = fm1_ms | 1u;
+    am.dirty |= AM_D_STRIP;
+}
+static void am_pp_pad(uint32_t p, uint32_t vel)
+{
+    uint32_t pg = vel ? apt.page : apt.held_pg[p], on;
+    const am_ppad_t *q = &apt.pg[pg].pad[p];
+    uint32_t btn = q->t == AM_PK_CLICK ? 1u : q->t == AM_PK_RIGHT ? 2u : q->t == AM_PK_MIDDLE ? 4u : 0u;
+    if (vel) {
+        if ((apt.held >> p) & 1u)
+            return;
+        apt.held |= (uint16_t)(1u << p);
+        apt.held_pg[p] = (uint8_t)pg;
+        am_mouse_sel_up(5, pg * AM_PP_PADS + p);
+    } else {
+        if (!((apt.held >> p) & 1u))
+            return;
+        apt.held &= (uint16_t)~(1u << p);
+    }
+    switch (q->t) {
+    case AM_PK_CC:
+    case AM_PK_NOTE:
+        if (q->cp & AM_PC_TOGGLE) {                     /* TOGGLE: a press flips it, the release nothing */
+            if (!vel)
+                break;
+            apt.latch[pg] ^= (uint16_t)(1u << p);
+            on = (apt.latch[pg] >> p) & 1u;
+        } else {
+            on = vel != 0u;
+        }
+        if (q->t == AM_PK_CC)
+            am_pp_midi(q->cp, AM_M_CC, q->a, on ? q->b : q->c);
+        else
+            am_pp_midi(q->cp, on ? AM_M_NOTE_ON : AM_M_NOTE_OFF, q->a, on ? (q->b ? q->b : vel) : 0u);
+        break;
+    case AM_PK_MOVE:
+        if (vel)
+            am_pp_abs(apt.abtn, am_pp_u16(q->x), am_pp_u16(q->y));
+        break;
+    case AM_PK_CLICK:
+    case AM_PK_RIGHT:
+    case AM_PK_MIDDLE:                                  /* down while held (a drag works), at its point or where it is */
+        if (q->cp & AM_PC_POINT)
+            am_pp_abs(vel ? apt.abtn | btn : apt.abtn & ~btn, vel ? am_pp_u16(q->x) : apt.ax, vel ? am_pp_u16(q->y) : apt.ay);
+        else
+            am_hid_push(vel ? btn : 0u, 0, 0, 0, 0);
+        break;
+    case AM_PK_KEY:                                     /* held while the pad is */
+        if (vel)
+            am_pp_key_down(q->a, q->b);
+        else
+            am_pp_key_up(q->a, q->b);
+        break;
+    case AM_PK_TEXT:
+    case AM_PK_MULTI:
+        if (vel)
+            am_pp_run(q->a, q->cp);
+        break;
+    case AM_PK_APP:
+        if (vel)
+            am_pp_app(pg, p, 0);
+        break;
+    default:
+        break;
+    }
+    if (vel && q->t)
+        am_pp_fired(p, q);
+    am.dirty |= AM_D_PADS;
+}
+static void am_pp_knob(uint32_t i, int32_t d)
+{
+    am_pknob_t *k = &apt.pg[apt.page].knob[i & 7u];
+    int32_t c = d < 0 ? -d : d, j;
+    if (!d)
+        return;
+    am_mouse_sel_up(6, apt.page * AM_PP_KNOBS + (i & 7u));
+    switch (k->t) {
+    case AM_KT_CC: {
+        int32_t v = (int32_t)apt.kv[apt.page][i & 7u] + d;
+        v = v < 0 ? 0 : v > 127 ? 127 : v;
+        if ((uint32_t)v != apt.kv[apt.page][i & 7u]) {
+            apt.kv[apt.page][i & 7u] = (uint8_t)v;
+            am_pp_midi(k->cp, AM_M_CC, k->a, (uint32_t)v);
+        }
+        break;
+    }
+    case AM_KT_MOUSE: {
+        int32_t m = d * (int32_t)k->b;
+        m = m > 127 ? 127 : m < -127 ? -127 : m;
+        am_hid_push(0, k->a == AM_KA_X ? m : 0, k->a == AM_KA_Y ? m : 0, k->a == AM_KA_WHEEL ? d : 0,
+                    k->a == AM_KA_HWHEEL ? d : 0);
+        break;
+    }
+    case AM_KT_CWMIDI:
+        for (j = 0; j < (c > 16 ? 16 : c); j++)
+            am_pp_midi(k->cp, AM_M_CC, d > 0 ? k->a : k->c, d > 0 ? k->b : k->d);
+        break;
+    case AM_KT_CWKEY:
+        for (j = 0; j < (c > 8 ? 8 : c) && am_hq_w - am_hq_r <= AM_HQ - 4u; j++)
+            am_pp_tap(d > 0 ? k->a : k->c, d > 0 ? k->b : k->d);
+        break;
+    default:
+        break;
+    }
+    am.khot_ms[i & 7u] = fm1_ms | 1u;
+    am.dirty |= AM_D_CARDS;
+}
+
+/* the PATCH button, the PATCH pages' own controls (am_ctrl_event, MIDI CTRL); 1 = taken */
+static int am_pp_event(const am_ev_t *e)
+{
+    int here = am.page == AM_PG_PATCH;
+    if (e->kind == AM_EV_BTN && e->id == AM_B_PATCH) {
+        if (e->val) {
+            if (am.learn || !(am.page <= AM_PG_FADERS || am.page == AM_PG_MOUSE || am.page == AM_PG_KEYS || here))
+                return 1;
+            apt.dn = 1;
+            apt.used = 0;
+            apt.dn_ms = fm1_ms;
+            am.dirty |= AM_D_PADS | AM_D_STRIP | AM_D_FOOT;
+        } else if (apt.dn) {
+            apt.dn = 0;
+            if (!apt.used) {
+                if (!here) {
+                    am.pret = am.page;
+                    am_page_to(AM_PG_PATCH);
+                    am_pp_goto(apt.page);
+                } else if (fm1_ms - apt.dn_ms < AM_PP_HOLD_MS) {
+                    am_pp_step_page(1, 1);              /* a tap: the next page with something */
+                }
+            }
+            am.dirty |= AM_D_PADS | AM_D_STRIP | AM_D_FOOT;
+        }
+        return 1;
+    }
+    if (apt.dn) {                                       /* PATCH held: + a pad, + < > */
+        if (e->kind == AM_EV_PAD && e->id < 16u) {
+            if (e->val) {
+                apt.used = 1;
+                if (!here) {
+                    am.pret = am.page;
+                    am_page_to(AM_PG_PATCH);
+                }
+                am_pp_goto(e->id);
+            }
+            return 1;
+        }
+        if (e->kind == AM_EV_BTN && (e->id == AM_B_LEFT || e->id == AM_B_RIGHT)) {
+            if (e->val) {
+                apt.used = 1;
+                if (!here) {
+                    am.pret = am.page;
+                    am_page_to(AM_PG_PATCH);
+                }
+                am_pp_step_page(e->id == AM_B_RIGHT ? 1 : -1, 0);
+            }
+            return 1;
+        }
+    }
+    if (!here)
+        return 0;
+    if (e->kind == AM_EV_PAD && e->id < 16u) {
+        am_pp_pad(e->id, e->val > 0 ? (uint32_t)e->val : 0u);
+        return 1;
+    }
+    if (e->kind == AM_EV_ENC && e->id < 8u) {
+        am_pp_knob(e->id, e->val);
+        return 1;
+    }
+    if (e->kind == AM_EV_BTN) {
+        switch (e->id) {
+        case AM_B_LEFT:
+        case AM_B_RIGHT:
+            if (e->val)
+                am_pp_step_page(e->id == AM_B_RIGHT ? 1 : -1, 0);
+            return 1;
+        case AM_B_KNOB_BANK:
+        case AM_B_FADER_BANK:
+            if (e->val)
+                am_page_to(e->id == AM_B_KNOB_BANK ? AM_PG_KNOBS : AM_PG_FADERS);
+            return 1;
+        case AM_B_SEQ_REC:
+        case AM_B_PARA:
+        case AM_B_FX:
+        case AM_B_SEQ:
+        case AM_B_SEQ_PLAY:
+        case AM_B_BT:
+            return 1;                                   /* (nothing here yet) */
+        default:
+            return 0;
+        }
+    }
+    return 0;
+}
+
+/* ---- the helper link (am_hid.h AM_VH_PP_*) ---- */
+static void am_pp_link_up(void)                         /* the link came up: what the SMK keeps, its titles' CRC */
+{
+    apt.up_info = 1;
+}
+static void am_pp_vh_in(const uint8_t *m)
+{
+    uint32_t pg = m[2] % AM_PP_PAGES, i, n, ok;
+    switch (m[0]) {
+    case AM_VH_PP_GET:
+        if (m[2] & 1u) {
+            apt.up_pads = ~(uint64_t)0;
+            apt.up_knobs = 0xFFFFu;
+            apt.up_seqs = ~(uint64_t)0;
+        }
+        if (m[2] & 2u)
+            apt.up_st = 0;
+        apt.up_info = 1;
+        break;
+    case AM_VH_PP_PADS: {                               /* page, first, n (1..4), n x 12 */
+        uint32_t first = m[3];
+        n = m[4] > 4u ? 4u : m[4];
+        ok = m[2] < AM_PP_PAGES && first + n <= AM_PP_PADS && n;
+        for (i = 0; i < n && ok; i++)
+            ok = am_pp_pad_ok((const am_ppad_t *)(m + 5 + 12u * i));
+        if (ok) {
+            memcpy(&apt.pg[pg].pad[first], m + 5, 12u * n);
+            apt.pg_ms = fm1_ms | 1u;
+            apt.sets++;
+        } else {
+            apt.refused++;
+        }
+        for (i = first / 4u; i <= (first + (n ? n - 1u : 0u)) / 4u && i < 4u; i++)
+            apt.up_pads |= (uint64_t)1u << (pg * 4u + i);   /* (back as kept: what was refused too) */
+        am.dirty |= AM_D_CARDS | AM_D_PADS | AM_D_STRIP;
+        break;
+    }
+    case AM_VH_PP_KNOBS:                                /* page, 8 x 7 */
+        ok = m[2] < AM_PP_PAGES;
+        for (i = 0; i < AM_PP_KNOBS && ok; i++)
+            ok = am_pp_knob_ok((const am_pknob_t *)(m + 3 + 7u * i));
+        if (ok) {
+            memcpy(apt.pg[pg].knob, m + 3, 7u * AM_PP_KNOBS);
+            apt.pg_ms = fm1_ms | 1u;
+            apt.sets++;
+        } else {
+            apt.refused++;
+        }
+        apt.up_knobs |= (uint16_t)(1u << pg);
+        am.dirty |= AM_D_CARDS | AM_D_PADS;
+        break;
+    case AM_VH_PP_SEQ: {                                /* sequence, 16 x 3 */
+        uint32_t s = m[2] % AM_PP_SEQS;
+        ok = m[2] < AM_PP_SEQS;
+        for (i = 0; i < AM_PP_STEPS && ok; i++)
+            ok = am_pp_step_ok((const am_pstep_t *)(m + 3 + 3u * i));
+        if (ok) {
+            memcpy(apt.pool[s], m + 3, 3u * AM_PP_STEPS);
+            apt.pl_ms = fm1_ms | 1u;
+            apt.sets++;
+        } else {
+            apt.refused++;
+        }
+        apt.up_seqs |= (uint64_t)1u << s;
+        break;
+    }
+    case AM_VH_PP_STITLES: {                            /* first (16-bit), n (1..7), n x 8: A-Z 0-9 space, 0-padded */
+        uint32_t first = am_pp_u16(m + 2), k;
+        n = m[4] > 7u ? 7u : m[4];
+        if (first + n > AM_PP_PAGES * AM_PP_SLOTS)
+            break;
+        for (i = 0; i < n; i++) {
+            char t[AM_PP_TN];
+            const uint8_t *s = m + 5 + AM_PP_TN * i;
+            for (k = 0; k < AM_PP_TN; k++) {
+                uint8_t c = s[k];
+                if (c >= 'a' && c <= 'z')
+                    c = (uint8_t)(c - 32);
+                t[k] = (char)((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ' || !c ? c : ' ');
+            }
+            for (k = 0; k < AM_PP_TN; k++)              /* (after a 0: 0s) */
+                if (!t[k])
+                    memset(t + k, 0, AM_PP_TN - k);
+            for (k = AM_PP_TN; k > 0u && (t[k - 1u] == ' ' || !t[k - 1u]); k--)
+                t[k - 1u] = 0;                          /* (trailing spaces: off) */
+            if (memcmp(apt.st[first + i], t, AM_PP_TN)) {
+                memcpy(apt.st[first + i], t, AM_PP_TN);
+                apt.st_ms = fm1_ms | 1u;
+            }
+        }
+        apt.up_info = 1;
+        am.dirty |= AM_D_CARDS | AM_D_STRIP;
+        break;
+    }
+    default:
+        break;
+    }
+}
+/* one report up per poll while the ring has room: the info, the pad blocks, the knobs, the sequences, the titles */
+static void am_pp_upload(void)
+{
+    uint8_t a[60];
+    uint32_t i;
+    if (!amm.linked || am_vq_w - am_vq_r >= AM_VQ / 2u)
+        return;
+    if (apt.up_info) {
+        uint32_t c = am_pp_st_crc();
+        a[0] = apt.page;
+        a[1] = apt.st_ok;
+        a[2] = (uint8_t)c;
+        a[3] = (uint8_t)(c >> 8);
+        a[4] = (uint8_t)(c >> 16);
+        a[5] = (uint8_t)(c >> 24);
+        a[6] = am.page == AM_PG_PATCH;
+        a[7] = AM_PP_VER;
+        if (am_vh_send(AM_VH_PP_INFO_UP, a, 8))
+            apt.up_info = 0;
+        return;
+    }
+    if (apt.up_pads) {
+        for (i = 0; i < 64u && !((apt.up_pads >> i) & 1u); i++)
+            ;
+        a[0] = (uint8_t)(i / 4u);
+        a[1] = (uint8_t)((i % 4u) * 4u);
+        a[2] = 4;
+        memcpy(a + 3, &apt.pg[i / 4u].pad[(i % 4u) * 4u], 48);
+        if (am_vh_send(AM_VH_PP_PADS_UP, a, 51))
+            apt.up_pads &= ~((uint64_t)1u << i);
+        return;
+    }
+    if (apt.up_knobs) {
+        for (i = 0; i < 16u && !((apt.up_knobs >> i) & 1u); i++)
+            ;
+        a[0] = (uint8_t)i;
+        memcpy(a + 1, apt.pg[i].knob, 56);
+        if (am_vh_send(AM_VH_PP_KNOBS_UP, a, 57))
+            apt.up_knobs &= (uint16_t)~(1u << i);
+        return;
+    }
+    if (apt.up_seqs) {
+        for (i = 0; i < 64u && !((apt.up_seqs >> i) & 1u); i++)
+            ;
+        a[0] = (uint8_t)i;
+        memcpy(a + 1, apt.pool[i], 48);
+        if (am_vh_send(AM_VH_PP_SEQ_UP, a, 49))
+            apt.up_seqs &= ~((uint64_t)1u << i);
+        return;
+    }
+    if (apt.up_st < AM_PP_PAGES * AM_PP_SLOTS) {
+        uint32_t n = AM_PP_PAGES * AM_PP_SLOTS - apt.up_st;
+        n = n > 7u ? 7u : n;
+        a[0] = (uint8_t)apt.up_st;
+        a[1] = (uint8_t)(apt.up_st >> 8);
+        a[2] = (uint8_t)n;
+        memcpy(a + 3, apt.st[apt.up_st], AM_PP_TN * n);
+        if (am_vh_send(AM_VH_PP_STITLES_UP, a, 3u + AM_PP_TN * n))
+            apt.up_st = (uint16_t)(apt.up_st + n >= AM_PP_PAGES * AM_PP_SLOTS ? 0xFFFFu : apt.up_st + n);
+    }
+}
+static void am_pp_poll(void)
+{
+    am_pp_run_poll();
+    if (apt.pg_ms && (int32_t)(fm1_ms - apt.pg_ms) >= (int32_t)AM_PP_SAVE_MS) {
+        apt.pg_ms = 0;
+        am_pp_save(AM_PPR_PAGES);
+    }
+    if (apt.pl_ms && (int32_t)(fm1_ms - apt.pl_ms) >= (int32_t)AM_PP_SAVE_MS) {
+        apt.pl_ms = 0;
+        am_pp_save(AM_PPR_POOL);
+    }
+    if (apt.st_ms && (int32_t)(fm1_ms - apt.st_ms) >= (int32_t)AM_PP_SAVE_MS) {
+        apt.st_ms = 0;
+        am_pp_save_titles();
+    }
+    if (apt.last_ms && fm1_ms - apt.last_ms >= 3000u) {
+        apt.last_ms = 0;
+        am.dirty |= AM_D_STRIP;
+    }
+    am_pp_upload();
+}
+
+/* ---- the screen: the knob cards, the header, the strip, the footer, the pads ---- */
+static void am_pp_cards(am_card_t *out)
+{
+    uint32_t i;
+    for (i = 0; i < 8u; i++) {
+        const am_pknob_t *k = &apt.pg[apt.page].knob[i];
+        char t[AM_PP_TN + 1], v[16], u[8];
+        static const char *const AX[AM_KA_N] = {"MOUSE X", "MOUSE Y", "WHEEL", "H WHEEL"};
+        v[0] = u[0] = 0;
+        switch (k->t) {
+        case AM_KT_CC:
+            str_cpy(v, "CC", sizeof v);
+            fmt_int(v + 2, k->a);
+            fmt_int(u, apt.kv[apt.page][i]);
+            break;
+        case AM_KT_MOUSE:
+            str_cpy(v, AX[k->a % AM_KA_N], sizeof v);
+            break;
+        case AM_KT_CWMIDI:
+            str_cpy(v, "CW CC", sizeof v);
+            fmt_int(v + 5, k->a);
+            break;
+        case AM_KT_CWKEY:
+            am_pp_key_name(k->a, k->b, v, sizeof v);
+            str_cpy(u, "CW", sizeof u);
+            break;
+        default:
+            str_cpy(v, "-", sizeof v);
+            break;
+        }
+        am_card_set(&out[i], "", v, u, -1, k->t == AM_KT_NONE);
+        out[i].label[0] = 'K';
+        out[i].label[1] = (char)('1' + i);
+        out[i].label[2] = 0;
+        out[i].kind = AM_CK_FX;
+        out[i].hot = (uint8_t)(am.khot_ms[i] != 0);
+        am_pp_title(apt.page, AM_PP_PADS + i, t);
+        if (t[0]) {
+            str_cpy(out[i].title, t, sizeof out[i].title);
+            out[i].tcol = am_tt_rgb(k->col ? k->col - 1u : apt.page);
+        }
+    }
+}
+static void am_pp_head(char *b, uint32_t n)             /* "PATCH 3" (a named page: am_ui.c draws the name) */
+{
+    str_cpy(b, "PATCH ", n);
+    fmt_int(b + str_len(b), (int32_t)apt.page + 1);
+}
+static const char *am_pp_strip(void)
+{
+    if (apt.dn)
+        return "PATCH + PAD: PAGE   + < >: PREV NEXT";
+    if (apt.last_ms)
+        return apt.last;
+    return "PADS: ACTIONS   K1-K8   < > PAGES";
+}
+static const char *am_pp_foot(void)
+{
+    return amm.linked ? "PATCH: NEXT  KNOB/FADER BANK: BACK" : "NO HELPER (APPS)  PATCH: NEXT";
+}
+static void am_pp_pad_led(uint32_t p, uint8_t *rgb)     /* a pad's LED on the PATCH pages (or the map, PATCH held) */
+{
+    uint32_t c;
+    const uint8_t *k;
+    rgb[0] = rgb[1] = rgb[2] = 0;
+    if (apt.dn) {                                       /* the map: this page white, pages with something coloured */
+        if (p == apt.page) {
+            rgb[0] = rgb[1] = rgb[2] = 220;
+        } else if (am_pp_page_used(p)) {
+            rgb[0] = AM_PAD_RGB[p][0];
+            rgb[1] = AM_PAD_RGB[p][1];
+            rgb[2] = AM_PAD_RGB[p][2];
+        }
+        return;
+    }
+    if (!apt.pg[apt.page].pad[p].t)
+        return;
+    if ((apt.held >> p) & 1u || ((apt.latch[apt.page] >> p) & 1u)) {
+        rgb[0] = rgb[1] = rgb[2] = 240;
+        return;
+    }
+    c = apt.pg[apt.page].pad[p].col;
+    k = AM_PAD_RGB[c ? c - 1u : p];
+    rgb[0] = k[0];
+    rgb[1] = k[1];
+    rgb[2] = k[2];
+}

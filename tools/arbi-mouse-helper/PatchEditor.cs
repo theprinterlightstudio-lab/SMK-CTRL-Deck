@@ -1,0 +1,842 @@
+// ARBI Mouse Helper, stage 2p: the editor's PATCH PAGES tab (PatchPages.cs: the model, the link). Built with
+// ArbiMouseHelper.cs (build-helper.bat).
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Windows.Forms;
+
+namespace ArbiMouseHelper
+{
+    // the pages on the left, the SMK's 8 knobs and 16 pads in the middle, what the selected one does on the right. Edits
+    // are staged (ppWork) until "Save and send to SMK".
+    partial class EditorForm
+    {
+        public const int TAB_PATCH = 5;
+        static readonly Color[] PAD_RGB = {
+            Color.FromArgb(255, 40, 40), Color.FromArgb(255, 120, 0), Color.FromArgb(255, 200, 0), Color.FromArgb(200, 255, 0),
+            Color.FromArgb(60, 255, 40), Color.FromArgb(0, 255, 140), Color.FromArgb(0, 230, 230), Color.FromArgb(0, 150, 255),
+            Color.FromArgb(40, 60, 255), Color.FromArgb(140, 40, 255), Color.FromArgb(220, 0, 255), Color.FromArgb(255, 0, 160),
+            Color.FromArgb(255, 110, 110), Color.FromArgb(255, 190, 120), Color.FromArgb(150, 255, 190), Color.FromArgb(170, 190, 255) };
+        Button tabPatch;
+        Panel ppan, pinsp;
+        PatchGrid pgrid;
+        Button[] ppages = new Button[PP.PAGES];
+        TextBox ppname;
+        Label ppsmk, pptop, pphead, ppdoes;
+        PatchBook ppWork;
+        bool ppDirty;
+        public int PPage, PSelKind = 0, PSelIdx = -1;              // PSelKind 0 a pad, 1 a knob
+        TextBox ptitle, ptext, papp, psS;
+        ComboBox pact, pcol, pport, pkey, paxis, pkey2, pskey, psop, psbtn, psmode;
+        NumericUpDown pch, pa, pb, pc, px, py, pd, psA, psB;
+        CheckBox ptoggle, ppoint;
+        CheckBox[] pmods = new CheckBox[4], pmods2 = new CheckBox[4], psmods = new CheckBox[4];
+        Label ltitle, la, lb, lc, ld, plx, ply, lkey, lkey2, lsA, lsB, lpick, lsteps, lport, lch, laxis, lapp, ltext, lcol, lact;
+        Button ppick, pbrowse, psadd, psdel, psup, psdn, pspick, psbrowse;
+        ListBox psteps;
+        System.Windows.Forms.Timer pickTimer = new System.Windows.Forms.Timer();
+        int pickLeft, stepY;
+        bool pickStep;
+
+        void BuildPatch()
+        {
+            tabPatch = B(this, "PATCH PAGES", 646, 12, 120, 32, delegate { SetTab(TAB_PATCH); });
+            status.Left = 776;
+            status.Width = 220;
+            ppan = new Panel();
+            ppan.BackColor = BG;
+            ppan.SetBounds(16, 56, 1208, 640);
+            ppan.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Bottom | AnchorStyles.Right;
+            Controls.Add(ppan);
+            ppan.Visible = false;
+            L(ppan, "PAGES", 0, 0, 170, DIM, 8.5f, true);
+            for (int p = 0; p < PP.PAGES; p++) {
+                int pp = p;
+                ppages[p] = B(ppan, "", 0, 20 + 32 * p, 170, 30, delegate { PShowPage(pp); });
+                ppages[p].TextAlign = ContentAlignment.MiddleLeft;
+            }
+            L(ppan, "PAGE NAME  (the SMK's header)", 0, 548, 180, DIM, 8.5f, false);
+            ppname = TitleBox(ppan, 0, 568, 170);
+            ppname.TextChanged += delegate {
+                if (loading) return;
+                PW().PageName[PPage] = Titles.Clean(ppname.Text);
+                pptop.Text = PTop();
+                PDirty();
+            };
+            pptop = L(ppan, "", 184, 0, 600, TXT, 9f, true);
+            pgrid = new PatchGrid(this);
+            pgrid.SetBounds(184, 22, 600, 350);
+            ppan.Controls.Add(pgrid);
+            ppsmk = L(ppan, "", 184, 378, 600, DIM, 9f, false);
+            ppsmk.Height = 56;
+            Label help = L(ppan, "On the SMK (MIDI CTRL): PATCH opens these pages; tapped there: the next page with something.\n" +
+                                 "PATCH held: the page map on the pads; + a pad: that page; + < >: the page before / after.\n" +
+                                 "< > on a page: before / after; KNOB / FADER BANK: back to the knobs / faders.\n" +
+                                 "Keys and clicks go to the window in front (US keyboard layout); a point is on the main screen.\n" +
+                                 "OPEN APP: this helper opens it.",
+                           184, 470, 600, DIM, 8.5f, false);
+            help.Height = 90;
+            help.Visible = false;
+            Button hb = B(ppan, "?  HOW PATCH PAGES WORK", 184, 438, 200, 26, null);
+            hb.Click += delegate {
+                help.Visible = !help.Visible;
+                hb.Text = (help.Visible ? "×  " : "?  ") + "HOW PATCH PAGES WORK";
+            };
+
+            pinsp = new Panel();
+            pinsp.BackColor = PANEL;
+            pinsp.SetBounds(792, 0, 416, 640);
+            pinsp.Anchor = AnchorStyles.Top | AnchorStyles.Right | AnchorStyles.Bottom;
+            ppan.Controls.Add(pinsp);
+            pphead = L(pinsp, "Select a pad or a knob", 14, 10, 390, TXT, 13f, true);
+            ppdoes = L(pinsp, "", 14, 38, 390, DIM, 9f, false);
+            ltitle = L(pinsp, "TITLE  (8: A-Z 0-9 space)", 14, 62, 160, DIM, 8.5f, false);
+            ptitle = T(pinsp, 14, 82, 150);
+            ptitle.MaxLength = 8;
+            ptitle.CharacterCasing = CharacterCasing.Upper;
+            ptitle.TextChanged += delegate {
+                if (!loading) PSet(delegate(PPad d) { d.Title = PP.CleanTitle(ptitle.Text); }, delegate(PKnob k) { k.Title = PP.CleanTitle(ptitle.Text); });
+            };
+            lcol = L(pinsp, "COLOUR", 180, 62, 100, DIM, 8.5f, false);
+            pcol = C(pinsp, 180, 82, 130);
+            pcol.Items.Add("ITS OWN");
+            for (int i = 1; i <= 16; i++) pcol.Items.Add("COLOUR " + i);
+            pcol.Tag = PAD_RGB;
+            pcol.SelectedIndexChanged += delegate {
+                if (!loading) PSet(delegate(PPad d) { d.Col = pcol.SelectedIndex; }, delegate(PKnob k) { k.Col = pcol.SelectedIndex; });
+            };
+            lact = L(pinsp, "ACTION", 14, 114, 100, DIM, 8.5f, false);
+            pact = C(pinsp, 14, 134, 200);
+            pact.MaxDropDownItems = 12;
+            pact.SelectedIndexChanged += delegate {
+                if (loading || PSelIdx < 0) return;
+                int t = pact.SelectedIndex;
+                PSet(delegate(PPad d) { if (d.T != t) PDefaults(d, t); }, delegate(PKnob k) { if (k.T != t) KDefaults(k, t); });
+                PRefillInsp();
+            };
+            lport = L(pinsp, "PORT", 0, 0, 120, DIM, 8.5f, false);
+            pport = C(pinsp, 0, 0, 120);
+            pport.Items.AddRange(PP.PORTS);
+            pport.SelectedIndexChanged += delegate {
+                if (!loading) PSet(delegate(PPad d) { d.Port = pport.SelectedIndex; }, delegate(PKnob k) { k.Port = pport.SelectedIndex; });
+            };
+            lch = L(pinsp, "CHANNEL", 0, 0, 80, DIM, 8.5f, false);
+            pch = N(pinsp, 0, 0, 70);
+            pch.Minimum = 1;
+            pch.Maximum = 16;
+            pch.ValueChanged += delegate {
+                if (!loading) PSet(delegate(PPad d) { d.Ch = (int)pch.Value - 1; }, delegate(PKnob k) { k.Ch = (int)pch.Value - 1; });
+            };
+            la = L(pinsp, "", 0, 0, 100, DIM, 8.5f, false); pa = N(pinsp, 0, 0, 80);
+            lb = L(pinsp, "", 0, 0, 130, DIM, 8.5f, false); pb = N(pinsp, 0, 0, 80);
+            lc = L(pinsp, "", 0, 0, 100, DIM, 8.5f, false); pc = N(pinsp, 0, 0, 80);
+            ld = L(pinsp, "", 0, 0, 100, DIM, 8.5f, false); pd = N(pinsp, 0, 0, 80);
+            EventHandler abcd = delegate {
+                if (loading) return;
+                PSet(delegate(PPad d) { d.A = (int)pa.Value; d.B = (int)pb.Value; d.C = (int)pc.Value; },
+                     delegate(PKnob k) {
+                         if (k.T == PP.KT_CC) k.A = (int)pa.Value;
+                         else if (k.T == PP.KT_MOUSE) k.B = (int)pb.Value;
+                         else if (k.T == PP.KT_CWMIDI) { k.A = (int)pa.Value; k.B = (int)pb.Value; k.C = (int)pc.Value; k.D = (int)pd.Value; }
+                     });
+            };
+            pa.ValueChanged += abcd;
+            pb.ValueChanged += abcd;
+            pc.ValueChanged += abcd;
+            pd.ValueChanged += abcd;
+            ptoggle = Chk(pinsp, "TOGGLE  (a press: on, the next: off)");
+            ptoggle.CheckedChanged += delegate { if (!loading) PSet(delegate(PPad d) { d.Toggle = ptoggle.Checked; }, null); };
+            laxis = L(pinsp, "MOVES", 0, 0, 140, DIM, 8.5f, false);
+            paxis = C(pinsp, 0, 0, 140);
+            paxis.Items.AddRange(PP.AXES);
+            paxis.SelectedIndexChanged += delegate { if (!loading) PSet(null, delegate(PKnob k) { k.A = paxis.SelectedIndex; }); };
+            plx = L(pinsp, "X  (0..32767)", 0, 0, 100, DIM, 8.5f, false); px = N(pinsp, 0, 0, 90);
+            ply = L(pinsp, "Y  (0..32767)", 0, 0, 100, DIM, 8.5f, false); py = N(pinsp, 0, 0, 90);
+            px.Minimum = py.Minimum = 0;
+            px.Maximum = py.Maximum = 32767;
+            EventHandler xy = delegate { if (!loading) PSet(delegate(PPad d) { d.X = (int)px.Value; d.Y = (int)py.Value; }, null); };
+            px.ValueChanged += xy;
+            py.ValueChanged += xy;
+            ppick = B(pinsp, "Pick the point (3 s)", 0, 0, 170, 28, delegate { StartPick(false); });
+            lpick = L(pinsp, "", 0, 0, 380, SEL, 9f, true);
+            ppoint = Chk(pinsp, "AT ITS POINT  (else where the pointer is)");
+            ppoint.CheckedChanged += delegate { if (!loading) { PSet(delegate(PPad d) { d.AtPoint = ppoint.Checked; }, null); PRefillInsp(); } };
+            lkey = L(pinsp, "SHORTCUT", 0, 0, 300, DIM, 8.5f, false);
+            pkey = KeyCombo(pinsp, pmods);
+            lkey2 = L(pinsp, "CCW SHORTCUT", 0, 0, 300, DIM, 8.5f, false);
+            pkey2 = KeyCombo(pinsp, pmods2);
+            EventHandler keys = delegate {
+                if (loading) return;
+                PSet(delegate(PPad d) { d.A = Mods(pmods); d.B = KeyOf(pkey); },
+                     delegate(PKnob k) { k.A = Mods(pmods); k.B = KeyOf(pkey); k.C = Mods(pmods2); k.D = KeyOf(pkey2); });
+            };
+            pkey.SelectedIndexChanged += keys;
+            pkey2.SelectedIndexChanged += keys;
+            foreach (CheckBox cb in pmods) cb.CheckedChanged += keys;
+            foreach (CheckBox cb in pmods2) cb.CheckedChanged += keys;
+            ltext = L(pinsp, "TEXT  (typed with the US layout; Enter: a new line)", 0, 0, 390, DIM, 8.5f, false);
+            ptext = T(pinsp, 0, 0, 388);
+            ptext.Multiline = true;
+            ptext.AcceptsReturn = true;
+            ptext.ScrollBars = ScrollBars.Vertical;
+            ptext.TextChanged += delegate { if (!loading) PSet(delegate(PPad d) { d.Text = ptext.Text.Replace("\r\n", "\n"); }, null); };
+            lapp = L(pinsp, "APP, FILE, FOLDER OR WEB ADDRESS", 0, 0, 390, DIM, 8.5f, false);
+            papp = T(pinsp, 0, 0, 300);
+            papp.TextChanged += delegate { if (!loading) PSet(delegate(PPad d) { d.App = papp.Text.Trim(); }, null); };
+            pbrowse = B(pinsp, "Browse", 0, 0, 80, 26, delegate { Browse(papp); });
+            lsteps = L(pinsp, "STEPS  (in order; 64 x 16 for all the pages)", 0, 0, 390, DIM, 8.5f, false);
+            psteps = new ListBox();
+            psteps.BackColor = KEY;
+            psteps.ForeColor = TXT;
+            psteps.BorderStyle = BorderStyle.FixedSingle;
+            psteps.Font = new Font("Segoe UI", 10.5f);
+            psteps.ItemHeight = 22;
+            psteps.IntegralHeight = false;
+            pinsp.Controls.Add(psteps);
+            psteps.SelectedIndexChanged += delegate { if (!loading) PRefillStep(); };
+            psadd = B(pinsp, "+ Step", 0, 0, 70, 26, delegate { StepEdit(0); });
+            psdel = B(pinsp, "Remove", 0, 0, 70, 26, delegate { StepEdit(1); });
+            psup = B(pinsp, "Up", 0, 0, 50, 26, delegate { StepEdit(2); });
+            psdn = B(pinsp, "Down", 0, 0, 56, 26, delegate { StepEdit(3); });
+            psop = C(pinsp, 0, 0, 170);
+            psop.Items.AddRange(PP.STEP_NAMES);
+            psop.MaxDropDownItems = 12;
+            psop.SelectedIndexChanged += delegate {
+                if (loading) return;
+                StepSet(delegate(PStep s) {
+                    int op = PP.STEP_OPS[Math.Max(0, psop.SelectedIndex)];
+                    if (s.Op == op) return;
+                    s.Op = op;
+                    s.A = op == PP.SO_DELAY ? 100 : op == PP.SO_CLICK ? 1 : op == PP.SO_WHEEL ? 1 : op == PP.SO_CC ? 20 :
+                          op == PP.SO_NOTE ? 60 : op == PP.SO_MOVE ? 16384 : 0;
+                    s.B = op == PP.SO_CC ? 127 : op == PP.SO_NOTE ? 100 : op == PP.SO_MOVE ? 16384 : 0;
+                    s.S = "";
+                });
+                PRefillStep();
+            };
+            lsA = L(pinsp, "", 0, 0, 120, DIM, 8.5f, false); psA = N(pinsp, 0, 0, 90);
+            lsB = L(pinsp, "", 0, 0, 140, DIM, 8.5f, false); psB = N(pinsp, 0, 0, 90);
+            EventHandler sab = delegate { if (!loading) StepSet(delegate(PStep s) { s.A = (int)psA.Value; s.B = (int)psB.Value; }); };
+            psA.ValueChanged += sab;
+            psB.ValueChanged += sab;
+            pskey = KeyCombo(pinsp, psmods);
+            EventHandler skeys = delegate { if (!loading) StepSet(delegate(PStep s) { s.A = Mods(psmods); s.B = KeyOf(pskey); }); };
+            pskey.SelectedIndexChanged += skeys;
+            foreach (CheckBox cb in psmods) cb.CheckedChanged += skeys;
+            psbtn = C(pinsp, 0, 0, 110);
+            psbtn.Items.AddRange(PP.BUTTONS);
+            psmode = C(pinsp, 0, 0, 90);
+            psmode.Items.AddRange(PP.CLICK_MODES);
+            EventHandler sclick = delegate {
+                if (!loading) StepSet(delegate(PStep s) { s.A = 1 << Math.Max(0, psbtn.SelectedIndex); s.B = Math.Max(0, psmode.SelectedIndex); });
+            };
+            psbtn.SelectedIndexChanged += sclick;
+            psmode.SelectedIndexChanged += sclick;
+            psS = T(pinsp, 0, 0, 300);
+            psS.TextChanged += delegate { if (!loading) StepSet(delegate(PStep s) { s.S = psS.Text; }); };
+            pspick = B(pinsp, "Pick the point (3 s)", 0, 0, 170, 26, delegate { StartPick(true); });
+            psbrowse = B(pinsp, "Browse", 0, 0, 80, 26, delegate { Browse(psS); });
+            pickTimer.Interval = 1000;
+            pickTimer.Tick += delegate { PickTick(); };
+            h.PatchChanged = delegate {
+                try {
+                    if (IsHandleCreated) BeginInvoke((MethodInvoker)delegate { if (Tab == TAB_PATCH) PSmkText(); });
+                } catch (Exception) {
+                }
+            };
+            FormClosed += delegate { h.PatchChanged = null; pickTimer.Stop(); };
+        }
+        static CheckBox Chk(Control parent, string s)
+        {
+            CheckBox c = new CheckBox();
+            c.Text = s;
+            c.ForeColor = TXT;
+            c.Font = new Font("Segoe UI", 9f);
+            c.SetBounds(0, 0, 330, 24);
+            parent.Controls.Add(c);
+            return c;
+        }
+        ComboBox KeyCombo(Control parent, CheckBox[] mods)
+        {
+            string[] mn = { "CTRL", "SHIFT", "ALT", "WIN" };
+            for (int i = 0; i < 4; i++) mods[i] = Chk(parent, mn[i]);
+            ComboBox c = C(parent, 0, 0, 110);
+            c.Items.Add("(no key)");
+            foreach (KeyValuePair<string, int> k in PP.KEYS) c.Items.Add(k.Key);
+            c.MaxDropDownItems = 20;
+            return c;
+        }
+        static int Mods(CheckBox[] m) { int v = 0; for (int i = 0; i < 4; i++) if (m[i].Checked) v |= 1 << i; return v; }
+        static int KeyOf(ComboBox c) { return c.SelectedIndex <= 0 ? 0 : PP.KEYS[c.SelectedIndex - 1].Value; }
+        static void ShowKey(CheckBox[] m, ComboBox c, int mods, int key)
+        {
+            for (int i = 0; i < 4; i++) m[i].Checked = (((mods | mods >> 4) >> i) & 1) != 0;
+            c.SelectedIndex = PP.KeyIndex(key) + 1;
+        }
+        static void PlaceKey(CheckBox[] m, ComboBox c, int x, int y)
+        {
+            for (int i = 0; i < 4; i++) {
+                m[i].SetBounds(x + 64 * i, y, 62, 24);
+                m[i].Visible = true;
+            }
+            c.SetBounds(x + 262, y, 120, 24);
+            c.Visible = true;
+        }
+        void Browse(TextBox t)
+        {
+            using (OpenFileDialog d = new OpenFileDialog()) {
+                d.Filter = "Programs and shortcuts|*.exe;*.lnk;*.bat;*.cmd|All files|*.*";
+                if (d.ShowDialog(this) == DialogResult.OK) t.Text = d.FileName;
+            }
+        }
+
+        // ---- the staged copy ----
+        PatchBook PW()
+        {
+            if (ppWork == null) ppWork = h.PB.Clone();
+            return ppWork;
+        }
+        public bool PatchDirty { get { return ppDirty; } }
+        void PDirty()
+        {
+            ppDirty = true;
+            pgrid.Invalidate();
+            PPagesText();
+            PSmkText();
+            dirty.Text = "● Unsent changes";
+            if (auto.Checked) SaveSend();
+        }
+        void PSet(Action<PPad> pad, Action<PKnob> knob)
+        {
+            if (PSelIdx < 0) return;
+            if (PSelKind == 0) { if (pad != null) pad(PW().Pad[PPage, PSelIdx]); }
+            else if (knob != null) knob(PW().Knob[PPage, PSelIdx]);
+            ppdoes.Text = PDoes();
+            PDirty();
+        }
+        static void PDefaults(PPad d, int t)
+        {
+            d.T = t;
+            d.A = t == PP.PK_CC ? 20 : t == PP.PK_NOTE ? 60 : 0;
+            d.B = t == PP.PK_CC ? 127 : 0;
+            d.C = 0;
+            d.Toggle = false;
+            if (t == PP.PK_MOVE || t == PP.PK_CLICK || t == PP.PK_RIGHT || t == PP.PK_MIDDLE) {
+                if (d.X == 0) d.X = 16384;
+                if (d.Y == 0) d.Y = 16384;
+            }
+            if (t == PP.PK_MULTI && d.Steps.Count == 0) {
+                PStep s = new PStep();
+                s.Op = PP.SO_KEY;
+                s.A = 1;
+                s.B = 0x06;                                        // (CTRL+C: a start)
+                d.Steps.Add(s);
+            }
+        }
+        static void KDefaults(PKnob k, int t)
+        {
+            k.T = t;
+            k.A = t == PP.KT_CC || t == PP.KT_CWMIDI ? 20 : 0;
+            k.B = t == PP.KT_MOUSE ? 4 : t == PP.KT_CWMIDI ? 1 : 0;
+            k.C = t == PP.KT_CWMIDI ? 20 : 0;
+            k.D = t == PP.KT_CWMIDI ? 127 : 0;
+            if (t == PP.KT_CWKEY) { k.B = 0x4F; k.D = 0x50; }   // (RIGHT / LEFT)
+        }
+        string PDoes()
+        {
+            if (PSelIdx < 0) return "";
+            string s = PSelKind == 0 ? PW().Pad[PPage, PSelIdx].Describe() : PW().Knob[PPage, PSelIdx].Describe();
+            return s.Length > 0 ? s : "Nothing set";
+        }
+        string PTop()
+        {
+            string n = PW().PageName[PPage];
+            return "PATCH " + (PPage + 1) + (n.Length > 0 ? "  ·  " + n : "") + "        click a knob or a pad";
+        }
+        public void PShowPage(int p)
+        {
+            PPage = p & 15;
+            PSelIdx = -1;
+            RefillPatch();
+        }
+        public void PSelect(int kind, int i)
+        {
+            PSelKind = kind;
+            PSelIdx = i;
+            RefillPatch();
+        }
+        void PPagesText()
+        {
+            for (int p = 0; p < PP.PAGES; p++) {
+                string n = PW().PageName[p];
+                ppages[p].Text = "  " + (p + 1) + "     " + (n.Length > 0 ? n : PW().PageUsed(p) ? "(set)" : "");
+                ppages[p].BackColor = p == PPage ? Color.FromArgb(150, 20, 26) : KEY;
+                ppages[p].ForeColor = PW().PageUsed(p) || p == PPage ? TXT : DIM;
+            }
+        }
+        void PSmkText()
+        {
+            string s;
+            if (!h.Online) s = "SMK not connected: changes are kept here and sent when it connects.";
+            else if (!h.PPSeen) s = "The SMK did not answer: flash the stage 2p firmware for the PATCH pages.";
+            else s = "SMK: " + (h.PPOnPatch ? "showing PATCH " + (h.PPPage + 1) : "PATCH " + (h.PPPage + 1) + " (not shown now)") +
+                     "   ·   slot titles " + (h.PPTitlesOk ? "kept" : "lost: sent again with the next save");
+            PatchBook.Compiled c = PW().Compile();
+            s += "\nSequences used (key strings, multi-actions): " + c.SeqsUsed + " of 64";
+            if (c.Error != null) s += "\n" + c.Error;
+            else if (h.LastRun.Length > 0) s += "\nLast app opened from the SMK: " + h.LastRun;
+            ppsmk.Text = s;
+            ppsmk.ForeColor = c.Error != null ? SEL : DIM;
+        }
+        void RefillPatch()
+        {
+            bool was = loading;
+            loading = true;
+            PPagesText();
+            ppname.Text = PW().PageName[PPage];
+            pptop.Text = PTop();
+            PSmkText();
+            PRefillInsp();
+            pgrid.Invalidate();
+            loading = was;
+        }
+        void PRefillInsp()
+        {
+            bool was = loading;
+            loading = true;
+            bool pad = PSelKind == 0;
+            foreach (Control c in pinsp.Controls) c.Visible = false;
+            pphead.Visible = ppdoes.Visible = true;
+            if (PSelIdx < 0) {
+                pphead.Text = "Select a pad or a knob";
+                ppdoes.Text = "Click one in the middle, or use it on the SMK (a PATCH page shown).";
+                loading = was;
+                return;
+            }
+            PPad d = pad ? PW().Pad[PPage, PSelIdx] : null;
+            PKnob k = pad ? null : PW().Knob[PPage, PSelIdx];
+            pphead.Text = "PATCH " + (PPage + 1) + "  ·  " + (pad ? "PAD " + (PSelIdx + 1) : "KNOB " + (PSelIdx + 1));
+            ppdoes.Text = PDoes();
+            foreach (Control c in new Control[] { ltitle, ptitle, lcol, pcol, lact, pact }) c.Visible = true;
+            ptitle.Text = pad ? d.Title : k.Title;
+            pcol.SelectedIndex = Math.Min(16, pad ? d.Col : k.Col);
+            pact.Items.Clear();
+            pact.Items.AddRange(pad ? PP.PK_NAMES : PP.KT_NAMES);
+            int t = pad ? d.T : k.T;
+            pact.SelectedIndex = Math.Min(t, pact.Items.Count - 1);
+            int y = 172;
+            bool midi = pad ? (t == PP.PK_CC || t == PP.PK_NOTE) : (t == PP.KT_CC || t == PP.KT_CWMIDI);
+            if (midi) {
+                Place(lport, pport, 14, y);
+                Place(lch, pch, 150, y);
+                pport.SelectedIndex = Math.Min(2, pad ? d.Port : k.Port);
+                pch.Value = (pad ? d.Ch : k.Ch) + 1;
+                y += 52;
+            }
+            if (pad && midi) {
+                bool cc = t == PP.PK_CC;
+                la.Text = cc ? "CC" : "NOTE";
+                lb.Text = cc ? "PRESSED" : "VELOCITY  (0: as hit)";
+                lc.Text = "LET GO";
+                Num(pa, 0, 127, d.A);
+                Num(pb, 0, 127, d.B);
+                Num(pc, 0, 127, d.C);
+                Place(la, pa, 14, y);
+                Place(lb, pb, 120, y);
+                if (cc) Place(lc, pc, 260, y);
+                y += 52;
+                ptoggle.SetBounds(14, y, 330, 24);
+                ptoggle.Visible = true;
+                ptoggle.Checked = d.Toggle;
+                y += 30;
+            } else if (!pad && t == PP.KT_CC) {
+                la.Text = "CC";
+                Num(pa, 0, 127, k.A);
+                Place(la, pa, 14, y);
+                y += 52;
+            } else if (!pad && t == PP.KT_CWMIDI) {
+                la.Text = "CW CC"; lb.Text = "CW VALUE"; lc.Text = "CCW CC"; ld.Text = "CCW VALUE";
+                Num(pa, 0, 127, k.A); Num(pb, 0, 127, k.B); Num(pc, 0, 127, k.C); Num(pd, 0, 127, k.D);
+                Place(la, pa, 14, y); Place(lb, pb, 120, y);
+                y += 52;
+                Place(lc, pc, 14, y); Place(ld, pd, 120, y);
+                y += 52;
+            } else if (!pad && t == PP.KT_MOUSE) {
+                Place(laxis, paxis, 14, y);
+                paxis.SelectedIndex = k.A % 4;
+                lb.Text = "SPEED  (1..16)";
+                Num(pb, 1, 16, Math.Max(1, k.B));
+                Place(lb, pb, 180, y);
+                y += 52;
+            } else if (!pad && t == PP.KT_CWKEY) {
+                lkey.Text = "CW SHORTCUT  (a detent: tapped)";
+                lkey.SetBounds(14, y, 300, 20);
+                lkey.Visible = true;
+                PlaceKey(pmods, pkey, 14, y + 20);
+                ShowKey(pmods, pkey, k.A, k.B);
+                y += 52;
+                lkey2.SetBounds(14, y, 300, 20);
+                lkey2.Visible = true;
+                PlaceKey(pmods2, pkey2, 14, y + 20);
+                ShowKey(pmods2, pkey2, k.C, k.D);
+                y += 52;
+            }
+            if (pad && (t == PP.PK_MOVE || t == PP.PK_CLICK || t == PP.PK_RIGHT || t == PP.PK_MIDDLE)) {
+                if (t != PP.PK_MOVE) {
+                    ppoint.SetBounds(14, y, 330, 24);
+                    ppoint.Visible = true;
+                    ppoint.Checked = d.AtPoint;
+                    y += 30;
+                }
+                if (t == PP.PK_MOVE || d.AtPoint) {
+                    Place(plx, px, 14, y);
+                    Place(ply, py, 120, y);
+                    px.Value = Math.Min(32767, Math.Max(0, d.X));
+                    py.Value = Math.Min(32767, Math.Max(0, d.Y));
+                    ppick.SetBounds(226, y + 18, 170, 28);
+                    ppick.Visible = true;
+                    y += 52;
+                    lpick.SetBounds(14, y, 380, 20);
+                    lpick.Visible = true;
+                    y += 24;
+                }
+            }
+            if (pad && t == PP.PK_KEY) {
+                lkey.Text = "SHORTCUT  (held while the pad is)";
+                lkey.SetBounds(14, y, 300, 20);
+                lkey.Visible = true;
+                PlaceKey(pmods, pkey, 14, y + 20);
+                ShowKey(pmods, pkey, d.A, d.B);
+                y += 56;
+            }
+            if (pad && t == PP.PK_TEXT) {
+                ltext.SetBounds(14, y, 390, 20);
+                ltext.Visible = true;
+                ptext.SetBounds(14, y + 20, 388, 110);
+                ptext.Visible = true;
+                ptext.Text = d.Text.Replace("\n", "\r\n");
+                y += 136;
+            }
+            if (pad && t == PP.PK_APP) {
+                lapp.SetBounds(14, y, 390, 20);
+                lapp.Visible = true;
+                papp.SetBounds(14, y + 20, 300, 24);
+                papp.Visible = true;
+                papp.Text = d.App;
+                pbrowse.SetBounds(320, y + 19, 80, 26);
+                pbrowse.Visible = true;
+                y += 52;
+            }
+            if (pad && t == PP.PK_MULTI) {
+                lsteps.SetBounds(14, y, 390, 20);
+                lsteps.Visible = true;
+                psteps.SetBounds(14, y + 20, 388, 214);
+                psteps.Visible = true;
+                int si = psteps.SelectedIndex;
+                psteps.Items.Clear();
+                for (int i = 0; i < d.Steps.Count; i++) psteps.Items.Add((i + 1) + ".  " + d.Steps[i].Describe());
+                psteps.SelectedIndex = d.Steps.Count == 0 ? -1 : Math.Min(Math.Max(si, 0), d.Steps.Count - 1);
+                y += 240;
+                psadd.SetBounds(14, y, 70, 26);
+                psdel.SetBounds(88, y, 70, 26);
+                psup.SetBounds(162, y, 50, 26);
+                psdn.SetBounds(216, y, 56, 26);
+                psadd.Visible = psdel.Visible = psup.Visible = psdn.Visible = true;
+                stepY = y + 36;
+                loading = was;
+                PRefillStep();
+                return;
+            }
+            loading = was;
+        }
+        static void Place(Control l, Control c, int x, int y)
+        {
+            l.SetBounds(x, y, Math.Max(c.Width + 20, 100), 20);
+            l.Visible = true;
+            c.Location = new Point(x, y + 20);
+            c.Visible = true;
+        }
+        static void Num(NumericUpDown n, int lo, int hi, int v)
+        {
+            n.Minimum = Math.Min(n.Minimum, lo);
+            n.Maximum = Math.Max(n.Maximum, hi);
+            n.Value = Math.Max(lo, Math.Min(hi, v));
+            n.Minimum = lo;
+            n.Maximum = hi;
+        }
+        PStep SelStep()
+        {
+            if (PSelIdx < 0 || PSelKind != 0) return null;
+            PPad d = PW().Pad[PPage, PSelIdx];
+            int i = psteps.SelectedIndex;
+            return d.T == PP.PK_MULTI && i >= 0 && i < d.Steps.Count ? d.Steps[i] : null;
+        }
+        void StepSet(Action<PStep> f)
+        {
+            PStep s = SelStep();
+            if (s == null) return;
+            f(s);
+            int i = psteps.SelectedIndex;
+            bool was = loading;
+            loading = true;
+            psteps.Items[i] = (i + 1) + ".  " + s.Describe();
+            loading = was;
+            ppdoes.Text = PDoes();
+            PDirty();
+        }
+        void StepEdit(int what)
+        {
+            if (PSelIdx < 0 || PSelKind != 0) return;
+            List<PStep> l = PW().Pad[PPage, PSelIdx].Steps;
+            int i = psteps.SelectedIndex;
+            if (what == 0) {
+                PStep s = new PStep();
+                s.Op = PP.SO_DELAY;
+                s.A = 100;
+                l.Insert(i + 1, s);
+                i++;
+            } else if (what == 1 && i >= 0) {
+                l.RemoveAt(i);
+                i = Math.Min(i, l.Count - 1);
+            } else if (what == 2 && i > 0) {
+                PStep s = l[i]; l[i] = l[i - 1]; l[i - 1] = s; i--;
+            } else if (what == 3 && i >= 0 && i < l.Count - 1) {
+                PStep s = l[i]; l[i] = l[i + 1]; l[i + 1] = s; i++;
+            } else
+                return;
+            loading = true;
+            psteps.Items.Clear();
+            for (int k = 0; k < l.Count; k++) psteps.Items.Add((k + 1) + ".  " + l[k].Describe());
+            psteps.SelectedIndex = i;
+            loading = false;
+            ppdoes.Text = PDoes();
+            PDirty();
+            PRefillStep();
+        }
+        void PRefillStep()
+        {
+            bool was = loading;
+            loading = true;
+            foreach (Control c in new Control[] { psop, lsA, psA, lsB, psB, pskey, psbtn, psmode, psS, pspick, psbrowse, lpick })
+                c.Visible = false;
+            foreach (CheckBox cb in psmods) cb.Visible = false;
+            PStep s = SelStep();
+            if (s == null) { loading = was; return; }
+            int y = stepY;
+            psop.SetBounds(14, y, 170, 24);
+            psop.Visible = true;
+            psop.SelectedIndex = Math.Max(0, Array.IndexOf(PP.STEP_OPS, s.Op));
+            y += 32;
+            switch (s.Op) {
+            case PP.SO_KEY:
+            case PP.SO_DOWN:
+                PlaceKey(psmods, pskey, 14, y);
+                ShowKey(psmods, pskey, s.A, s.B);
+                break;
+            case PP.SO_TYPE:
+                psS.SetBounds(14, y, 388, 24);
+                psS.Visible = true;
+                psS.Text = s.S;
+                break;
+            case PP.SO_APP:
+                psS.SetBounds(14, y, 300, 24);
+                psS.Visible = true;
+                psS.Text = s.S;
+                psbrowse.SetBounds(320, y - 1, 80, 26);
+                psbrowse.Visible = true;
+                break;
+            case PP.SO_DELAY:
+                lsA.Text = "MILLISECONDS";
+                Num(psA, 0, 600000, s.A);
+                Place(lsA, psA, 14, y);
+                break;
+            case PP.SO_CC:
+            case PP.SO_NOTE:
+                lsA.Text = s.Op == PP.SO_CC ? "CC" : "NOTE";
+                lsB.Text = s.Op == PP.SO_CC ? "VALUE" : "VELOCITY  (0: off)";
+                Num(psA, 0, 127, s.A);
+                Num(psB, 0, 127, s.B);
+                Place(lsA, psA, 14, y);
+                Place(lsB, psB, 120, y);
+                break;
+            case PP.SO_CLICK:
+                psbtn.SetBounds(14, y, 110, 24);
+                psbtn.Visible = true;
+                psbtn.SelectedIndex = (s.A & 2) != 0 ? 1 : (s.A & 4) != 0 ? 2 : 0;
+                psmode.SetBounds(130, y, 90, 24);
+                psmode.Visible = true;
+                psmode.SelectedIndex = s.B % 3;
+                break;
+            case PP.SO_MOVE:
+                lsA.Text = "X  (0..32767)";
+                lsB.Text = "Y  (0..32767)";
+                Num(psA, 0, 32767, s.A);
+                Num(psB, 0, 32767, s.B);
+                Place(lsA, psA, 14, y);
+                Place(lsB, psB, 120, y);
+                pspick.SetBounds(226, y + 18, 170, 26);
+                pspick.Visible = true;
+                lpick.SetBounds(14, y + 50, 380, 20);
+                lpick.Visible = true;
+                break;
+            case PP.SO_WHEEL:
+                lsA.Text = "UP + / DOWN -";
+                lsB.Text = "RIGHT + / LEFT -";
+                Num(psA, -127, 127, s.A);
+                Num(psB, -127, 127, s.B);
+                Place(lsA, psA, 14, y);
+                Place(lsB, psB, 140, y);
+                break;
+            }
+            loading = was;
+        }
+        // the point: where the pointer is 3 s after the button (0..32767 across the main screen)
+        void StartPick(bool step)
+        {
+            pickStep = step;
+            pickLeft = 3;
+            lpick.Text = "Put the pointer on the point: 3";
+            pickTimer.Start();
+        }
+        void PickTick()
+        {
+            if (--pickLeft > 0) { lpick.Text = "Put the pointer on the point: " + pickLeft; return; }
+            pickTimer.Stop();
+            Rectangle r = Screen.PrimaryScreen.Bounds;
+            Point c = Cursor.Position;
+            int x = Math.Max(0, Math.Min(32767, (int)((long)(c.X - r.Left) * 32767 / Math.Max(1, r.Width - 1))));
+            int y = Math.Max(0, Math.Min(32767, (int)((long)(c.Y - r.Top) * 32767 / Math.Max(1, r.Height - 1))));
+            if (pickStep) {
+                StepSet(delegate(PStep s) { s.A = x; s.B = y; });
+                PRefillStep();
+            } else {
+                PSet(delegate(PPad d) { d.X = x; d.Y = y; }, null);
+                PRefillInsp();
+            }
+            lpick.Text = "Picked " + c.X + ", " + c.Y + " on the main screen.";
+            lpick.Visible = true;
+        }
+        // a PATCH pad / knob / page used on the SMK
+        void PatchFromSmk(int kind, int i)
+        {
+            if (Tab != TAB_PATCH) SetTab(TAB_PATCH);
+            if (kind == PP.SK_PAD) {
+                PPage = (i / 16) & 15;
+                PSelect(0, i % 16);
+                status.Text = "From the SMK: PATCH " + (PPage + 1) + " PAD " + (i % 16 + 1);
+            } else if (kind == PP.SK_KNOB) {
+                PPage = (i / 8) & 15;
+                PSelect(1, i % 8);
+                status.Text = "From the SMK: PATCH " + (PPage + 1) + " KNOB " + (i % 8 + 1);
+            } else {
+                PShowPage(i);
+                status.Text = "From the SMK: PATCH " + (PPage + 1);
+            }
+        }
+        // Save and send: the staged pages become the master copy, the SMK gets what differs
+        string PatchSave()
+        {
+            if (!ppDirty || ppWork == null) return "";
+            PatchBook.Compiled c = ppWork.Compile();
+            lock (h) {
+                h.PB = ppWork;
+                h.PB.Save();
+            }
+            ppWork = null;
+            ppDirty = false;
+            string m = c.Error != null ? c.Error + "  " : "";
+            if (!h.Online) return m + "PATCH pages saved; sent when the SMK connects.";
+            if (!h.PPSeen) return m + "PATCH pages saved; the SMK has none yet (flash the stage 2p firmware).";
+            int n = h.PushPatch(false);
+            return m + "PATCH pages saved and sent (" + n + (n == 1 ? " report" : " reports") + "; the SMK saves them).";
+        }
+        void PatchRevert()
+        {
+            ppWork = null;
+            ppDirty = false;
+        }
+        public static void PatchShot(Helper h, int page, int kind, int idx, int step, string png)   // (--editor-shot 5 ...)
+        {
+            using (EditorForm f = new EditorForm(h)) {
+                f.NoHook = true;
+                f.SetTab(TAB_PATCH);
+                f.PPage = page & 15;
+                f.PSelect(kind, idx);
+                if (step >= 0 && f.psteps.Items.Count > step) f.psteps.SelectedIndex = step;
+                f.Show();
+                f.tick.Stop();
+                Application.DoEvents();
+                using (Bitmap b = new Bitmap(f.Width, f.Height)) {
+                    f.DrawToBitmap(b, new Rectangle(0, 0, f.Width, f.Height));
+                    b.Save(png, System.Drawing.Imaging.ImageFormat.Png);
+                }
+                f.hook.Dispose();
+            }
+        }
+
+        // the SMK's face: 8 knobs over 16 pads (1-8, 9-16), as the PATCH page has them
+        class PatchGrid : Control
+        {
+            EditorForm f;
+            public PatchGrid(EditorForm form)
+            {
+                f = form;
+                DoubleBuffered = true;
+                BackColor = BG;
+            }
+            static Rectangle Cell(int kind, int i)
+            {
+                const int w = 70, g = 4;
+                return kind == 1 ? new Rectangle(i * (w + g), 16, w, 104)
+                                 : new Rectangle((i % 8) * (w + g), 146 + (i / 8) * 102, w, 98);
+            }
+            protected override void OnMouseDown(MouseEventArgs e)
+            {
+                for (int k = 0; k < 2; k++)
+                    for (int i = 0; i < (k == 0 ? 16 : 8); i++)
+                        if (Cell(k, i).Contains(e.Location)) { f.PSelect(k, i); return; }
+            }
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.Clear(BG);
+                PatchBook b = f.PW();
+                using (Font big = new Font("Segoe UI", 9.5f, FontStyle.Bold), small = new Font("Segoe UI", 7.5f),
+                            lab = new Font("Segoe UI", 7.5f, FontStyle.Bold), tinyF = new Font("Segoe UI", 6.5f)) {
+                    TextRenderer.DrawText(g, "KNOBS", lab, new Point(0, 0), DIM);
+                    TextRenderer.DrawText(g, "PADS", lab, new Point(0, 130), DIM);
+                    for (int k = 0; k < 2; k++)
+                        for (int i = 0; i < (k == 0 ? 16 : 8); i++) {
+                            Rectangle r = Cell(k, i);
+                            bool sel = f.PSelKind == k && f.PSelIdx == i;
+                            string title, does;
+                            int col, t;
+                            if (k == 0) { PPad d = b.Pad[f.PPage, i]; title = d.Title; does = d.Describe(); col = d.Col; t = d.T; }
+                            else { PKnob q = b.Knob[f.PPage, i]; title = q.Title; does = q.Tile(); col = q.Col; t = q.T; }
+                            Color c = col > 0 ? PAD_RGB[col - 1] : k == 0 ? PAD_RGB[i] : PAD_RGB[f.PPage & 15];
+                            using (SolidBrush br = new SolidBrush(t != 0 ? Color.FromArgb(70, c) : KEY)) g.FillRectangle(br, r);
+                            if (k == 1) {
+                                using (Pen p = new Pen(t != 0 ? c : LINE, 3)) g.DrawEllipse(p, r.X + 22, r.Y + 18, 26, 26);
+                                using (Pen p = new Pen(t != 0 ? Color.White : LINE, 2)) g.DrawLine(p, r.X + 35, r.Y + 20, r.X + 35, r.Y + 30);
+                            } else if (t != 0) {
+                                using (SolidBrush br = new SolidBrush(c)) g.FillRectangle(br, r.X, r.Y, r.Width, 5);
+                            }
+                            TextRenderer.DrawText(g, (k == 0 ? "P" : "K") + (i + 1), lab, new Point(r.X + 3, r.Y + 6), DIM);
+                            Rectangle tr = new Rectangle(r.X + 1, k == 1 ? r.Y + 46 : r.Y + 24, r.Width - 2, 20);
+                            TextRenderer.DrawText(g, title.Length > 0 ? title : t != 0 ? "" : "-", big, tr, title.Length > 0 ? Color.White : DIM,
+                                                  TextFormatFlags.HorizontalCenter | TextFormatFlags.EndEllipsis);
+                            Rectangle dr = new Rectangle(r.X + 1, k == 1 ? r.Y + 66 : r.Y + 46, r.Width - 2, k == 1 ? 36 : 48);
+                            TextFormatFlags ff = TextFormatFlags.HorizontalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix;
+                            Font df = small;
+                            if (TextRenderer.MeasureText(g, does, small, new Size(dr.Width, 1000), ff).Height > dr.Height ||
+                                TextRenderer.MeasureText(g, does.Split('\n')[0], small).Width > dr.Width) df = tinyF;
+                            TextRenderer.DrawText(g, does, df, dr, t != 0 ? TXT : DIM, ff | TextFormatFlags.EndEllipsis);
+                            using (Pen p = new Pen(sel ? SEL : LINE, sel ? 3 : 1)) g.DrawRectangle(p, r.X + 1, r.Y + 1, r.Width - 2, r.Height - 2);
+                        }
+                }
+            }
+        }
+    }
+}

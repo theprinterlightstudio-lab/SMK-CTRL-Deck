@@ -1,0 +1,4707 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/* ARBI MIDI host test (stage 2): learn, banks and pages, soft takeover, the horizontal fader strip, program change,
+ * knob acceleration, chord names, pads, the pedal, the settings record (v2, v1 migration, CRC reject, sector
+ * change-over, a failed program) on a NOR flash model; the screens as PPM files (argv[1]: their folder).
+ * Run: firmware/arbi_midi/test/run.sh */
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+static int fails, checks;
+#define CHECK(c) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #c); } } while (0)
+
+/* ---- the screen: a 240 x 240 RGB565 frame ---- */
+static uint16_t fb[240 * 240];
+static void lcd_sync(void) {}
+static void lcd_blit(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint16_t *px)
+{
+    for (uint32_t j = 0; j < h; j++)
+        for (uint32_t i = 0; i < w; i++)
+            if (x + i < 240 && y + j < 240) {
+                uint16_t c = px[j * w + i];
+                fb[(y + j) * 240 + x + i] = (uint16_t)((c >> 8) | (c << 8));
+            }
+}
+static void lcd_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint16_t c)
+{
+    for (uint32_t j = 0; j < h; j++)
+        for (uint32_t i = 0; i < w; i++)
+            if (x + i < 240 && y + j < 240)
+                fb[(y + j) * 240 + x + i] = c;
+}
+static int str_eq(const char *a, const char *b) { return strcmp(a, b) == 0; }
+static unsigned str_len(const char *s) { return (unsigned)strlen(s); }
+static void str_cpy(char *d, const char *s, unsigned max)
+{
+    unsigned i = 0;
+    if (!max) return;
+    while (s[i] && i + 1 < max) { d[i] = s[i]; i++; }
+    d[i] = 0;
+}
+static void fmt_int(char *b, int32_t v) { sprintf(b, "%d", (int)v); }
+#include "gfx.c"
+#include "am_core.h"
+
+/* ---- the firmware's surroundings ---- */
+static volatile uint32_t fm1_ms = 5000;
+static struct { uint8_t config, suspended; } usb = {1, 0};
+#include "am_hid.h"
+#define MQ 64u
+static uint32_t mo_w, mo_r;
+static uint32_t sent[4096], nsent;                      /* the USB MIDI packets sent */
+static void midi_out_event(uint32_t p) { if (nsent < 4096) sent[nsent++] = p; }
+static void fm1_wdt_feed(void) {}
+static uint8_t wire[64];                                /* (stage 3) the last SysEx sent (PANEL) */
+static uint32_t wire_n, nwire;
+static int ota_wire_send(const uint8_t *p, uint32_t n)
+{
+    if (n <= sizeof wire) { memcpy(wire, p, n); wire_n = n; }
+    nwire++;
+    return 0;
+}
+#define SMK_NPAD 16u
+static struct { uint32_t buttons; uint8_t pad_press[SMK_NPAD]; } fm1_in;
+#define SMK_NLED 19u
+static uint8_t fm1_led[SMK_NLED];                      /* (the button LEDs: DAW MODE) */
+#define PADLED_N 16u
+static uint32_t padled_rgb[PADLED_N];
+static void padled_set(uint32_t p, uint8_t r, uint8_t g, uint8_t b) { padled_rgb[p] = (uint32_t)r << 16 | g << 8 | b; }
+static void padled_flush(void) {}
+
+/* ---- a NOR flash model of the settings window: erase sets 0xFF, program only clears bits ---- */
+/* the titles' two sectors (am_store.c AM_TT_LO..): their own model, so the settings' counts stay as they were */
+#define TT_BASE 0xF0000u
+static uint8_t tnor[0x2000];
+static int tnor_erases, tnor_progs;
+static int tt_in(uint32_t off, uint32_t n) { return off >= TT_BASE && off + n <= TT_BASE + sizeof tnor; }
+/* (stage 2p) the PATCH pages' three sectors 0xED000.. and their titles' 0xFE000: a model each */
+#define PP_BASE 0xED000u
+#define PS_BASE 0xFE000u
+static uint8_t pnor[0x3000], snor[0x1000];
+static int pnor_erases, pnor_progs, snor_erases, snor_progs, snor_cut_next;
+static uint8_t *pp_at(uint32_t off, uint32_t n)
+{
+    if (off >= PP_BASE && off + n <= PP_BASE + sizeof pnor) return pnor + off - PP_BASE;
+    if (off >= PS_BASE && off + n <= PS_BASE + sizeof snor) return snor + off - PS_BASE;
+    return 0;
+}
+#define FL_BASE 0xF2000u
+static uint8_t nor[0x2000];
+static int nor_erases, nor_progs, nor_fail_next_prog;
+static int am_fl_read(uint32_t off, void *dst, uint32_t n)
+{
+    if (tt_in(off, n)) { memcpy(dst, tnor + off - TT_BASE, n); return 0; }
+    if (pp_at(off, n)) { memcpy(dst, pp_at(off, n), n); return 0; }
+    if (off < FL_BASE || off + n > FL_BASE + sizeof nor) return -1;
+    memcpy(dst, nor + off - FL_BASE, n);
+    return 0;
+}
+static int am_fl_erase(uint32_t off)
+{
+    if (tt_in(off, 0x1000u) && !(off & 0xFFFu)) { memset(tnor + off - TT_BASE, 0xFF, 0x1000u); tnor_erases++; return 0; }
+    if (pp_at(off, 0x1000u) && !(off & 0xFFFu)) { memset(pp_at(off, 0x1000u), 0xFF, 0x1000u); if (off >= PS_BASE) snor_erases++; else pnor_erases++; return 0; }
+    if (off < FL_BASE || off + 0x1000u > FL_BASE + sizeof nor || (off & 0xFFFu)) return -1;
+    memset(nor + off - FL_BASE, 0xFF, 0x1000u);
+    nor_erases++;
+    return 0;
+}
+static int am_fl_prog(uint32_t off, const void *src, uint32_t n)
+{
+    const uint8_t *s = src;
+    if (tt_in(off, n)) { tnor_progs++; for (uint32_t i = 0; i < n; i++) tnor[off - TT_BASE + i] &= s[i]; return 0; }
+    if (pp_at(off, n)) {
+        uint8_t *d = pp_at(off, n);
+        if (off >= PS_BASE) { snor_progs++; if (snor_cut_next) { snor_cut_next = 0; n /= 3; } } else pnor_progs++;
+        for (uint32_t i = 0; i < n; i++) d[i] &= s[i];
+        return 0;
+    }
+    if (off < FL_BASE || off + n > FL_BASE + sizeof nor) return -1;
+    nor_progs++;
+    if (nor_fail_next_prog) { nor_fail_next_prog = 0; n /= 2; }   /* a cut half-way */
+    for (uint32_t i = 0; i < n; i++) nor[off - FL_BASE + i] &= s[i];
+    return 0;
+}
+#include "am_store.c"
+#include "am_chord.c"
+#include "am_knob.c"
+#include "am_proto_midi.c"
+#include "am_proto_panel.c"
+#include "am_proto_mcu.c"
+#include "am_map.c"
+#include "am_keys.c"
+#include "am_play.c"
+#include "am_mouse.c"
+#include "am_personality.c"
+#include "am_patch.c"
+#include "am_ui.c"
+
+static const char *dir = ".";
+static void dump(const char *name)
+{
+    char p[512];
+    snprintf(p, sizeof p, "%s/%s.ppm", dir, name);
+    FILE *f = fopen(p, "wb");
+    if (!f) return;
+    fprintf(f, "P6 240 240 255\n");
+    for (int i = 0; i < 240 * 240; i++) {
+        uint16_t c = fb[i];
+        unsigned char rgb[3] = {(unsigned char)((c >> 11) << 3), (unsigned char)(((c >> 5) & 63) << 2),
+                                (unsigned char)((c & 31) << 3)};
+        fwrite(rgb, 1, 3, f);
+    }
+    fclose(f);
+}
+static void frame(void) { am_ui_frame(); }
+static void redraw(void) { lcd_fill(0, 0, 240, 240, T_BG); am.dirty = AM_D_ALL; am_shown_ok = 0; am_ui_frame(); }
+static void ev(uint32_t kind, uint32_t id, int32_t val)
+{
+    am_ev_t e = {(uint8_t)kind, (uint8_t)id, (int16_t)val};
+    if (kind == AM_EV_BTN) {
+        if (val) fm1_in.buttons |= 1u << id;
+        else fm1_in.buttons &= ~(1u << id);
+    }
+    am_pers_event(&e);
+}
+static void press(uint32_t b) { ev(AM_EV_BTN, b, 1); ev(AM_EV_BTN, b, 0); }
+/* the last message of a kind sent (status high nibble st): its channel, d1, d2; 0 = none */
+static int last_msg(uint32_t st, int *ch, int *d1, int *d2)
+{
+    for (int i = (int)nsent - 1; i >= 0; i--)
+        if (((sent[i] >> 8) & 0xF0u) == st) {
+            if (ch) *ch = (int)((sent[i] >> 8) & 15u);
+            if (d1) *d1 = (int)((sent[i] >> 16) & 127u);
+            if (d2) *d2 = (int)((sent[i] >> 24) & 127u);
+            return 1;
+        }
+    return 0;
+}
+static int count_msg(uint32_t st)
+{
+    int n = 0;
+    for (uint32_t i = 0; i < nsent; i++) n += ((sent[i] >> 8) & 0xF0u) == st;
+    return n;
+}
+/* the bytes sent on the Mackie cable (ARBI MACKIE) from packet i0 on, as a MIDI byte stream (CIN -> length) */
+static uint32_t mk_bytes(uint32_t i0, uint8_t *o, uint32_t max)
+{
+    static const uint8_t LEN[16] = {0, 0, 2, 3, 3, 1, 2, 3, 3, 3, 3, 3, 2, 2, 3, 1};
+    uint32_t n = 0;
+    for (uint32_t i = i0; i < nsent; i++) {
+        if (((sent[i] >> 4) & 15u) != AM_CBL_MACKIE) continue;
+        for (uint32_t k = 0; k < LEN[sent[i] & 15u] && n < max; k++) o[n++] = (uint8_t)(sent[i] >> (8 + 8 * k));
+    }
+    return n;
+}
+static int mk_is(uint32_t i0, const uint8_t *want, uint32_t n)
+{
+    uint8_t b[512];
+    uint32_t m = mk_bytes(i0, b, sizeof b);
+    if (m != n || memcmp(b, want, n)) {
+        printf("  mackie bytes (%u):", m);
+        for (uint32_t i = 0; i < m && i < 48; i++) printf(" %02X", b[i]);
+        printf("\n");
+        return 0;
+    }
+    return 1;
+}
+static void mk_in(uint8_t a, uint8_t b, uint8_t c)
+{
+    uint8_t p[3] = {a, b, c};
+    am_pers_rx_cable(p, AM_CBL_MACKIE);
+}
+static void mk_sx(const uint8_t *p, uint32_t n) { am_pers_rx_mackie_sx(p, n); }
+/* the notes sent from packet `from` on: every note-on ended by exactly one note-off of its note, channel and cable; no
+ * note-on to a note still sounding, no note-off to one not sounding, none left sounding */
+static int bal_ok(uint32_t from)
+{
+    static uint8_t on[16][16][128];
+    memset(on, 0, sizeof on);
+    for (uint32_t i = from; i < nsent; i++) {
+        uint32_t c = (sent[i] >> 4) & 15u, st = (sent[i] >> 8) & 0xFFu, n = (sent[i] >> 16) & 0x7Fu, v = (sent[i] >> 24) & 0x7Fu;
+        if ((st & 0xF0u) == 0x90u && v) {
+            if (on[c][st & 15u][n]) return 0;
+            on[c][st & 15u][n] = 1;
+        } else if ((st & 0xF0u) == 0x80u || (st & 0xF0u) == 0x90u) {
+            if (!on[c][st & 15u][n]) return 0;
+            on[c][st & 15u][n] = 0;
+        }
+    }
+    for (uint32_t c = 0; c < 16u; c++)
+        for (uint32_t h = 0; h < 16u; h++)
+            for (uint32_t n = 0; n < 128u; n++)
+                if (on[c][h][n]) return 0;
+    return 1;
+}
+static void run_ms(uint32_t ms) { for (uint32_t t = 0; t < ms; t += 5) { fm1_ms += 5; am_pers_poll(); } }
+/* a knob turned by single detents dt ms apart */
+static void turn(uint32_t k, int n, uint32_t dt)
+{
+    for (int i = 0; i < (n < 0 ? -n : n); i++) { fm1_ms += dt; ev(AM_EV_ENC, k, n < 0 ? -1 : 1); }
+}
+/* the stage 2m routing (keys, wheels, pedal on ARBI KEYS; knobs, faders, pads on ARBI MIDI), one port each, for the
+ * tests written before stage 2q (its own section sets legacy_ports 0); only in RAM, the record keeps BOTH */
+static int legacy_ports = 1;
+static void boot(void)                                  /* as am_main: load, init */
+{
+    memset(&am, 0, sizeof am);
+    memset(am_fshown, 0, sizeof am_fshown);
+    fm1_in.buttons = 0;
+    am_store_load(1);
+    am_titles_load();
+    am_pp_load();
+    am_pers_init();
+    if (legacy_ports && am.sport[AM_SRC_KEYS] == AM_PT_BOTH && am.sport[AM_SRC_KNOBS] == AM_PT_BOTH) {
+        am.sport[AM_SRC_KEYS] = am.sport[AM_SRC_BEND] = am.sport[AM_SRC_MODW] = am.sport[AM_SRC_PEDAL] = AM_PT_KEYS;
+        am.sport[AM_SRC_KNOBS] = am.sport[AM_SRC_FADERS] = AM_PT_MIDI;
+        if (am.sport[AM_SRC_PADS] == AM_PT_BOTH)
+            am.sport[AM_SRC_PADS] = AM_PT_MIDI;
+    }
+}
+static void chord(const char *want, int n, const int *notes)
+{
+    uint32_t pcs = 0, low = 128;
+    char out[16];
+    for (int i = 0; i < n; i++) { pcs |= 1u << (notes[i] % 12); if ((uint32_t)notes[i] < low) low = (uint32_t)notes[i]; }
+    am_chord_name(pcs, low % 12u, out);
+    checks++;
+    if (strcmp(out, want)) { fails++; printf("FAIL chord: want \"%s\" got \"%s\"\n", want, out); }
+}
+
+int main(int argc, char **argv)
+{
+    int ch, d1, d2;
+    if (argc > 1) dir = argv[1];
+    memset(nor, 0xFF, sizeof nor);
+    memset(tnor, 0xFF, sizeof tnor);
+    memset(pnor, 0xFF, sizeof pnor);
+    memset(snor, 0xFF, sizeof snor);
+    ux.style = ST_BANNER;
+    palette_set(0);
+
+    /* ===== 1. blank flash: the defaults ===== */
+    boot();
+    CHECK(am_st.slot == -1 && am.kbank == 0 && am.fbank == 0 && am.prog == 0 && am.page == AM_PG_KNOBS);
+    CHECK(am.kcc[0][0] == 20 && am.kcc[0][7] == 27 && am.kcc[1][0] == 28 && am.kcc[2][0] == 36 && am.kcc[3][7] == 51);
+    CHECK(am.fcc[0][0] == 52 && am.fcc[0][3] == 55 && am.fcc[1][0] == 56 && am.fcc[2][0] == 60 && am.fcc[3][3] == 67);
+    {
+        char t[16];
+        am_pers_title(t, sizeof t);
+        CHECK(strcmp(t, "KNOBS A") == 0);
+        CHECK(strcmp(AM_PERS_NAME[AM_P_DUMB], "MIDI CTRL") == 0);
+    }
+    redraw();
+    dump("knobs_a");
+
+    /* ===== 2. knob acceleration ===== */
+    nsent = 0;
+    turn(2, 10, 100);                                   /* slow: exactly 1 per detent */
+    CHECK(am.cc[0][2] == 74);
+    CHECK(last_msg(0xB0, &ch, &d1, &d2) && ch == 0 && d1 == 22 && d2 == 74);
+    turn(2, -1, 300);
+    CHECK(am.cc[0][2] == 73);
+    turn(3, 1, 500);                                    /* (the first detent: 1) */
+    turn(3, 5, 50);                                     /* 40..60 ms: 2 */
+    CHECK(am.cc[3][0] == 64 && am.cc[0][3] == 65 + 10);
+    turn(4, 1, 500);
+    turn(4, 3, 30);                                     /* 25..40: 4 */
+    CHECK(am.cc[0][4] == 65 + 12);
+    am.cc[0][5] = 0;
+    turn(5, 1, 500);
+    turn(5, 3, 20);                                     /* 15..25: 8 */
+    CHECK(am.cc[0][5] == 1 + 24);
+    am.cc[0][6] = 0;
+    turn(6, 1, 500);
+    turn(6, 11, 8);                                     /* < 15: 12 -> a fast spin of 12 detents covers 0..127 */
+    CHECK(am.cc[0][6] == 127);
+    turn(6, -1, 8);                                     /* the other way, fast: starts again at 1 */
+    CHECK(am.cc[0][6] == 126);
+    turn(6, -2, 8);
+    CHECK(am.cc[0][6] == 126 - 24);
+    turn(6, -20, 8);                                    /* clamps at 0 */
+    CHECK(am.cc[0][6] == 0);
+    fm1_ms += 10;                                       /* several detents read at once: their mean interval */
+    { am_ev_t e = {AM_EV_ENC, 7, 3}; am.enc_ms[7] = (fm1_ms - 300) | 1u; am.enc_dir[7] = 1; am_pers_event(&e); }
+    CHECK(am.cc[0][7] == 64 + 3);                       /* (100 ms per detent: 1 each) */
+    CHECK(am_accel_step(1000) == 1 && am_accel_step(60) == 1 && am_accel_step(59) == 2 && am_accel_step(40) == 2 &&
+          am_accel_step(39) == 4 && am_accel_step(25) == 4 && am_accel_step(24) == 8 && am_accel_step(15) == 8 &&
+          am_accel_step(14) == 12 && am_accel_step(0) == 12);
+
+    /* ===== 3. knob banks: KNOB BANK on the grid -> the next bank; each bank its own values and CCs ===== */
+    press(AM_B_KNOB_BANK);
+    CHECK(am.kbank == 1 && am.page == AM_PG_KNOBS);
+    nsent = 0;
+    turn(0, 3, 100);
+    CHECK(am.cc[1][0] == 67 && am.cc[0][0] == 64);
+    CHECK(last_msg(0xB0, &ch, &d1, &d2) && d1 == 28 && d2 == 67);
+    redraw();
+    dump("knobs_b");
+    press(AM_B_KNOB_BANK);
+    press(AM_B_KNOB_BANK);
+    CHECK(am.kbank == 3);
+    press(AM_B_KNOB_BANK);
+    CHECK(am.kbank == 0);                               /* D > A */
+    CHECK(am.cc[0][2] == 73);                           /* (bank A's values kept) */
+
+    /* ===== 4. the fader page: FADER BANK opens it, again: the next bank; KNOB BANK: back to the grid ===== */
+    press(AM_B_FADER_BANK);
+    CHECK(am.page == AM_PG_FADERS && am.fbank == 0);
+    {
+        char t[16];
+        am_pers_title(t, sizeof t);
+        CHECK(strcmp(t, "FADERS A") == 0);
+    }
+    nsent = 0;
+    ev(AM_EV_FADER, 0, 100);
+    ev(AM_EV_FADER, 1, 30);
+    ev(AM_EV_FADER, 2, 64);
+    ev(AM_EV_FADER, 3, 5);
+    CHECK(last_msg(0xB0, &ch, &d1, &d2) && d1 == 55 && d2 == 5 && count_msg(0xB0) == 4);
+    redraw();
+    dump("faders_a");
+    press(AM_B_FADER_BANK);
+    CHECK(am.page == AM_PG_FADERS && am.fbank == 1);
+    nsent = 0;
+    ev(AM_EV_FADER, 0, 90);                             /* bank B: nothing sent yet in it: sends at once */
+    CHECK(last_msg(0xB0, &ch, &d1, &d2) && d1 == 56 && d2 == 90);
+    redraw();
+    dump("faders_b");
+    press(AM_B_FADER_BANK);
+    CHECK(am.fbank == 2);
+    redraw();
+    dump("faders_c");
+    press(AM_B_FADER_BANK);
+    CHECK(am.fbank == 3);
+    redraw();
+    dump("faders_d");
+    press(AM_B_FADER_BANK);
+    CHECK(am.fbank == 0);                               /* D > A */
+
+    /* ===== 5. soft takeover: back in bank A, fader 1 stands at 90, bank A's value is 100 ===== */
+    CHECK(!((am.fpick >> 0) & 1u));                     /* 90 vs 100: not taken over */
+    CHECK(((am.fpick >> 2) & 1u));                      /* fader 3 stands at 64 = bank A's 64 */
+    nsent = 0;
+    ev(AM_EV_FADER, 0, 94);
+    ev(AM_EV_FADER, 0, 97);
+    CHECK(count_msg(0xB0) == 0);                        /* below the target: nothing */
+    redraw();
+    dump("faders_takeover");
+    ev(AM_EV_FADER, 0, 102);                            /* crossed 100: taken over, sends */
+    CHECK(count_msg(0xB0) == 1 && last_msg(0xB0, &ch, &d1, &d2) && d1 == 52 && d2 == 102);
+    ev(AM_EV_FADER, 0, 80);
+    CHECK(count_msg(0xB0) == 2);
+    nsent = 0;                                          /* fader 2 stands at 30 in A; B's fader 2: nothing sent */
+    ev(AM_EV_FADER, 1, 29);                             /* within 1 of A's 30... */
+    CHECK(count_msg(0xB0) == 1);
+
+    /* ===== 6. KNOB BANK from the fader page: back to the grid, the same knob bank ===== */
+    press(AM_B_KNOB_BANK);
+    CHECK(am.page == AM_PG_KNOBS && am.kbank == 0);
+
+    /* ===== 7. the horizontal fader strip on the knob grid; 1.5 s, or a key ===== */
+    redraw();
+    ev(AM_EV_FADER, 1, 60);
+    CHECK(am.fstrip_ms != 0 && am.fstrip_last == 1);
+    frame();
+    dump("knobs_fader_strip");
+    run_ms(1400);
+    CHECK(am.fstrip_ms != 0);
+    run_ms(200);
+    CHECK(am.fstrip_ms == 0);
+    ev(AM_EV_FADER, 1, 63);                             /* (a real move: 2 steps after a rest) */
+    CHECK(am.fstrip_ms != 0);
+    ev(AM_EV_KEY, 12, 90);                              /* a key: the keyboard again */
+    CHECK(am.fstrip_ms == 0);
+    ev(AM_EV_KEY, 12, 0);
+    press(AM_B_FADER_BANK);
+    ev(AM_EV_FADER, 1, 66);
+    CHECK(am.fstrip_ms == 0);                           /* (on the fader page: no strip) */
+    press(AM_B_KNOB_BANK);
+
+    /* ===== 8. program change: < > -1 / +1, 0..127, "PROGRAM n" ===== */
+    nsent = 0;
+    press(AM_B_LEFT);
+    CHECK(am.prog == 0 && last_msg(0xC0, &ch, &d1, &d2) && ch == 0 && d1 == 0);   /* clamped at 0 */
+    for (int i = 0; i < 12; i++) press(AM_B_RIGHT);
+    CHECK(am.prog == 12 && last_msg(0xC0, &ch, &d1, &d2) && d1 == 12 && count_msg(0xC0) == 13);
+    CHECK(sent[nsent - 1] == (0x0Cu | 0xC0u << 8 | 12u << 16));   /* (USB-MIDI: CIN C, 2 bytes) */
+    frame();
+    dump("program");
+    am.prog = 126;
+    press(AM_B_RIGHT);
+    press(AM_B_RIGHT);
+    CHECK(am.prog == 127);                              /* clamped at 127 */
+    run_ms(1600);
+    CHECK(am.prog_ms == 0);
+    am.prog = 12;
+
+    /* ===== 9. learn per bank: knob bank C, fader bank B ===== */
+    press(AM_B_KNOB_BANK); press(AM_B_KNOB_BANK);
+    CHECK(am.kbank == 2);
+    nsent = 0;
+    ev(AM_EV_BTN, AM_B_SEQ_REC, 1);
+    redraw();
+    dump("learn_hold");
+    turn(2, 38, 100);                                   /* C's K3: 38 -> 76 */
+    turn(2, 1, 100);                                    /* 77 */
+    CHECK(am.kcc[2][2] == 77 && am.kcc[0][2] == 22);
+    frame();
+    dump("learn_knob");
+    ev(AM_EV_FADER, 1, 11);                             /* the fader bank shown (A) from the grid */
+    CHECK(am.fcc[0][1] == 11);
+    frame();
+    dump("learn_fader");
+    press(AM_B_KNOB_BANK);                              /* (banks don't move during learn) */
+    CHECK(am.kbank == 2);
+    CHECK(count_msg(0xB0) == 0);                        /* no MIDI during learn */
+    ev(AM_EV_BTN, AM_B_SEQ_REC, 0);
+    CHECK(strcmp(am.msg, "F2 = CC 11 +1") == 0);
+    frame();
+    dump("learn_done");
+    run_ms(1100);
+    CHECK(nor_progs == 1 && am_st.cur.knob_cc[2][2] == 77 && am_st.cur.fader_cc[0][1] == 11 &&
+          am_st.cur.kbank == 2 && am_st.cur.prog == 12 && am_st.cur.ver == AM_ST_VER);
+    nsent = 0;
+    turn(2, 1, 100);
+    CHECK(last_msg(0xB0, &ch, &d1, &d2) && d1 == 77);
+    press(AM_B_FADER_BANK);
+    press(AM_B_FADER_BANK);                             /* fader bank B */
+    ev(AM_EV_BTN, AM_B_SEQ_REC, 1);
+    turn(0, 5, 100);                                    /* (knobs on the fader page during learn: ignored) */
+    CHECK(am.kcc[2][0] == 36 && am.learn_k == 0);
+    ev(AM_EV_FADER, 3, 99);
+    frame();
+    dump("learn_fader_page");
+    ev(AM_EV_BTN, AM_B_SEQ_REC, 0);
+    CHECK(am.fcc[1][3] == 99 && am.fcc[0][3] == 55);
+    ev(AM_EV_BTN, AM_B_SEQ_REC, 1);                     /* a tap: nothing */
+    ev(AM_EV_BTN, AM_B_SEQ_REC, 0);
+    run_ms(3100);
+    CHECK(am_st.cur.fader_cc[1][3] == 99 && am_st.cur.fbank == 1);
+
+    /* ===== 10. power cycle: banks, CCs and program come back, the knob grid shows ===== */
+    boot();
+    CHECK(am.kbank == 2 && am.fbank == 1 && am.prog == 12 && am.page == AM_PG_KNOBS);
+    CHECK(am.kcc[2][2] == 77 && am.fcc[0][1] == 11 && am.fcc[1][3] == 99 && am.kcc[0][0] == 20);
+    {   /* nothing changed: no write */
+        int p = nor_progs;
+        am_save_now();
+        CHECK(nor_progs == p);
+    }
+
+    /* ===== 11. the record: v1 / v2 (128 B) -> v3 (256 B) migration ===== */
+    {
+        am_rec_old_t o;
+        am_rec_t r;
+        memset(nor, 0xFF, sizeof nor);
+        memset(&o, 0, sizeof o);
+        o.magic = AM_ST_MAGIC; o.ver = 1; o.size = AM_ST_OLD; o.seq = 7;
+        for (int b = 0; b < 4; b++) {
+            for (int i = 0; i < 8; i++) o.knob_cc[b][i] = (uint8_t)(20 + 8 * b + i);
+            for (int i = 0; i < 4; i++) o.fader_cc[b][i] = (uint8_t)(52 + 4 * b + i);
+        }
+        o.knob_cc[0][2] = 74; o.fader_cc[0][1] = 11;   /* (stage 2a's learn) */
+        o.crc = am_crc32(&o, AM_ST_OLD - 4u);
+        memcpy(nor, &o, sizeof o);
+        boot();
+        CHECK(am_st.slot == -1 && am_st.sec == 0 && am_st.cur.ver == AM_ST_VER && am.kcc[0][2] == 74 && am.fcc[0][1] == 11);
+        CHECK(am.kcc[1][0] == 28 && am.fcc[3][3] == 67 && am.kbank == 0 && am.prog == 0);
+        CHECK(am.kmode[0][0] == AM_KM_ABS && am.kmode[3][7] == AM_KM_ABS && am.kfmt[2][1] == AM_RF_SB && am.kfix[1][1] == 0);
+        CHECK(am.cw_cc[1][3] == 31 && am.ccw_cc[1][3] == 31 && am.cw_val[1][3] == 127 && am.ccw_val[1][3] == 0);
+        /* a v2 record after it (the next 128-byte slot): newer; its banks and program */
+        o.ver = 2; o.seq = 8; o.kbank = 2; o.fbank = 1; o.prog = 12; o.knob_cc[2][5] = 90;
+        o.crc = am_crc32(&o, AM_ST_OLD - 4u);
+        memcpy(nor + 128, &o, sizeof o);
+        boot();
+        CHECK(am_st.sec == 0 && am.kbank == 2 && am.fbank == 1 && am.prog == 12 && am.kcc[0][2] == 74);
+        CHECK(am.kcc[2][5] == 90 && am.cw_cc[2][5] == 90 && am.ccw_cc[2][5] == 90);   /* (CW / CCW: the knob's CC) */
+        /* the next save: v4 in the other sector (slot 4), sequence 9; the old records kept */
+        press(AM_B_RIGHT);
+        run_ms(3100);
+        CHECK(am_st.slot == (int32_t)AM_ST_SLOTS && am_st.cur.ver == AM_ST_VER && am_st.cur.seq == 9 && am_st.cur.prog == 13);
+        memcpy(&r, nor + 0x1000, sizeof r);
+        CHECK(r.ver == AM_ST_VER && r.size == 1024 && am_rec_valid(&r) && nor[0] == 0x4D && nor[128] == 0x4D);
+        boot();
+        CHECK(am.kcc[0][2] == 74 && am.prog == 13 && am.kcc[2][5] == 90 && am_st.slot == (int32_t)AM_ST_SLOTS);
+        /* refused: a bank out of range, a knob mode out of range, a step out of range, a CRC error */
+        r.kbank = 4; r.crc = am_crc32(&r, AM_ST_REC - 4u);
+        CHECK(!am_rec_valid(&r));
+        r.kbank = 2; r.kmode[1][4] = 3; r.crc = am_crc32(&r, AM_ST_REC - 4u);
+        CHECK(!am_rec_valid(&r));
+        r.kmode[1][4] = 0; r.kfix[3][7] = 2; r.crc = am_crc32(&r, AM_ST_REC - 4u);
+        CHECK(!am_rec_valid(&r));
+        r.kfix[3][7] = 0; r.crc = am_crc32(&r, AM_ST_REC - 4u) ^ 1u;
+        CHECK(!am_rec_valid(&r));
+        nor[0x1000 + 16] &= 0xFB;                       /* the v4 one damaged: the v2 one before it wins (migrated) */
+        boot();
+        CHECK(am_st.slot == -1 && am.prog == 12 && am.kcc[2][5] == 90);
+    }
+
+    /* ===== 12. a failed (half) program, many saves ===== */
+    nor_fail_next_prog = 1;
+    am.kcc[0][5] = 99;
+    am_save_now();
+    CHECK(am_st.slot == AM_ST_SLOTS && am_st.cur.knob_cc[0][5] == 99);
+    boot();
+    CHECK(am.kcc[0][5] == 99);
+    {
+        int e0 = nor_erases;
+        for (int i = 0; i < 100; i++) { am.kcc[0][6] = (uint8_t)(i & 127); am_save_now(); }
+        CHECK(nor_erases - e0 >= 24 && nor_erases - e0 <= 26);   /* (4 records a sector) */
+        boot();
+        CHECK(am.kcc[0][6] == 99 && am.kcc[0][5] == 99);
+    }
+    memset(&am, 0, sizeof am);                          /* no flash: the defaults, saving refused */
+    am_store_load(0);
+    am_pers_init();
+    CHECK(am.kcc[0][2] == 22 && am_store_save(&am_st.cur) != 0);
+
+    /* ===== 13. chord names ===== */
+    { int n[] = {60, 64, 67}; chord("C", 3, n); }
+    { int n[] = {64, 67, 72}; chord("C/E", 3, n); }
+    { int n[] = {55, 60, 64}; chord("C/G", 3, n); }
+    { int n[] = {57, 60, 64}; chord("Am", 3, n); }
+    { int n[] = {60, 63, 66}; chord("Cdim", 3, n); }
+    { int n[] = {60, 64, 68}; chord("Caug", 3, n); }
+    { int n[] = {60, 62, 67}; chord("Csus2", 3, n); }
+    { int n[] = {60, 65, 67}; chord("Csus4", 3, n); }
+    { int n[] = {60, 64, 67, 69}; chord("C6", 4, n); }
+    { int n[] = {57, 60, 64, 67}; chord("Am7", 4, n); }
+    { int n[] = {60, 63, 67, 69}; chord("Cm6", 4, n); }
+    { int n[] = {67, 71, 74, 77}; chord("G7", 4, n); }
+    { int n[] = {71, 74, 77, 79}; chord("G7/B", 4, n); }
+    { int n[] = {60, 64, 67, 71}; chord("Cmaj7", 4, n); }
+    { int n[] = {62, 65, 69, 72}; chord("Dm7", 4, n); }
+    { int n[] = {59, 62, 65, 69}; chord("Bm7b5", 4, n); }
+    { int n[] = {59, 62, 65, 68}; chord("Bdim7", 4, n); }
+    { int n[] = {60, 62, 64, 67}; chord("Cadd9", 4, n); }
+    { int n[] = {60, 62, 64, 67, 70}; chord("C9", 5, n); }
+    { int n[] = {61, 65, 68}; chord("C#", 3, n); }
+    { int n[] = {66, 70, 73, 76}; chord("F#7", 4, n); }
+    { int n[] = {60, 61, 62}; chord("", 3, n); }        /* a cluster: no name */
+    { int n[] = {60, 64}; chord("", 2, n); }            /* two notes: none */
+    { int n[] = {48, 60, 64, 67, 72}; chord("C", 5, n); }   /* doublings */
+
+    /* the strip with a chord held */
+    boot();
+    press(AM_B_KNOB_BANK);                              /* (bank D) */
+    ev(AM_EV_KEY, 16, 100); ev(AM_EV_KEY, 19, 100); ev(AM_EV_KEY, 24, 100);   /* E3 G3 C4 at octave 0 (key 0 = C3) */
+    {
+        char b[16];
+        am_held_chord(b);
+        CHECK(strcmp(b, "C/E") == 0);
+    }
+    redraw();
+    dump("chord");
+    ev(AM_EV_KEY, 16, 0); ev(AM_EV_KEY, 19, 0); ev(AM_EV_KEY, 24, 0);
+
+    /* ===== 14. pads: GM drums on channel 10, LEDs; the pedal ===== */
+    nsent = 0;
+    ev(AM_EV_PAD, 8, 100);                              /* bottom-left: 36 */
+    CHECK(last_msg(0x90, &ch, &d1, &d2) && ch == 9 && d1 == 36 && d2 == 100);
+    ev(AM_EV_PAD, 15, 70);                              /* bottom-right: 43 */
+    CHECK(last_msg(0x90, &ch, &d1, &d2) && d1 == 43);
+    ev(AM_EV_PAD, 0, 50);                               /* top-left: 44 */
+    CHECK(last_msg(0x90, &ch, &d1, &d2) && d1 == 44);
+    ev(AM_EV_PAD, 7, 50);                               /* top-right: 51 */
+    CHECK(last_msg(0x90, &ch, &d1, &d2) && d1 == 51);
+    frame();
+    CHECK(padled_rgb[8] == 0xFF3C00u && padled_rgb[1] == 0x0E0300u);   /* held bright, idle dim */
+    ev(AM_EV_PAD, 8, 0);
+    CHECK(last_msg(0x80, &ch, &d1, &d2) && ch == 9 && d1 == 36);
+    frame();
+    CHECK(padled_rgb[8] == 0x0E0300u);
+    ev(AM_EV_PEDAL, 0, 1);
+    CHECK(last_msg(0xB0, &ch, &d1, &d2) && d1 == 64 && d2 == 127);
+    ev(AM_EV_PEDAL, 0, 0);
+    CHECK(last_msg(0xB0, &ch, &d1, &d2) && d1 == 64 && d2 == 0);
+    am_pers_set(AM_P_REMOTE);                           /* other personalities: pads dark, notes ended */
+    frame();
+    CHECK(padled_rgb[1] == 0 && am.pad_note[15] == 0);
+    {
+        char t[16];
+        am_pers_title(t, sizeof t);
+        CHECK(strcmp(t, "FM1 REMOTE") == 0);
+    }
+    am_pers_set(AM_P_MCU);
+    am_pers_set(AM_P_DUMB);
+    CHECK(strcmp(am.msg, "MIDI CTRL") == 0);
+
+    /* ===== 15. knob modes per knob: the global page (set all 8), RELATIVE, CW / CCW, knob config, v4 saved ===== */
+    memset(nor, 0xFF, sizeof nor);
+    nor_progs = 0;
+    boot();
+    am.msg_ms = 0;
+    press(AM_B_GLOBE);
+    CHECK(am.page == AM_PG_GLOBAL);
+    {
+        char t[16];
+        uint8_t r[AM_GROWS_MAX];
+        am_pers_title(t, sizeof t);
+        CHECK(strcmp(t, "GLOBAL") == 0);
+        CHECK(am_grows(r) == 38 && r[24] == (AM_GR_PORTA << 2) && r[23] == (AM_GR_FEEDBACK << 2) && r[22] == (AM_GR_PCURVE << 2) && r[18] == (AM_GR_KROOT << 2) && r[17] == (AM_GR_FMODE << 2) && r[12] == (AM_GR_MCURVE << 2) && r[15] == (AM_GR_MINVY << 2) && r[16] == (AM_GR_PMODE << 2) && r[0] == (AM_GR_MODE << 2 | 0) && r[1] == (AM_GR_FMT << 2 | 0) &&
+              r[2] == (AM_GR_STEP << 2 | 0) && r[3] == (AM_GR_MODE << 2 | 1));
+    }
+    press(AM_B_GLOBE);
+    CHECK(am.page == AM_PG_KNOBS);
+    ev(AM_EV_BTN, AM_B_GLOBE, 1);                       /* GLOBE + KNOB BANK: the next personality, no global page */
+    ev(AM_EV_BTN, AM_B_KNOB_BANK, 1);
+    ev(AM_EV_BTN, AM_B_KNOB_BANK, 0);
+    ev(AM_EV_BTN, AM_B_GLOBE, 0);
+    CHECK(am.pers == AM_P_REMOTE && am.page == AM_PG_KNOBS);
+    am_pers_set(AM_P_MCU);
+    am_pers_set(AM_P_DUMB);
+    press(AM_B_FADER_BANK);                             /* from the fader page: GLOBE back to it */
+    press(AM_B_GLOBE);
+    CHECK(am.page == AM_PG_GLOBAL && am.gret == AM_PG_FADERS);
+    press(AM_B_GLOBE);
+    CHECK(am.page == AM_PG_FADERS);
+    press(AM_B_GLOBE);
+    press(AM_B_KNOB_BANK);                              /* KNOB BANK closes it: the knob grid, the bank kept */
+    CHECK(am.page == AM_PG_KNOBS && am.kbank == 0);
+    nsent = 0;
+    press(AM_B_GLOBE);
+    press(AM_B_RIGHT); press(AM_B_RIGHT); press(AM_B_RIGHT);   /* < >: rows, not program change */
+    CHECK(am.grow == 3 && count_msg(0xC0) == 0);
+    turn(0, 1, 100);                                    /* KNOBS B MODE: all 8 RELATIVE; A untouched */
+    for (int i = 0; i < 8; i++) CHECK(am.kmode[1][i] == AM_KM_REL && am.kmode[0][i] == AM_KM_ABS);
+    press(AM_B_RIGHT);
+    CHECK(am.kfmt[1][0] == AM_RF_SB);                   /* B FORMAT: SIGNED BIT the default */
+    redraw();
+    dump("global");
+    press(AM_B_RIGHT);
+    press(AM_B_RIGHT);                                  /* row 6: KNOBS C MODE */
+    turn(4, -1, 100);                                   /* (any knob) left: ABSOLUTE -> CW / CCW */
+    CHECK(am.kmode[2][7] == AM_KM_CW && am.kmode[3][0] == AM_KM_ABS && am.kmode[1][0] == AM_KM_REL);
+    for (int i = 0; i < 31; i++) press(AM_B_RIGHT);     /* the last row (37, DAW PEDAL MODE): scrolled */
+    CHECK(am.grow == 37 && am.gtop == 31);
+    press(AM_B_RIGHT);
+    CHECK(am.grow == 37);
+    for (int i = 0; i < 35; i++) press(AM_B_LEFT);       /* row 2: KNOBS A STEP */
+    CHECK(am.grow == 2 && am.gtop == 2);
+    turn(0, 1, 100);
+    CHECK(am.kfix[0][0] == 1 && am.kfix[0][7] == 1 && am.kfix[1][0] == 0);
+    turn(0, 1, 100);
+    CHECK(am.kfix[0][0] == 0);
+    CHECK(count_msg(0xB0) == 0);                        /* (no MIDI from the knobs here) */
+    redraw();
+    dump("global_scrolled");
+    press(AM_B_GLOBE);
+    CHECK(am.page == AM_PG_KNOBS && nor_progs == 0);
+    run_ms(3100);
+    CHECK(nor_progs == 1 && am_st.cur.ver == AM_ST_VER && am_st.cur.kmode[1][5] == AM_KM_REL && am_st.cur.kmode[2][7] == AM_KM_CW);
+
+    /* RELATIVE, bank B (K4 = CC 31): three formats, steps 1 / 4 / 12 each way */
+    {
+        static const int WANT[3][6] = {{1, 4, 12, 65, 68, 76}, {65, 68, 76, 63, 60, 52}, {1, 4, 12, 127, 124, 116}};
+        press(AM_B_KNOB_BANK);
+        CHECK(am.kbank == 1);
+        for (int f = 0; f < 3; f++) {
+            am.kfmt[1][3] = (uint8_t)f;
+            for (int dir = 0; dir < 2; dir++) {
+                int s = dir ? -1 : 1;
+                nsent = 0;
+                fm1_ms += 200; ev(AM_EV_ENC, 3, s);
+                CHECK(last_msg(0xB0, &ch, &d1, &d2) && d1 == 31 && d2 == WANT[f][dir * 3]);
+                fm1_ms += 30; ev(AM_EV_ENC, 3, s);
+                CHECK(last_msg(0xB0, &ch, &d1, &d2) && d2 == WANT[f][dir * 3 + 1]);
+                fm1_ms += 10; ev(AM_EV_ENC, 3, s);
+                CHECK(last_msg(0xB0, &ch, &d1, &d2) && d2 == WANT[f][dir * 3 + 2]);
+                CHECK(nsent == 3);
+            }
+        }
+        am.kfmt[1][3] = AM_RF_SB;
+        am.kfix[1][3] = 1;                              /* STEP FIXED: fast turns send 1 */
+        nsent = 0;
+        fm1_ms += 10; ev(AM_EV_ENC, 3, 1);
+        fm1_ms += 10; ev(AM_EV_ENC, 3, 1);
+        CHECK(last_msg(0xB0, &ch, &d1, &d2) && d2 == 1 && nsent == 2);
+        am.kfix[1][3] = 0;
+        fm1_ms += 200; ev(AM_EV_ENC, 3, 1);
+        fm1_ms += 30; ev(AM_EV_ENC, 3, 1);              /* +4 */
+        {
+            am_card_t c[8];
+            am_pers_cards(c);
+            CHECK(c[3].kind == AM_CK_ENDLESS && strcmp(c[3].val, "+4") == 0 && strcmp(c[3].unit, "SB") == 0);
+            frame();
+            dump("relative");
+            run_ms(700);
+            am_pers_cards(c);
+            CHECK(strcmp(c[3].val, "REL") == 0 && strcmp(c[3].label, "CC31") == 0);
+        }
+        am.kbank = 0;                                   /* bank A still ABSOLUTE */
+        nsent = 0;
+        turn(0, 1, 100);
+        CHECK(last_msg(0xB0, &ch, &d1, &d2) && d1 == 20 && d2 == 65);
+    }
+
+    /* CW / CCW, bank C (K2 = CC 37): one message per detent, no acceleration */
+    am.kbank = 2;
+    am.dirty = AM_D_ALL;
+    nsent = 0;
+    fm1_ms += 5; ev(AM_EV_ENC, 1, 1);
+    CHECK(last_msg(0xB0, &ch, &d1, &d2) && d1 == 37 && d2 == 127 && nsent == 1);
+    fm1_ms += 5; ev(AM_EV_ENC, 1, 1);
+    CHECK(last_msg(0xB0, &ch, &d1, &d2) && d2 == 127 && nsent == 2);
+    fm1_ms += 5; ev(AM_EV_ENC, 1, -1);
+    CHECK(last_msg(0xB0, &ch, &d1, &d2) && d1 == 37 && d2 == 0 && nsent == 3);
+    ev(AM_EV_ENC, 1, 3);                                /* three detents read at once: three messages */
+    CHECK(nsent == 6);
+    {
+        am_card_t c[8];
+        am_pers_cards(c);
+        CHECK(c[1].kind == AM_CK_CW && c[1].hot == 1 && strcmp(c[1].label, "CC37") == 0 &&
+              strcmp(c[1].aux, "CC37") == 0 && strcmp(c[1].val, "127") == 0 && strcmp(c[1].unit, "0") == 0);
+    }
+    frame();
+    dump("cwccw");
+    run_ms(700);
+
+    /* K2's config (SEQ REC + > >, released): MODE, CW CC, CW VAL, CCW CC, CCW VAL, TITLE as flat cards */
+    am.msg_ms = 0;
+    ev(AM_EV_BTN, AM_B_SEQ_REC, 1);
+    press(AM_B_RIGHT); press(AM_B_RIGHT);
+    CHECK(am.nsel == 1);
+    redraw();
+    dump("learn_select");
+    ev(AM_EV_BTN, AM_B_SEQ_REC, 0);
+    CHECK(am.page == AM_PG_CONFIG && !am.cf_f && am.cf_i == 1 && am.cf_b == 2 && am.cf_row == 0 && !am.learn);
+    {
+        char t[24];
+        uint8_t r[8];
+        am_pers_title(t, sizeof t);
+        CHECK(strncmp(t, "K2 CONFIG", 9) == 0);
+        CHECK(am_cf_rows(r) == 8 && r[1] == AM_CR_CWCC && r[4] == AM_CR_CCWVAL && r[5] == AM_CR_CH && r[6] == AM_CR_TITLE &&
+              r[7] == AM_CR_SHOW);                    /* (stage 2r: SHOW last) */
+    }
+    nor_progs = 0;
+    nsent = 0;
+    press(AM_B_RIGHT); turn(0, 3, 100);                 /* CW CC# 37 -> 40 */
+    press(AM_B_RIGHT); turn(5, -27, 100);               /* CW VALUE 127 -> 100 (any knob) */
+    press(AM_B_RIGHT); turn(2, 5, 100);                 /* CCW CC# 37 -> 42 */
+    press(AM_B_RIGHT); turn(7, 10, 100);                /* CCW VALUE 0 -> 10 */
+    CHECK(am.cf_v[AM_CR_CWCC] == 40 && am.cf_v[AM_CR_CWVAL] == 100 && am.cf_v[AM_CR_CCWCC] == 42 &&
+          am.cf_v[AM_CR_CCWVAL] == 10);
+    CHECK(am.cw_cc[2][1] == 37 && count_msg(0xB0) == 0);   /* (kept only on SEQ REC; no MIDI from the knobs) */
+    {
+        am_card_t c[8];
+        am_pers_cards(c);
+        CHECK(strcmp(c[1].label, "CW CC") == 0 && strcmp(c[1].val, "40") == 0 && strcmp(c[4].label, "CCW VAL") == 0);
+        CHECK(c[0].kind == AM_CK_FIELD && c[4].kind == AM_CK_FIELD && c[4].hot == 1 && c[1].hot == 0 &&
+              c[1].ratio == -1 && !c[7].dim && strcmp(c[7].label, "SHOW") == 0 && strcmp(c[7].val, "FULL") == 0 && strcmp(c[5].label, "CHANNEL") == 0 && strcmp(c[5].val, "1") == 0);       /* flat cards, no dial; the row picked framed */
+    }
+    redraw();
+    dump("knob_config_cwccw");
+    press(AM_B_SEQ_REC);                                /* SEQ REC: kept, back to the grid */
+    CHECK(am.page == AM_PG_KNOBS && strcmp(am.msg, "K2 SAVED") == 0 && !am.learn);
+    CHECK(am.cw_cc[2][1] == 40 && am.cw_val[2][1] == 100 && am.ccw_cc[2][1] == 42 && am.ccw_val[2][1] == 10);
+    run_ms(1100);                                       /* saved 1 s later */
+    CHECK(nor_progs == 1 && am_st.cur.cw_cc[2][1] == 40 && am_st.cur.cw_val[2][1] == 100 &&
+          am_st.cur.ccw_cc[2][1] == 42 && am_st.cur.ccw_val[2][1] == 10);
+    nsent = 0;
+    turn(1, 1, 100);
+    CHECK(last_msg(0xB0, &ch, &d1, &d2) && d1 == 40 && d2 == 100);
+    turn(1, -1, 100);
+    CHECK(last_msg(0xB0, &ch, &d1, &d2) && d1 == 42 && d2 == 10);
+    /* learn in a CW / CCW knob: both CC#s together, the values kept */
+    ev(AM_EV_BTN, AM_B_SEQ_REC, 1);
+    turn(1, 2, 100);
+    CHECK(am.cw_cc[2][1] == 42 && am.ccw_cc[2][1] == 42 && am.cw_val[2][1] == 100 && am.ccw_val[2][1] == 10);
+    ev(AM_EV_BTN, AM_B_SEQ_REC, 0);
+    CHECK(strcmp(am.msg, "K2 = CC 42") == 0 && am.page == AM_PG_KNOBS);   /* (no arrow: learn only) */
+    run_ms(1100);
+    boot();                                             /* power cycle: the modes and CW / CCW fields come back */
+    CHECK(am.kmode[1][0] == AM_KM_REL && am.kmode[2][1] == AM_KM_CW && am.kmode[0][0] == AM_KM_ABS && am.kfix[0][0] == 0);
+    CHECK(am.cw_cc[2][1] == 42 && am.ccw_cc[2][1] == 42 && am.cw_val[2][1] == 100 && am.ccw_val[2][1] == 10);
+
+    /* ===== 16. the strip's flicker: a fader at rest wobbling 1 step on the ADC ===== */
+    memset(nor, 0xFF, sizeof nor);
+    nor_progs = 0;
+    boot();
+    am.msg_ms = 0;
+    ev(AM_EV_FADER, 2, 70);                             /* (the first reading) */
+    run_ms(2000);
+    nsent = 0;
+    for (int i = 0; i < 40; i++) { fm1_ms += 200; ev(AM_EV_FADER, 2, (i & 1) ? 71 : 70); am_pers_poll(); }
+    CHECK(nsent == 0 && am.fstrip_ms == 0 && am.fphys[2] == 70);   /* nothing sent, the strip not re-shown */
+    for (int i = 0; i < 6; i++) { fm1_ms += 20; ev(AM_EV_FADER, 2, 71 + i); }   /* a real slow move: every step */
+    CHECK(count_msg(0xB0) == 5 && am.fphys[2] == 76 && am.fstrip_ms != 0);   /* (from rest: the first step waits for the 2nd) */
+    ev(AM_EV_FADER, 2, 1);                              /* (the ends always count) */
+    fm1_ms += 500; ev(AM_EV_FADER, 2, 0);
+    CHECK(am.fphys[2] == 0);
+    /* takeover with the fader jittering round its target: taken over once, it stays, nothing more is sent */
+    am.fv[0][3] = 40;
+    am.fpick &= (uint8_t)~8u;
+    am.fphys[3] = 30;
+    am.fmove_ms[3] = 0;
+    fm1_ms += 300; ev(AM_EV_FADER, 3, 36);
+    CHECK(!(am.fpick & 8u));
+    fm1_ms += 20; ev(AM_EV_FADER, 3, 37);
+    fm1_ms += 20; ev(AM_EV_FADER, 3, 38);
+    fm1_ms += 20; ev(AM_EV_FADER, 3, 39);
+    CHECK(am.fpick & 8u);
+    run_ms(1600);
+    CHECK(am.fstrip_ms == 0);
+    nsent = 0;
+    for (int i = 0; i < 40; i++) {
+        fm1_ms += 200; ev(AM_EV_FADER, 3, (i & 1) ? 39 : 40); am_pers_poll();
+        CHECK(am.fpick & 8u);
+    }
+    CHECK(nsent == 0 && am.fstrip_ms == 0);
+
+    /* ===== 17. the wheels in the strip: pitch bend, mod wheel (CC 1); 1.5 s, or a key ===== */
+    nsent = 0;
+    ev(AM_EV_BEND, 0, 4096);
+    CHECK(last_msg(0xE0, &ch, &d1, &d2) && ch == 0 && d1 == 0 && d2 == 96);   /* 4096 + 8192 = 96 << 7 */
+    CHECK(am.wstrip_ms != 0 && am.wlast == 0);
+    ev(AM_EV_MODW, 0, 90);
+    CHECK(last_msg(0xB0, &ch, &d1, &d2) && d1 == 1 && d2 == 90 && am.wlast == 1);
+    frame();
+    dump("wheel_strip");
+    run_ms(1400);
+    CHECK(am.wstrip_ms != 0);
+    run_ms(200);
+    CHECK(am.wstrip_ms == 0);
+    ev(AM_EV_MODW, 0, 50);
+    ev(AM_EV_KEY, 5, 90);                               /* a key: the keyboard again */
+    CHECK(am.wstrip_ms == 0);
+    ev(AM_EV_KEY, 5, 0);
+    press(AM_B_FADER_BANK);                             /* on the fader page too */
+    ev(AM_EV_BEND, 0, -8192);
+    CHECK(am.wstrip_ms != 0 && last_msg(0xE0, &ch, &d1, &d2) && d2 == 0);
+    ev(AM_EV_BEND, 0, 0);
+    press(AM_B_KNOB_BANK);
+
+    /* ===== 18. knob config: SEQ REC + < > picks, release opens it; rows per mode; title; SEQ REC saves, GLOBE cancels ===== */
+    CHECK(am_key_char(0) == 'A' && am_key_char(25) == 'Z' && am_key_char(26) == '0' && am_key_char(35) == '9' &&
+          am_key_char(36) == ' ');
+    am.msg_ms = 0;
+    nsent = 0;
+    ev(AM_EV_BTN, AM_B_SEQ_REC, 1);
+    press(AM_B_RIGHT);
+    CHECK(am.nsel == 0);
+    press(AM_B_RIGHT); press(AM_B_RIGHT);
+    CHECK(am.nsel == 2);
+    press(AM_B_LEFT); press(AM_B_LEFT); press(AM_B_LEFT);
+    CHECK(am.nsel == 7);
+    press(AM_B_RIGHT); press(AM_B_RIGHT); press(AM_B_RIGHT);
+    CHECK(am.nsel == 2 && count_msg(0xC0) == 0);        /* (no program change) */
+    {
+        am_card_t c[8];
+        am_pers_cards(c);
+        CHECK(c[2].frame == 1 && c[1].frame == 0);
+    }
+    ev(AM_EV_BTN, AM_B_SEQ_REC, 0);                     /* released: K3's config */
+    CHECK(am.page == AM_PG_CONFIG && !am.cf_f && am.cf_i == 2 && am.cf_b == 0 && !am.learn);
+    {
+        uint8_t r[8];
+        am_card_t c[8];
+        CHECK(am_cf_rows(r) == 6 && r[0] == AM_CR_MODE && r[1] == AM_CR_CC && r[2] == AM_CR_STEP && r[3] == AM_CR_CH && r[4] == AM_CR_TITLE &&
+              r[5] == AM_CR_SHOW);
+        am_pers_cards(c);
+        CHECK(strcmp(c[1].val, "22") == 0 && c[0].hot == 1 && c[6].dim && c[0].kind == AM_CK_FIELD);
+    }
+    redraw();
+    dump("knob_config_abs");
+    turn(0, 1, 100);                                    /* MODE: RELATIVE; FORMAT shown */
+    {
+        uint8_t r[8];
+        CHECK(am_cf_rows(r) == 7 && r[2] == AM_CR_FMT && r[3] == AM_CR_STEP);
+    }
+    press(AM_B_RIGHT); press(AM_B_RIGHT);
+    CHECK(am_cf_kind() == AM_CR_FMT);
+    turn(3, 1, 100);                                    /* BIN OFFSET */
+    redraw();
+    dump("knob_config_rel");
+    ev(AM_EV_KEY, 5, 100); ev(AM_EV_KEY, 5, 0);         /* (not the TITLE row: the keys do nothing) */
+    CHECK(nsent == 0 && am.name_len == 0);
+    press(AM_B_LEFT); press(AM_B_LEFT); press(AM_B_LEFT); press(AM_B_LEFT);   /* (wraps, past SHOW) to TITLE */
+    CHECK(am_cf_kind() == AM_CR_TITLE);
+    {
+        static const int K[] = {5, 8, 11, 19, 4, 17};   /* F I L T E R */
+        for (int i = 0; i < 6; i++) { ev(AM_EV_KEY, K[i], 100); ev(AM_EV_KEY, K[i], 0); }
+    }
+    CHECK(strcmp(am.name_buf, "FILTER") == 0);
+    ev(AM_EV_PAD, 8, 100); ev(AM_EV_PAD, 8, 0);         /* (the pads: silent) */
+    CHECK(nsent == 0);                                  /* no notes, no drums */
+    press(AM_B_OCT_DN);                                 /* delete the R */
+    CHECK(strcmp(am.name_buf, "FILTE") == 0 && am.oct == 0);
+    press(AM_B_OCT_UP);                                 /* clear (not the octave) */
+    CHECK(am.name_len == 0 && am.oct == 0);
+    {
+        static const int K[] = {2, 20, 19, 14, 5, 5};   /* C U T O F F */
+        for (int i = 0; i < 6; i++) { ev(AM_EV_KEY, K[i], 100); ev(AM_EV_KEY, K[i], 0); }
+    }
+    for (int i = 0; i < 6; i++) { ev(AM_EV_KEY, 22, 100); ev(AM_EV_KEY, 22, 0); }   /* W W W ...: refused when full */
+    CHECK(am.name_len <= 8 && text_w(&AF_S, am.name_buf) <= AM_CARD_W - 4);
+    while (am.name_len > 6) press(AM_B_OCT_DN);
+    CHECK(strcmp(am.name_buf, "CUTOFF") == 0 && nsent == 0);
+    redraw();
+    dump("knob_config_title");
+    press(AM_B_GLOBE);                                  /* GLOBE: cancelled, nothing kept, not the global page */
+    CHECK(am.page == AM_PG_KNOBS && strcmp(am.msg, "K3 NOT CHANGED") == 0);
+    CHECK(am.kmode[0][2] == AM_KM_ABS && am.kfmt[0][2] == AM_RF_SB && am.kname[0][2][0] == 0);
+    /* again, saved this time */
+    ev(AM_EV_BTN, AM_B_SEQ_REC, 1);
+    press(AM_B_RIGHT); press(AM_B_RIGHT); press(AM_B_RIGHT);
+    ev(AM_EV_BTN, AM_B_SEQ_REC, 0);
+    turn(0, 1, 100);
+    press(AM_B_RIGHT); press(AM_B_RIGHT);
+    turn(0, 1, 100);
+    press(AM_B_RIGHT); press(AM_B_RIGHT); press(AM_B_RIGHT);   /* (past STEP, CHANNEL) */
+    {
+        static const int K[] = {2, 20, 19, 14, 5, 5};
+        for (int i = 0; i < 6; i++) { ev(AM_EV_KEY, K[i], 100); ev(AM_EV_KEY, K[i], 0); }
+    }
+    nor_progs = 0;
+    press(AM_B_SEQ_REC);
+    CHECK(am.page == AM_PG_KNOBS && strcmp(am.msg, "K3 SAVED") == 0 && !am.learn);
+    CHECK(am.kmode[0][2] == AM_KM_REL && am.kfmt[0][2] == AM_RF_BIN && strncmp(am.kname[0][2], "CUTOFF", 8) == 0);
+    CHECK(am.kmode[0][1] == AM_KM_ABS && am.kmode[0][3] == AM_KM_ABS);   /* the other knobs of the bank as they were */
+    run_ms(1100);
+    CHECK(nor_progs == 1 && strncmp(am_st.cur.kname[0][2], "CUTOFF", 8) == 0 && am_st.cur.kmode[0][2] == AM_KM_REL);
+    {
+        am_card_t c[8];
+        am_pers_cards(c);
+        CHECK(strcmp(c[2].label, "CUTOFF") == 0 && c[2].kind == AM_CK_ENDLESS && strcmp(c[2].cc, "CC22") == 0 &&
+              strcmp(c[1].label, "CC21") == 0 && c[1].kind == AM_CK_KNOB);
+    }
+    am.msg_ms = 0;
+    nsent = 0;
+    turn(2, 1, 100);
+    CHECK(last_msg(0xB0, &ch, &d1, &d2) && d1 == 22 && d2 == 65);   /* K3 RELATIVE BIN: +1 = 65 */
+    turn(1, 1, 100);
+    CHECK(last_msg(0xB0, &ch, &d1, &d2) && d1 == 21 && d2 == 65);   /* K2 ABSOLUTE: 64 + 1 */
+    run_ms(700);
+    redraw();
+    dump("card_with_title");
+    /* a fader's config, on the fader page: CC and TITLE */
+    press(AM_B_FADER_BANK);
+    ev(AM_EV_BTN, AM_B_SEQ_REC, 1);
+    press(AM_B_RIGHT); press(AM_B_RIGHT);
+    ev(AM_EV_BTN, AM_B_SEQ_REC, 0);
+    CHECK(am.page == AM_PG_CONFIG && am.cf_f && am.cf_i == 1);
+    {
+        uint8_t r[8];
+        char t[24];
+        CHECK(am_cf_rows(r) == 3 && r[0] == AM_CR_CC && r[1] == AM_CR_CH && r[2] == AM_CR_TITLE);
+        am_pers_title(t, sizeof t);
+        CHECK(strncmp(t, "F2 CONFIG", 9) == 0);
+    }
+    turn(0, 2, 100);                                    /* CC 53 -> 55 */
+    press(AM_B_RIGHT);                                  /* (stage 2q) CHANNEL 1 -> 3; 16 wraps to 1 */
+    turn(0, 2, 100);
+    CHECK(am.cf_v[AM_CR_CH] == 2);
+    turn(0, -3, 100);
+    CHECK(am.cf_v[AM_CR_CH] == 15);
+    turn(0, 3, 100);
+    press(AM_B_RIGHT);
+    {
+        static const int K[] = {11, 4, 21, 4, 11};      /* L E V E L */
+        for (int i = 0; i < 5; i++) { ev(AM_EV_KEY, K[i], 100); ev(AM_EV_KEY, K[i], 0); }
+    }
+    redraw();
+    dump("fader_config");
+    press(AM_B_SEQ_REC);
+    CHECK(am.page == AM_PG_FADERS && am.fcc[0][1] == 55 && strncmp(am.fname[0][1], "LEVEL", 8) == 0 &&
+          strcmp(am.msg, "F2 SAVED") == 0 && am.fch[0][1] == 2);
+    am.msg_ms = 0;
+    redraw();
+    dump("fader_page_titles");
+    press(AM_B_KNOB_BANK);
+    run_ms(3100);
+    boot();                                             /* power cycle: each knob's own settings and titles back */
+    CHECK(am.kmode[0][2] == AM_KM_REL && am.kfmt[0][2] == AM_RF_BIN && am.kmode[0][1] == AM_KM_ABS);
+    CHECK(strncmp(am.kname[0][2], "CUTOFF", 8) == 0 && strncmp(am.fname[0][1], "LEVEL", 8) == 0 && am.fcc[0][1] == 55);
+    {   /* a title with a character outside A-Z 0-9 space: the record refused */
+        am_rec_t r = am_st.cur;
+        r.kname[1][0][0] = 'a';
+        r.crc = am_crc32(&r, AM_ST_REC - 4u);
+        CHECK(!am_rec_valid(&r));
+    }
+    /* the global page: KNOBS A differ -> MIXED; a turn sets all 8 (to K1's) */
+    am.msg_ms = 0;
+    press(AM_B_GLOBE);
+    {
+        char l[20], v[20];
+        am_grow_text(AM_GR_MODE << 2 | 0, l, v, sizeof v);
+        CHECK(strcmp(v, "MIXED") == 0);
+        am_grow_text(AM_GR_MODE << 2 | 1, l, v, sizeof v);
+        CHECK(strcmp(v, "ABSOLUTE") == 0);
+    }
+    redraw();
+    dump("global_mixed");
+    turn(0, 1, 100);
+    for (int i = 0; i < 8; i++) CHECK(am.kmode[0][i] == AM_KM_ABS);
+    press(AM_B_GLOBE);
+    CHECK(am.page == AM_PG_KNOBS);
+
+    /* ===== 19. a version 3 record (stage 2b) taken over as version 4 ===== */
+    {
+        am_rec_v3_t o;
+        memset(nor, 0xFF, sizeof nor);
+        memset(&o, 0, sizeof o);
+        o.magic = AM_ST_MAGIC; o.ver = 3; o.size = AM_ST_V3; o.seq = 20; o.prog = 5; o.kbank = 1; o.flags = 4;
+        for (int b = 0; b < 4; b++) {
+            for (int i = 0; i < 8; i++) {
+                o.knob_cc[b][i] = o.cw_cc[b][i] = o.ccw_cc[b][i] = (uint8_t)(20 + 8 * b + i);
+                o.cw_val[b][i] = 127;
+            }
+            for (int i = 0; i < 4; i++) o.fader_cc[b][i] = (uint8_t)(52 + 4 * b + i);
+        }
+        o.kmode[1] = AM_KM_REL; o.kfmt[1] = AM_RF_BIN; o.kmode[2] = AM_KM_CW; o.ccw_val[2][3] = 9;
+        o.crc = am_crc32(&o, AM_ST_V3 - 4u);
+        memcpy(nor + 256, &o, sizeof o);                /* (its second slot) */
+        boot();
+        CHECK(am_st.slot == -1 && am_st.sec == 0 && am_st.cur.ver == AM_ST_VER && am.prog == 5 && am.kbank == 1);
+        CHECK(am.kmode[1][7] == AM_KM_REL && am.kfmt[1][0] == AM_RF_BIN && am.kmode[2][3] == AM_KM_CW && am.kfix[2][5] == 1 && am.kfix[1][5] == 0);
+        CHECK(am.ccw_val[2][3] == 9 && am.cw_val[0][0] == 127 && am.kname[0][0][0] == 0 && am.fname[3][3][0] == 0);
+        press(AM_B_RIGHT);                              /* (a program change: saved as v4) */
+        run_ms(3100);
+        CHECK(am_st.slot == (int32_t)AM_ST_SLOTS && am_st.cur.seq == 21 && am_st.cur.prog == 6);
+        boot();
+        CHECK(am_st.slot == (int32_t)AM_ST_SLOTS && am.kfmt[1][6] == AM_RF_BIN && am.prog == 6);
+    }
+
+    /* ===== 20. Mouse Mode: PARA; K1 / K2 drag (LEFT down, the release 200 ms after the last detent), K7 / K8
+     * scroll, the curves; leaving lets the button go; the HID descriptors; the settings saved (v5), v4 migrated ===== */
+    memset(nor, 0xFF, sizeof nor);
+    nor_progs = 0;
+    boot();
+    am.msg_ms = 0;
+    CHECK(amm.curve == AM_MC_NORMAL && am_mouse_rel_ms() == 200 && amm.scroll == AM_MC_NORMAL && !amm.invy);
+    am_hq_r = am_hq_w;
+    press(AM_B_PARA);
+    CHECK(am.page == AM_PG_MOUSE && am.mret == AM_PG_KNOBS);
+    {
+        char t[16];
+        am_pers_title(t, sizeof t);
+        CHECK(strcmp(t, "MOUSE") == 0);
+    }
+#define HQN() (am_hq_w - am_hq_r)
+#define HQ(i) (am_hq[(am_hq_r + (i)) % AM_HQ])
+#define HQIS(i, b, x, y, w, p)                                                                                         \
+    (HQ(i)[0] == 1 && HQ(i)[1] == (b) && (int8_t)HQ(i)[2] == (x) && (int8_t)HQ(i)[3] == (y) &&                       \
+     (int8_t)HQ(i)[4] == (w) && (int8_t)HQ(i)[5] == (p))
+    nsent = 0;
+    fm1_ms += 500; ev(AM_EV_ENC, 2, 1);                 /* K1 CW, the first detent */
+    CHECK(HQN() == 2 && HQIS(0, 1, 0, 0, 0, 0) && HQIS(1, 1, 1, 0, 0, 0));   /* LEFT down alone, then 1 px right */
+    CHECK(nsent == 0 && amm.presses == 1);              /* (no MIDI from the knobs) */
+    am_hq_r = am_hq_w;
+    fm1_ms += 150; ev(AM_EV_ENC, 2, 1);                 /* a detent 150 ms later: the timer starts again */
+    {
+        uint32_t t0 = fm1_ms;
+        for (int t = 0; t < 199; t++) { fm1_ms++; am_pers_poll(); }
+        CHECK(amm.btn == 1 && fm1_ms - t0 == 199);      /* 199 ms after the last detent: still down */
+        fm1_ms++; am_pers_poll();
+        CHECK(amm.btn == 0 && amm.releases == 1);       /* exactly 200 ms: LEFT up */
+        CHECK(HQN() == 2 && HQIS(0, 1, 1, 0, 0, 0) && HQIS(1, 0, 0, 0, 0, 0));
+    }
+    redraw();
+    /* the bands (NORMAL 1 2 4 8 16): the time between detents */
+    am_hq_r = am_hq_w;
+    {
+        static const uint32_t DT[5] = {200, 100, 40, 20, 10};
+        static const int PX[5] = {1, 2, 4, 8, 16};
+        for (int i = 0; i < 5; i++) {
+            uint32_t h = HQN();
+            fm1_ms += DT[i]; ev(AM_EV_ENC, 2, 1);
+            CHECK(amm.band[2] == i && (int8_t)HQ(HQN() - 1u)[2] == PX[i] && HQN() == h + 1u + (i == 0));
+        }
+        frame();
+        dump("mouse_page");                             /* (LEFT down: K1 K2 framed) */
+        fm1_ms += 10; ev(AM_EV_ENC, 2, -1);             /* the other way: very slow again */
+        CHECK(amm.band[2] == 0 && (int8_t)HQ(HQN() - 1u)[2] == -1);
+        amm.curve = AM_MC_FINE;
+        fm1_ms += 10; ev(AM_EV_ENC, 2, -1);
+        CHECK((int8_t)HQ(HQN() - 1u)[2] == -8);         /* FINE: 1 1 2 4 8 */
+        amm.curve = AM_MC_FAST;
+        fm1_ms += 10; ev(AM_EV_ENC, 2, -1);
+        CHECK((int8_t)HQ(HQN() - 1u)[2] == -24);        /* FAST: 1 3 6 12 24 */
+        am_hq_r = am_hq_w;
+        fm1_ms += 13 * 5; ev(AM_EV_ENC, 2, -13);        /* 13 detents read at once, fast: 312 px in 127 pieces */
+        CHECK(HQN() == 3 && HQIS(0, 1, -127, 0, 0, 0) && HQIS(1, 1, -127, 0, 0, 0) && HQIS(2, 1, -58, 0, 0, 0));
+        amm.curve = AM_MC_NORMAL;
+    }
+    /* K2: CW up (Y -), INVERT Y: down; K1 and K2 moving together: one press until both stop for 200 ms */
+    am_hq_r = am_hq_w;
+    fm1_ms += 300; ev(AM_EV_ENC, 3, 1);
+    CHECK((int8_t)HQ(HQN() - 1u)[3] == -1 && amm.btn == 1);
+    amm.invy = 1;
+    fm1_ms += 300; ev(AM_EV_ENC, 3, 1);
+    CHECK((int8_t)HQ(HQN() - 1u)[3] == 1);
+    amm.invy = 0;
+    {
+        uint32_t p0 = amm.presses;
+        for (int i = 0; i < 10; i++) { fm1_ms += 150; ev(AM_EV_ENC, (uint32_t)(i & 1), 1); am_pers_poll(); }
+        CHECK(amm.presses == p0 && amm.btn == 1);       /* never let go between them */
+        run_ms(195);
+        CHECK(amm.btn == 1);
+        run_ms(10);
+        CHECK(amm.btn == 0);
+    }
+    /* K7 / K8: scroll, no button; faster turns scroll more (NORMAL 1 1 2 3 5) */
+    am_hq_r = am_hq_w;
+    fm1_ms += 300; ev(AM_EV_ENC, 7, 1);
+    CHECK(HQN() == 1 && HQIS(0, 0, 0, 0, 1, 0) && amm.btn == 0);
+    fm1_ms += 10; ev(AM_EV_ENC, 7, 1);
+    CHECK(HQIS(1, 0, 0, 0, 5, 0));
+    fm1_ms += 300; ev(AM_EV_ENC, 6, -1);
+    CHECK(HQIS(2, 0, 0, 0, 0, -1));
+    amm.scroll = AM_MC_FAST;
+    fm1_ms += 10; ev(AM_EV_ENC, 6, -1);
+    CHECK(HQIS(3, 0, 0, 0, 0, -8));
+    amm.scroll = AM_MC_NORMAL;
+    am_hq_r = am_hq_w;
+    turn(4, 2, 300);                                    /* K5: the pointer only, no button */
+    CHECK(HQN() == 2 && HQIS(0, 0, 1, 0, 0, 0) && HQIS(1, 0, 1, 0, 0, 0) && amm.btn == 0 && nsent == 0);
+    turn(5, 1, 300);                                    /* K6: CW up */
+    CHECK(HQN() == 3 && HQIS(2, 0, 0, -1, 0, 0) && amm.btn == 0);
+    am_hq_r = am_hq_w;
+    /* the keys still play, the pads do not (Mouse Mode: pointer pads); the wheels still send */
+    ev(AM_EV_KEY, 12, 100);
+    CHECK(last_msg(0x90, &ch, &d1, &d2) && d2 == 100);
+    ev(AM_EV_KEY, 12, 0);
+    {
+        uint32_t ns = nsent;
+        ev(AM_EV_PAD, 8, 90); ev(AM_EV_PAD, 8, 0);
+        am_pers_poll();
+        CHECK(nsent == ns && strcmp(am.msg, "NO HELPER") == 0);
+    }
+    ev(AM_EV_MODW, 0, 40);
+    CHECK(last_msg(0xB0, &ch, &d1, &d2) && d1 == 1 && d2 == 40);
+    /* leaving lets the button go at once: KNOB BANK, PARA, FADER BANK, GLOBE, a personality change, USB suspend */
+    fm1_ms += 300; ev(AM_EV_ENC, 2, 1);
+    CHECK(amm.btn == 1);
+    press(AM_B_KNOB_BANK);
+    CHECK(amm.btn == 0 && am.page == AM_PG_KNOBS && am.kbank == 0 && HQIS(HQN() - 1u, 0, 0, 0, 0, 0));
+    press(AM_B_FADER_BANK);
+    press(AM_B_PARA);
+    CHECK(am.page == AM_PG_MOUSE && am.mret == AM_PG_FADERS);
+    fm1_ms += 300; ev(AM_EV_ENC, 2, 1);
+    press(AM_B_PARA);
+    CHECK(amm.btn == 0 && am.page == AM_PG_FADERS);
+    press(AM_B_PARA);
+    fm1_ms += 300; ev(AM_EV_ENC, 3, 1);
+    press(AM_B_GLOBE);
+    CHECK(amm.btn == 0 && am.page == AM_PG_GLOBAL && am.gret == AM_PG_MOUSE);
+    press(AM_B_GLOBE);
+    CHECK(am.page == AM_PG_MOUSE);
+    fm1_ms += 300; ev(AM_EV_ENC, 3, 1);
+    usb.suspended = 1;
+    am_pers_poll();
+    CHECK(amm.btn == 0);
+    usb.suspended = 0;
+    fm1_ms += 300; ev(AM_EV_ENC, 2, 1);
+    am_pers_set(AM_P_REMOTE);
+    CHECK(amm.btn == 0 && am.page == AM_PG_FADERS);
+    am_pers_set(AM_P_MCU);
+    am_pers_set(AM_P_DUMB);
+    ev(AM_EV_BTN, AM_B_SEQ_REC, 1);                     /* (learn held: PARA is not Mouse Mode) */
+    press(AM_B_PARA);
+    CHECK(am.page == AM_PG_FADERS);
+    ev(AM_EV_BTN, AM_B_SEQ_REC, 0);
+    /* the GLOBAL mouse rows: curve, release, scroll, invert Y; saved, back after a power cycle */
+    press(AM_B_KNOB_BANK);
+    press(AM_B_GLOBE);
+    am.grow = 12;
+    am_grow_fix();
+    turn(0, 1, 100);                                    /* MOUSE CURVE: FAST */
+    press(AM_B_RIGHT);
+    turn(0, 2, 100);                                    /* MOUSE RELEASE: 300 */
+    turn(0, -40, 100);                                  /* (not below 100) */
+    CHECK(am_mouse_rel_ms() == 100);
+    turn(0, 3, 100);                                    /* 250 (50 ms a step) */
+    press(AM_B_RIGHT);
+    turn(0, -1, 100);                                   /* SCROLL SPEED: SLOW */
+    press(AM_B_RIGHT);
+    turn(0, 1, 100);                                    /* INVERT Y: ON */
+    CHECK(amm.curve == AM_MC_FAST && am_mouse_rel_ms() == 250 && amm.scroll == AM_MC_FINE && amm.invy == 1);
+    {
+        char l[20], v[20];
+        am_grow_text(AM_GR_MREL << 2, l, v, sizeof v);
+        CHECK(strcmp(l, "MOUSE RELEASE") == 0 && strcmp(v, "250 MS") == 0);
+        am_grow_text(AM_GR_MSCROLL << 2, l, v, sizeof v);
+        CHECK(strcmp(v, "SLOW") == 0);
+    }
+    redraw();
+    dump("global_mouse");
+    press(AM_B_GLOBE);
+    run_ms(3100);
+    CHECK(am_st.cur.ver == AM_ST_VER && am_st.cur.mcurve == AM_MC_FAST && am_st.cur.mrel10 == 25 && am_st.cur.minvy == 1);
+    boot();
+    CHECK(amm.curve == AM_MC_FAST && am_mouse_rel_ms() == 250 && amm.scroll == AM_MC_FINE && amm.invy == 1);
+    {   /* a version 4 record (the per-knob build): taken over, the mouse settings at their defaults */
+        am_rec_t r = am_st.cur;
+        memset(nor, 0xFF, sizeof nor);
+        r.ver = 4; r.mcurve = 0; r.mrel10 = 0; r.mscroll = 0; r.minvy = 0; r.seq = 30; r.kmode[1][2] = AM_KM_REL;
+        r.crc = am_crc32(&r, AM_ST_REC - 4u);
+        CHECK(!am_rec_valid(&r));                       /* (not a v5) */
+        memcpy(nor + 0x1000, &r, sizeof r);
+        boot();
+        CHECK(am_st.slot == -1 && am_st.sec == 1 && am_st.cur.ver == AM_ST_VER && am.kmode[1][2] == AM_KM_REL);
+        CHECK(amm.curve == AM_MC_NORMAL && am_mouse_rel_ms() == 200 && amm.scroll == AM_MC_NORMAL && !amm.invy);
+        r.mrel10 = 60; r.ver = 5; r.crc = am_crc32(&r, AM_ST_REC - 4u);
+        CHECK(!am_rec_valid(&r));                       /* (a v5 release out of 100..500 refused) */
+    }
+    /* the HID descriptors as a host parses them: the interface, its HID descriptor, EP2 IN; the report descriptor */
+    {
+        static const uint8_t d[] = {AM_HID_IF(2)};
+        uint32_t i = 0, depth = 0, maxdepth = 0, size = 0, count = 0, bits = 0, page = 0, ok = 1, items = 0, ids = 0;
+        CHECK(sizeof d == AM_HID_LEN && d[0] == 9 && d[1] == 4 && d[2] == 2 && d[4] == 1 && d[5] == 3 && d[6] == 1 &&
+              d[7] == 2);
+        CHECK(d[9] == 9 && d[10] == 0x21 && d[15] == 0x22 && (d[16] | d[17] << 8) == sizeof AM_HID_REPORT);
+        CHECK(d[18] == 7 && d[19] == 5 && d[20] == 0x82 && d[21] == 3 && (d[22] | d[23] << 8) == 8 && d[24] == 1);
+        CHECK(memcmp(AM_HID_CLASS_DESC, d + 9, 9) == 0);
+        while (i < sizeof AM_HID_REPORT) {              /* short items: tag, type, size 0 / 1 / 2 / 4 */
+            uint32_t pre = AM_HID_REPORT[i], n = pre & 3u, v = 0;
+            n = n == 3u ? 4u : n;
+            if (i + 1u + n > sizeof AM_HID_REPORT) { ok = 0; break; }
+            for (uint32_t k = 0; k < n; k++) v |= (uint32_t)AM_HID_REPORT[i + 1u + k] << (8u * k);
+            switch (pre & 0xFCu) {
+            case 0x04: page = v; break;                 /* usage page */
+            case 0x74: size = v; break;                 /* report size */
+            case 0x94: count = v; break;                /* report count */
+            case 0x80: bits += size * count; break;     /* input */
+            case 0xA0: depth++; if (depth > maxdepth) maxdepth = depth; break;
+            case 0xC0: if (!depth) ok = 0; else depth--; break;
+            default: break;
+            }
+            if (items == 0) ok &= pre == 0x05 && v == 1;   /* generic desktop .. */
+            if (items == 1) ok &= pre == 0x09 && v == 2;   /* .. mouse */
+            if (pre == 0x85) ids |= 1u << v;            /* report IDs */
+            i += 1u + n;
+            items++;
+        }
+        /* mouse 5 bytes (ID 1) + consumer keys 1 byte (ID 2) + (2p) keyboard 7 (ID 3) + absolute pointer 5 (ID 4) */
+        CHECK(ok && i == sizeof AM_HID_REPORT && depth == 0 && maxdepth == 2 && bits == 8u * 18u && page == 0x01 && ids == 0x1Eu);
+        CHECK(am_hid_len(1) == 6 && am_hid_len(2) == 2 && am_hid_len(3) == 8 && am_hid_len(4) == 6);   /* (EP2: 8 at most) */
+    }
+    /* the report ring full: the movement waits, then goes */
+    {
+        am_hq_r = am_hq_w;
+        boot();
+        press(AM_B_PARA);
+        am_hq_r = am_hq_w - AM_HQ + 1u;                 /* (as if the host took nothing: 1 slot left) */
+        fm1_ms += 300; ev(AM_EV_ENC, 2, 1);             /* press queued, the 1 px waits */
+        CHECK(!am_hid_room() && amm.dx == 1);
+        am_hq_r += 4;
+        am_pers_poll();
+        CHECK(amm.dx == 0 && HQIS(HQN() - 1u, 1, 1, 0, 0, 0));
+        press(AM_B_PARA);
+        am_hq_r = am_hq_w;
+    }
+
+    /* ===== 21. Mouse Mode v2: the PC helper link (vendor HID IF 3); K3 / K4 snap (capture -> down -> moves -> up ->
+     * back, all through the helper), its 100 ms ack and the fallback; PARA tap / hold; the pad page; the pads; the
+     * LEDs; v6 (the pads cached), v5 migrated; the vendor descriptors ===== */
+#define VQN() (am_vq_w - am_vq_r)
+#define VQ(i) (am_vq[(am_vq_r + (i)) % AM_VQ])
+#define VQL() VQ(VQN() - 1u)
+    memset(nor, 0xFF, sizeof nor);
+    nor_progs = 0;
+    am_vq_r = am_vq_w;
+    am_vr_r = am_vr_w;
+    boot();
+    am.msg_ms = 0;
+    CHECK(!amm.linked && amm.pad_on == 0);
+    press(AM_B_PARA);
+    CHECK(am.page == AM_PG_MOUSE);
+    am_hq_r = am_hq_w;
+    /* no helper: K3 is a plain drag (the HID button), "NO HELPER" */
+    fm1_ms += 300; ev(AM_EV_ENC, 0, 1);
+    CHECK(amm.snaps == 0 && amm.btn == 1 && VQN() == 0 && HQIS(0, 1, 0, 0, 0, 0) && HQIS(1, 1, 1, 0, 0, 0));
+    am_pers_poll();
+    CHECK(strcmp(am.msg, "NO HELPER: PLAIN DRAG") == 0);
+    redraw();
+    dump("mouse_page_v2_nohelper");
+    run_ms(210);
+    CHECK(amm.btn == 0);
+    /* the helper comes: a ping; the SMK asks for the map; the map: pads 1 and 6, our actions kept */
+    amm.pad_act[5] = AM_PA_CLICK;
+    {
+        uint8_t *q = am_vr[am_vr_w % AM_VR];
+        memset(q, 0, AM_VH_N);
+        q[0] = AM_VH_PING; q[2] = 1;
+        am_vr_w++;
+        am_vq_r = am_vq_w;
+        am_pers_poll();
+        CHECK(amm.linked && VQN() == 3 && VQ(0)[0] == AM_VH_HELLO && VQ(1)[0] == AM_VH_FX_BEHS_UP && VQ(2)[0] == AM_VH_PP_INFO_UP);
+        am_vq_r = am_vq_w;
+        q = am_vr[am_vr_w % AM_VR];
+        memset(q, 0, AM_VH_N);
+        q[0] = AM_VH_MAP; q[2] = 0x21; q[3] = 0x00; q[4 + 5] = AM_PA_HOVER;
+        am_vr_w++;
+        am_pers_poll();
+        CHECK(amm.pad_on == 0x21u && VQN() == 1 && VQ(0)[0] == AM_VH_PAD_ACTION && VQ(0)[2] == 5 && VQ(0)[3] == AM_PA_CLICK);
+        frame();
+        CHECK(padled_rgb[0] == 0xFF2828u && padled_rgb[5] == 0x00FF8Cu && padled_rgb[1] == 0 && padled_rgb[8] == 0);
+    }
+#define HELPER(cmd, a, b, c)                                                                                           \
+    do {                                                                                                               \
+        uint8_t *q_ = am_vr[am_vr_w % AM_VR];                                                                          \
+        memset(q_, 0, AM_VH_N);                                                                                        \
+        q_[0] = (cmd); q_[2] = (a); q_[3] = (b); q_[4] = (c);                                                          \
+        am_vr_w++;                                                                                                     \
+        am_pers_poll();                                                                                                \
+    } while (0)
+    /* K3 with the helper: SNAP_BEGIN first, no HID button; the moves wait for the ack */
+    am_vq_r = am_vq_w;
+    am_hq_r = am_hq_w;
+    fm1_ms += 300; ev(AM_EV_ENC, 0, 1);
+    CHECK(VQN() == 1 && VQ(0)[0] == AM_VH_SNAP_BEGIN && VQ(0)[2] == 0 && amm.snap == AM_SN_WAIT && amm.want == 0);
+    fm1_ms += 70; ev(AM_EV_ENC, 0, 1);
+    CHECK(VQN() == 1 && amm.sdx == 3);                  /* (1 + 2 px, waiting: 70 ms apart, the 2nd band) */
+    fm1_ms += 5; HELPER(AM_VH_SNAP_ACK, 1, 0, 0);
+    CHECK(amm.snap == AM_SN_ON && VQN() == 2 && VQL()[0] == AM_VH_MOVE && (int16_t)(VQL()[2] | VQL()[3] << 8) == 3 &&
+          (int16_t)(VQL()[4] | VQL()[5] << 8) == 0);
+    fm1_ms += 10; ev(AM_EV_ENC, 0, -1);                 /* the other way: -1 */
+    CHECK(VQN() == 3 && (int16_t)(VQL()[2] | VQL()[3] << 8) == -1 && VQL()[2] == 0xFF && VQL()[3] == 0xFF);
+    redraw();
+    am.msg_ms = 0;
+    redraw();
+    dump("mouse_page_v2");                              /* (helper linked, a snap on) */
+    {
+        uint32_t t0 = fm1_ms;
+        for (int t = 0; t < 199; t++) { fm1_ms++; am_pers_poll(); }
+        CHECK(fm1_ms - t0 == 199 && VQN() == 3 && amm.snap == AM_SN_ON);
+        fm1_ms++; am_pers_poll();                       /* 200 ms after the last snap detent: SNAP_END */
+        CHECK(VQN() == 4 && VQL()[0] == AM_VH_SNAP_END && amm.snap == AM_SN_OFF);
+    }
+    CHECK(HQN() == 0 && amm.btn == 0);                  /* (nothing through the HID mouse) */
+    /* K4: Y, CW up (negative) */
+    am_vq_r = am_vq_w;
+    fm1_ms += 300; ev(AM_EV_ENC, 1, 1);
+    HELPER(AM_VH_SNAP_ACK, 1, 0, 0);
+    CHECK(VQ(0)[0] == AM_VH_SNAP_BEGIN && VQ(0)[2] == 1 && VQL()[0] == AM_VH_MOVE &&
+          (int16_t)(VQL()[4] | VQL()[5] << 8) == -1);
+    /* leaving during a snap: SNAP_END at once (KNOB BANK) */
+    press(AM_B_KNOB_BANK);
+    CHECK(VQL()[0] == AM_VH_SNAP_END && amm.snap == AM_SN_OFF && am.page == AM_PG_KNOBS);
+    press(AM_B_PARA);
+    /* no ack in 100 ms: a plain drag with the moves so far; the late ack: SNAP_END */
+    am_vq_r = am_vq_w;
+    am_hq_r = am_hq_w;
+    HELPER(AM_VH_PING, 1, 0, 0);
+    fm1_ms += 300; ev(AM_EV_ENC, 0, 1);
+    run_ms(95);
+    CHECK(amm.snap == AM_SN_WAIT && amm.btn == 0);
+    run_ms(10);
+    CHECK(amm.snap == AM_SN_OFF && amm.snap_falls == 1 && amm.btn == 1 && HQIS(0, 1, 0, 0, 0, 0) &&
+          HQIS(1, 1, 1, 0, 0, 0));
+    CHECK(strcmp(am.msg, "NO HELPER: PLAIN DRAG") == 0);
+    HELPER(AM_VH_SNAP_ACK, 1, 0, 0);
+    CHECK(VQL()[0] == AM_VH_SNAP_END);
+    run_ms(200);
+    CHECK(amm.btn == 0);
+    /* PARA: a tap (< 400 ms) leaves; held 400 ms: the pad page, let go: back to the mouse page */
+    ev(AM_EV_BTN, AM_B_PARA, 1);
+    run_ms(100);
+    ev(AM_EV_BTN, AM_B_PARA, 0);
+    CHECK(am.page == AM_PG_KNOBS);
+    press(AM_B_PARA);
+    CHECK(am.page == AM_PG_MOUSE);
+    HELPER(AM_VH_PING, 1, 0, 0);
+    ev(AM_EV_BTN, AM_B_PARA, 1);
+    run_ms(390);
+    CHECK(am.page == AM_PG_MOUSE);
+    run_ms(15);
+    CHECK(am.page == AM_PG_PADS);
+    {
+        char t[16];
+        am_pers_title(t, sizeof t);
+        CHECK(strcmp(t, "PAD MOUSE") == 0);
+    }
+    /* the pad page: < > pick, K1 the action (pad 3 not set: kept here, nothing sent), a pad pressed: SAVE */
+    am_vq_r = am_vq_w;
+    press(AM_B_RIGHT); press(AM_B_RIGHT);
+    CHECK(am.psel == 2);
+    press(AM_B_LEFT); press(AM_B_LEFT); press(AM_B_LEFT);
+    CHECK(am.psel == 15);
+    press(AM_B_RIGHT); press(AM_B_RIGHT); press(AM_B_RIGHT);
+    turn(0, 3, 100);                                    /* HOVER -> CLICK -> RIGHT -> DOUBLE */
+    CHECK(amm.pad_act[2] == AM_PA_DOUBLE && VQN() == 0);
+    turn(0, -2, 100);
+    CHECK(amm.pad_act[2] == AM_PA_CLICK);
+    {
+        uint32_t ns = nsent;
+        ev(AM_EV_PAD, 2, 100);
+        ev(AM_EV_PAD, 2, 0);
+        CHECK(nsent == ns && VQN() == 1 && VQ(0)[0] == AM_VH_PAD_SAVE && VQ(0)[2] == 2 && VQ(0)[3] == AM_PA_CLICK);
+    }
+    HELPER(AM_VH_PAD_RESULT, 2, AM_VH_PAD_SAVE, 1);
+    HELPER(AM_VH_MAP, 0x25, 0x00, 0);
+    frame();
+    CHECK(amm.pad_on == 0x25u && strcmp(am.msg, "PAD 3 SAVED") == 0 && padled_rgb[2] == 0xFFC800u);
+    /* (the map's actions: 0 for pads 3 and 6; ours differ: sent back) */
+    CHECK(VQ(VQN() - 2u)[0] == AM_VH_PAD_ACTION && VQL()[0] == AM_VH_PAD_ACTION && VQL()[2] == 5);
+    am_vq_r = am_vq_w;
+    turn(0, 1, 100);                                    /* pad 3 has a position: the action goes to the helper */
+    CHECK(VQN() == 1 && VQ(0)[0] == AM_VH_PAD_ACTION && VQ(0)[2] == 2 && VQ(0)[3] == AM_PA_RIGHT);
+    redraw();
+    dump("pad_mouse_page");
+    /* K2: CLEAR, asked once, done on the second turn (within 2 s) */
+    am_vq_r = am_vq_w;
+    turn(1, 1, 100);
+    CHECK(am.pclr_ms && VQN() == 0);
+    turn(1, 1, 100);
+    CHECK(VQN() == 1 && VQ(0)[0] == AM_VH_PAD_CLEAR && VQ(0)[2] == 2 && !am.pclr_ms);
+    HELPER(AM_VH_MAP, 0x21, 0x00, 0);
+    frame();
+    CHECK(amm.pad_on == 0x21u && padled_rgb[2] == 0x1E1E1Eu);   /* (picked, not set: faint) */
+    ev(AM_EV_BTN, AM_B_PARA, 0);
+    frame();
+    CHECK(am.page == AM_PG_MOUSE && padled_rgb[2] == 0);
+    /* a pad pressed in Mouse Mode: PAD_GO with its action; one with no position: nothing sent */
+    am_vq_r = am_vq_w;
+    ev(AM_EV_PAD, 5, 100); ev(AM_EV_PAD, 5, 0);
+    CHECK(VQN() == 1 && VQ(0)[0] == AM_VH_PAD_GO && VQ(0)[2] == 5 && VQ(0)[3] == AM_PA_CLICK);
+    ev(AM_EV_PAD, 7, 100); ev(AM_EV_PAD, 7, 0);
+    am_pers_poll();
+    CHECK(VQN() == 1 && strcmp(am.msg, "PAD 8 NOT SET") == 0);
+    /* the helper gone (2.5 s silent): NO HELPER, the pads stay lit (cached) */
+    run_ms(2600);
+    CHECK(!amm.linked && amm.pad_on == 0x21u && padled_rgb[0] == 0xFF2828u);
+    {
+        char b[48];
+        am_pers_foot(b, sizeof b);
+        CHECK(strncmp(b, "NO HELPER", 9) == 0);
+    }
+    /* saved: back after a power cycle (the LEDs before the helper comes) */
+    CHECK(am_st.cur.ver == AM_ST_VER && am_st.cur.pad_on[0] == 0x21 && am_st.cur.pad_act[5] == AM_PA_CLICK &&
+          am_st.cur.pad_act[2] == AM_PA_RIGHT);
+    boot();
+    CHECK(amm.pad_on == 0x21u && amm.pad_act[2] == AM_PA_RIGHT && !amm.linked);
+    press(AM_B_PARA);
+    CHECK(padled_rgb[5] == 0x00FF8Cu || (am_ui_frame(), padled_rgb[5] == 0x00FF8Cu));
+    press(AM_B_PARA);
+    {   /* a version 5 record (the first mouse build): taken over, no pads */
+        am_rec_t r = am_st.cur;
+        memset(nor, 0xFF, sizeof nor);
+        r.ver = 5; r.pad_on[0] = 0; r.pad_on[1] = 0; memset(r.pad_act, 0, sizeof r.pad_act); r.seq = 40;
+        r.crc = am_crc32(&r, AM_ST_REC - 4u);
+        CHECK(!am_rec_valid(&r) && am_rec_v45_valid(&r, 5u));
+        memcpy(nor, &r, sizeof r);
+        boot();
+        CHECK(am_st.slot == -1 && am_st.cur.ver == AM_ST_VER && amm.pad_on == 0 && amm.curve == r.mcurve);
+        r.ver = 7; r.pad_act[4] = AM_PA_N; r.crc = am_crc32(&r, AM_ST_REC - 4u);
+        CHECK(!am_rec_valid(&r));                       /* (a v7 action out of range refused) */
+    }
+    /* the vendor interface as a host parses it: IF 3, HID, EP3 IN + OUT interrupt 64 bytes 1 ms; 64-byte reports */
+    {
+        static const uint8_t d[] = {AM_HID_IFS(2)};
+        const uint8_t *v = d + AM_HID_LEN;
+        uint32_t i = 0, size = 0, count = 0, in = 0, out = 0, page = 0, depth = 0, ok = 1;
+        CHECK(sizeof d == AM_HID_IFS_LEN && AM_HID_IFS_LEN == 57u && v[0] == 9 && v[1] == 4 && v[2] == 3 && v[4] == 2 &&
+              v[5] == 3 && v[6] == 0 && v[7] == 0);
+        CHECK(v[9] == 9 && v[10] == 0x21 && v[15] == 0x22 && (v[16] | v[17] << 8) == sizeof AM_VH_REPORT);
+        CHECK(v[18] == 7 && v[19] == 5 && v[20] == 0x83 && v[21] == 3 && v[22] == 64 && v[23] == 0 && v[24] == 1);
+        CHECK(v[25] == 7 && v[26] == 5 && v[27] == 0x03 && v[28] == 3 && v[29] == 64 && v[31] == 1);
+        while (i < sizeof AM_VH_REPORT) {
+            uint32_t pre = AM_VH_REPORT[i], n = pre & 3u, x = 0;
+            n = n == 3u ? 4u : n;
+            for (uint32_t k = 0; k < n; k++) x |= (uint32_t)AM_VH_REPORT[i + 1u + k] << (8u * k);
+            switch (pre & 0xFCu) {
+            case 0x04: page = x; break;
+            case 0x74: size = x; break;
+            case 0x94: count = x; break;
+            case 0x80: in += size * count; break;
+            case 0x90: out += size * count; break;
+            case 0xA0: depth++; break;
+            case 0xC0: if (!depth) ok = 0; else depth--; break;
+            default: break;
+            }
+            i += 1u + n;
+        }
+        CHECK(ok && i == sizeof AM_VH_REPORT && depth == 0 && page == 0xFF00u && in == 8u * AM_VH_N && out == 8u * AM_VH_N);
+    }
+    /* the rings: an OUT report while the main-loop ring is full waits (am_vh_recv order kept); IN reports in order */
+    {
+        uint8_t m[AM_VH_N];
+        am_vq_r = am_vq_w;
+        for (uint32_t k = 0; k < AM_VQ; k++)
+            CHECK(am_vh_send(AM_VH_PAD_GO, (const uint8_t[]){(uint8_t)k, 1}, 2));
+        CHECK(!am_vh_send(AM_VH_PAD_GO, (const uint8_t[]){0, 1}, 2) && VQ(0)[2] == 0 && VQ(15)[2] == 15 &&
+              (uint8_t)(VQ(15)[1] - VQ(0)[1]) == 15);
+        am_vq_r = am_vq_w;
+        am_vr_r = am_vr_w;
+        CHECK(!am_vh_recv(m));
+    }
+
+    /* ===== 22. pad position modes: ABSOLUTE / WINDOW (pad page K3, the W badge, GLOBAL NEW PAD MODE), the mode bit
+     * in the action byte, the helper's reasons (window not found, outside the window, resave); v7, v6 migrated ===== */
+    memset(nor, 0xFF, sizeof nor);
+    nor_progs = 0;
+    am_vq_r = am_vq_w;
+    am_vr_r = am_vr_w;
+    boot();
+    am.msg_ms = 0;
+    CHECK(amm.pmode_def == 0 && amm.pad_act[0] == 0);
+    press(AM_B_PARA);
+    HELPER(AM_VH_PING, 1, 0, 0);
+    am_vq_r = am_vq_w;
+    ev(AM_EV_BTN, AM_B_PARA, 1);
+    run_ms(405);
+    CHECK(am.page == AM_PG_PADS && am.psel == 0);
+    turn(2, 1, 100);                                    /* K3: pad 1 (no position) WINDOW: kept here, nothing sent */
+    CHECK(amm.pad_act[0] == (AM_PA_WIN | AM_PA_HOVER) && VQN() == 0);
+    turn(0, 1, 100);                                    /* K1: the action changes, the mode stays */
+    CHECK(amm.pad_act[0] == (AM_PA_WIN | AM_PA_CLICK));
+    ev(AM_EV_PAD, 0, 100); ev(AM_EV_PAD, 0, 0);         /* saved: the mode goes with it */
+    CHECK(VQN() == 1 && VQ(0)[0] == AM_VH_PAD_SAVE && VQ(0)[3] == (AM_PA_WIN | AM_PA_CLICK));
+    HELPER(AM_VH_PAD_RESULT, 0, AM_VH_PAD_SAVE, 1);
+    {
+        uint8_t *q = am_vr[am_vr_w % AM_VR];
+        memset(q, 0, AM_VH_N);
+        q[0] = AM_VH_MAP; q[2] = 0x01; q[4] = AM_PA_WIN | AM_PA_CLICK;
+        am_vr_w++;
+        am_vq_r = am_vq_w;
+        am_pers_poll();
+        CHECK(amm.pad_on == 1 && VQN() == 0);           /* (the map agrees: nothing sent back) */
+    }
+    redraw();
+    dump("pad_mouse_page_window");                      /* (pad 1: WINDOW, the W badge) */
+    /* K3 on a pad with a position: the helper converts; it can not: "RESAVE" */
+    turn(2, 1, 100);
+    CHECK(amm.pad_act[0] == AM_PA_CLICK && VQN() == 1 && VQ(0)[0] == AM_VH_PAD_ACTION && VQ(0)[3] == AM_PA_CLICK);
+    {
+        uint8_t *q = am_vr[am_vr_w % AM_VR];
+        memset(q, 0, AM_VH_N);
+        q[0] = AM_VH_PAD_RESULT; q[2] = 0; q[3] = AM_VH_PAD_ACTION; q[4] = 0; q[5] = 4;
+        am_vr_w++;
+        am_pers_poll();
+        CHECK(strcmp(am.msg, "PAD 1 RESAVE") == 0);
+    }
+    ev(AM_EV_BTN, AM_B_PARA, 0);
+    /* a WINDOW pad pressed: the helper could not find the window / the point is outside it now */
+    {
+        static const struct { uint8_t why; const char *say; } W[] = {{2, "PAD 1 WINDOW NOT FOUND"}, {3, "PAD 1 OUTSIDE WINDOW"},
+                                                                    {1, "PAD 1 NOT SET"}, {9, "PAD 1 NOT DONE"}};
+        for (unsigned k = 0; k < 4; k++) {
+            uint8_t *q = am_vr[am_vr_w % AM_VR];
+            memset(q, 0, AM_VH_N);
+            q[0] = AM_VH_PAD_RESULT; q[2] = 0; q[3] = AM_VH_PAD_GO; q[4] = 0; q[5] = W[k].why;
+            am_vr_w++;
+            am_pers_poll();
+            CHECK(strcmp(am.msg, W[k].say) == 0);
+        }
+    }
+    /* GLOBAL NEW PAD MODE: WINDOW; a pad saved the first time takes it, one saved again keeps its own */
+    press(AM_B_GLOBE);
+    am.grow = 16;
+    am_grow_fix();
+    turn(0, 1, 100);
+    CHECK(amm.pmode_def == AM_PA_WIN);
+    {
+        char l[20], v[20];
+        am_grow_text(AM_GR_PMODE << 2, l, v, sizeof v);
+        CHECK(strcmp(l, "NEW PAD MODE") == 0 && strcmp(v, "WINDOW") == 0);
+    }
+    redraw();
+    dump("global_pad_mode");
+    press(AM_B_GLOBE);
+    HELPER(AM_VH_PING, 1, 0, 0);
+    am_vq_r = am_vq_w;
+    ev(AM_EV_BTN, AM_B_PARA, 1);
+    run_ms(405);
+    ev(AM_EV_PAD, 9, 100); ev(AM_EV_PAD, 9, 0);         /* pad 10, new: WINDOW */
+    ev(AM_EV_PAD, 0, 100); ev(AM_EV_PAD, 0, 0);         /* pad 1, saved before (ABSOLUTE now): kept */
+    CHECK(VQN() == 2 && VQ(0)[2] == 9 && VQ(0)[3] == AM_PA_WIN && VQ(1)[2] == 0 && VQ(1)[3] == AM_PA_CLICK);
+    ev(AM_EV_BTN, AM_B_PARA, 0);
+    /* saved (v7): back after a power cycle */
+    run_ms(3200);
+    CHECK(am_st.cur.ver == AM_ST_VER && am_st.cur.pmode_def == AM_PA_WIN && am_st.cur.pad_act[9] == AM_PA_WIN &&
+          am_st.cur.pad_act[0] == AM_PA_CLICK);
+    boot();
+    CHECK(amm.pmode_def == AM_PA_WIN && amm.pad_act[9] == AM_PA_WIN && amm.pad_on == 1);
+    {   /* v7: the mode bit taken, anything else refused; pmode_def 0 / 0x80 only */
+        am_rec_t r = am_st.cur;
+        r.pad_act[3] = AM_PA_WIN | AM_PA_DOUBLE; r.crc = am_crc32(&r, AM_ST_REC - 4u);
+        CHECK(am_rec_valid(&r));
+        r.pad_act[3] = AM_PA_WIN | 4u; r.crc = am_crc32(&r, AM_ST_REC - 4u);
+        CHECK(!am_rec_valid(&r));
+        r.pad_act[3] = 0; r.pmode_def = 2; r.crc = am_crc32(&r, AM_ST_REC - 4u);
+        CHECK(!am_rec_valid(&r));
+        /* a version 6 record (the first pads build): its pads kept, ABSOLUTE, NEW PAD MODE ABSOLUTE */
+        r = am_st.cur;
+        memset(nor, 0xFF, sizeof nor);
+        r.ver = 6; r.pmode_def = 0; r.pad_on[0] = 0x05; r.pad_on[1] = 0x80; memset(r.pad_act, 0, sizeof r.pad_act);
+        r.pad_act[2] = AM_PA_RIGHT; r.seq = 50;
+        r.crc = am_crc32(&r, AM_ST_REC - 4u);
+        CHECK(!am_rec_valid(&r) && am_rec_v45_valid(&r, 6u));
+        r.pad_act[2] = AM_PA_WIN | AM_PA_RIGHT; r.crc = am_crc32(&r, AM_ST_REC - 4u);
+        CHECK(!am_rec_v45_valid(&r, 6u));               /* (v6 had no mode bit) */
+        r.pad_act[2] = AM_PA_RIGHT; r.crc = am_crc32(&r, AM_ST_REC - 4u);
+        memcpy(nor, &r, sizeof r);
+        boot();
+        CHECK(am_st.slot == -1 && am_st.cur.ver == AM_ST_VER && amm.pad_on == 0x8005u && amm.pad_act[2] == AM_PA_RIGHT &&
+              amm.pmode_def == 0);
+    }
+    am_vq_r = am_vq_w;
+    am_vr_r = am_vr_w;
+
+    /* 23: Mouse Mode faders 3 / 4: the Windows input / output volume; the whole-screen view; no CC */
+    boot();
+    am_pers_set(AM_P_DUMB);
+    press(AM_B_PARA);
+    CHECK(am.page == AM_PG_MOUSE && !amm.linked && amm.vol[0] == 0xFF && amm.vol[1] == 0xFF);
+    am_vq_r = am_vq_w;
+    am_hq_r = am_hq_w;
+    nsent = 0;
+    fm1_ms += 1000;
+    ev(AM_EV_FADER, 2, 64);                             /* F3, no helper: nothing it can do */
+    am_pers_poll();
+    CHECK(nsent == 0 && amm.vshow == 2 && strcmp(am.msg, "INPUT VOL (NO HELPER)") == 0 && HQN() == 0);
+    fm1_ms += 400; am_pers_poll();
+    fm1_ms += 1000;
+    ev(AM_EV_FADER, 3, 60);                             /* F4, no helper: the first reading, no tap yet */
+    am_pers_poll();
+    CHECK(amm.vshow == 1 && HQN() == 0 && strcmp(am.msg, "VOL (NO HELPER)") == 0);
+    fm1_ms += 20;
+    ev(AM_EV_FADER, 3, 70);                             /* 60 -> 70: steps 23 -> 27: 4 Volume Up taps */
+    am_pers_poll();
+    CHECK(amm.cctaps == 4 && HQN() == 8 && HQ(0)[0] == 2 && HQ(0)[1] == 1 && HQ(1)[0] == 2 && HQ(1)[1] == 0 &&
+          HQ(7)[1] == 0 && nsent == 0);                 /* (report ID 2: key down, then up) */
+    am_hq_r = am_hq_w;
+    fm1_ms += 20;
+    ev(AM_EV_FADER, 3, 0);                              /* to the bottom: 27 steps + 3 to be sure, Volume Down */
+    for (int k = 0; k < 4; k++) { am_hq_r = am_hq_w; am_pers_poll(); }
+    CHECK(amm.cctaps == 34 && amm.ccn == 0 && !amm.cckey && HQ(HQN() - 2u)[1] == 2 && HQ(HQN() - 1u)[1] == 0);
+    frame();
+    dump("mouse_volume_nohelper");
+    /* the view: open while moving, closed exactly AM_VOL_SHOW_MS (350) after the last move; a wobble does not hold it */
+    {
+        uint32_t t0;
+        for (int k = 0; k < 10; k++) {                  /* moving every 100 ms for a second: open throughout */
+            fm1_ms += 100;
+            am_pers_poll();
+            ev(AM_EV_FADER, 3, 10 + 4 * k);
+            CHECK(amm.vshow == 1);
+        }
+        t0 = fm1_ms;
+        fm1_ms += 100; ev(AM_EV_FADER, 3, 45);          /* a wobble (1 step back, 1 on) inside the jitter window: let */
+        fm1_ms += 40; ev(AM_EV_FADER, 3, 46);           /* through (the level), but not holding the view */
+        CHECK(amm.vshow_ms == t0);
+        while (amm.vshow && fm1_ms - t0 < 1000u) {
+            fm1_ms += 1;
+            am_pers_poll();
+            if (fm1_ms - t0 == 349u)
+                CHECK(amm.vshow == 1);
+        }
+        CHECK(!amm.vshow && fm1_ms - t0 == 350u && am.dirty == AM_D_ALL);
+    }
+    /* the helper: the levels told; F4 picks up at 42 % (crossing it), then sets; its echoes are not outside changes */
+    am_hq_r = am_hq_w;
+    HELPER(AM_VH_PING, 1, 0, 0);
+    CHECK(amm.linked && VQN() == 3 && VQ(0)[0] == AM_VH_HELLO && VQ(1)[0] == AM_VH_FX_BEHS_UP && VQ(2)[0] == AM_VH_PP_INFO_UP);
+    am_vq_r = am_vq_w;                                  /* (the FX behaviours after link-up: not this test's) */
+    HELPER(AM_VH_VOL, 0, 42, 0);
+    HELPER(AM_VH_VOL, 1, 63, 0);
+    CHECK(amm.vol[0] == 42 && amm.vol[1] == 63 && !amm.vpick);
+    am_vq_r = am_vq_w;
+    fm1_ms += 500;
+    ev(AM_EV_FADER, 3, 20);                             /* 16 %: not there yet */
+    am_pers_poll();
+    CHECK(!(amm.vpick & 1u) && amm.vol[0] == 42 && VQN() == 0 && amm.vshow == 1 && HQN() == 0);
+    frame();
+    dump("mouse_volume_pickup");
+    fm1_ms += 20;
+    ev(AM_EV_FADER, 3, 60);                             /* 47 %: crossed 42: taken over, set */
+    am_pers_poll();
+    CHECK((amm.vpick & 1u) && amm.vol[0] == 47 && VQN() == 1 && VQ(0)[0] == AM_VH_VOL_SET && VQ(0)[2] == 0 &&
+          VQ(0)[3] == 47);
+    frame();
+    dump("mouse_volume");
+    HELPER(AM_VH_VOL, 0, 45, 0);                        /* (an echo of an earlier setting) */
+    CHECK((amm.vpick & 1u) && amm.vol[0] == 47);
+    run_ms(500);
+    CHECK(!amm.vshow);
+    HELPER(AM_VH_VOL, 0, 30, 0);                        /* changed in the Windows mixer: pick up again */
+    CHECK(!(amm.vpick & 1u) && amm.vol[0] == 30);
+    am_vq_r = am_vq_w;
+    fm1_ms += 20;
+    ev(AM_EV_FADER, 2, 80);                             /* F3: 63 %, at the input's level: taken over at once */
+    am_pers_poll();
+    CHECK((amm.vpick & 2u) && amm.vshow == 2 && VQN() == 1 && VQ(0)[0] == AM_VH_VOL_SET && VQ(0)[2] == 1 &&
+          VQ(0)[3] == 63);
+    frame();
+    dump("mouse_volume_input");
+    HELPER(AM_VH_VOL, 1, 255, 0);                       /* no input device */
+    am_vq_r = am_vq_w;
+    run_ms(500);
+    fm1_ms += 20;
+    ev(AM_EV_FADER, 2, 100);
+    am_pers_poll();
+    CHECK(amm.vnone[1] && VQN() == 0);
+    CHECK(nsent == 0);                                  /* (faders 3 / 4 sent no CC in Mouse Mode) */
+    ev(AM_EV_FADER, 0, 90);                             /* F1: its CC as before */
+    CHECK(nsent >= 1);
+    run_ms(500);
+    /* leaving Mouse Mode: the faders' CCs again (taken over anew); back: the levels asked for, takeover again */
+    press(AM_B_PARA);
+    CHECK(am.page != AM_PG_MOUSE && !amm.vshow);
+    nsent = 0;
+    ev(AM_EV_FADER, 3, 0); ev(AM_EV_FADER, 3, 127);
+    CHECK(nsent >= 1 && !amm.vshow);
+    am_vq_r = am_vq_w;
+    press(AM_B_PARA);
+    CHECK(am.page == AM_PG_MOUSE && amm.vpick == 0 && VQN() == 2 && VQ(0)[0] == AM_VH_VOL_GET && VQ(0)[2] == 0 &&
+          VQ(1)[0] == AM_VH_VOL_GET && VQ(1)[2] == 1);
+    /* boot protocol: the volume keys are not sent (a boot mouse has 3 bytes, no IDs) */
+    CHECK(AM_HID_RLEN == 183u && sizeof AM_HID_REPORT == 183u);
+    am_vq_r = am_vq_w;
+    am_vr_r = am_vr_w;
+    am_hq_r = am_hq_w;
+
+    /* 24: the FX pages: 16 pages (pads) x 8 knob slots; FX held saves a slot, < > its behaviour; a slot played goes
+     * through the helper: remember, go, press, drag / scroll, release, back */
+#define VHIN(cmd, b2, b3, b4, b5)                                                                                      \
+    do {                                                                                                               \
+        uint8_t *q_ = am_vr[am_vr_w % AM_VR];                                                                          \
+        memset(q_, 0, AM_VH_N);                                                                                        \
+        q_[0] = (cmd); q_[2] = (b2); q_[3] = (b3); q_[4] = (b4); q_[5] = (b5);                                         \
+        am_vr_w++;                                                                                                     \
+        am_pers_poll();                                                                                                \
+    } while (0)
+    boot();
+    am_pers_set(AM_P_DUMB);
+    am_page_to(AM_PG_KNOBS);
+    amm.fx_page = 0;
+    am_vq_r = am_vq_w;
+    am_vr_r = am_vr_w;
+    am_hq_r = am_hq_w;
+    CHECK(amm.fmode_def == AM_PA_WIN);                  /* (NEW FX MODE: WINDOW by default) */
+    press(AM_B_FX);
+    {
+        char t[24];
+        am_pers_title(t, sizeof t);
+        CHECK(am.page == AM_PG_FX && am.fxret == AM_PG_KNOBS && strcmp(t, "FX PAGE 1") == 0);
+        nsent = 0;
+        ev(AM_EV_PAD, 4, 100); ev(AM_EV_PAD, 4, 0);     /* pad 5: page 5, no note */
+        am_pers_title(t, sizeof t);
+        CHECK(amm.fx_page == 4 && strcmp(t, "FX PAGE 5") == 0 && nsent == 0);
+    }
+    frame();
+    CHECK(padled_rgb[4] == 0xDCDCDCu && padled_rgb[0] == 0 && padled_rgb[15] == 0);
+    fm1_ms += 300; ev(AM_EV_ENC, 2, 1);                 /* an empty slot */
+    am_pers_poll();
+    CHECK(strcmp(am.msg, "P5 K3 NOT SET") == 0 && VQN() == 0);
+    HELPER(AM_VH_PING, 1, 0, 0);
+    am_vq_r = am_vq_w;
+    /* FX held + K3: its slot saved once per hold (34 = page 5 x 8 + K3), WINDOW (NEW FX MODE) */
+    ev(AM_EV_BTN, AM_B_FX, 1);
+    fm1_ms += 50; ev(AM_EV_ENC, 2, 1);
+    fm1_ms += 50; ev(AM_EV_ENC, 2, -1);
+    CHECK(VQN() == 1 && VQ(0)[0] == AM_VH_FX_SAVE && VQ(0)[2] == 34 && VQ(0)[3] == (AM_FB_SNAPV | AM_PA_WIN) &&
+          amm.fx_sel == 2 && am.page == AM_PG_FX);
+    VHIN(AM_VH_FX_RESULT, 34, AM_VH_FX_SAVE, 1, 0);
+    CHECK(strcmp(am.msg, "P5 K3 SAVED") == 0);
+    {
+        uint8_t *q = am_vr[am_vr_w % AM_VR];
+        memset(q, 0, AM_VH_N);
+        q[0] = AM_VH_FX_MAP; q[2 + 4] = 0x04; q[18 + 4] = 0x04;
+        am_vr_w++;
+        am_pers_poll();
+        CHECK(am_fx_isset(34) && am_fx_iswin(34) && !am_fx_isset(35) && amm.fx_set[4] == 0x04);
+    }
+    /* FX held + < >: K3's behaviour: SNAP UP DN > SNAP L R > SCROLL UP DN > SCROLL L R, the helper told */
+    am_vq_r = am_vq_w;
+    press(AM_B_RIGHT);
+    CHECK(am_fx_beh(34) == AM_FB_SNAPH && VQN() == 1 && VQ(0)[0] == AM_VH_FX_BEH && VQ(0)[2] == 34 && VQ(0)[3] == 1);
+    press(AM_B_RIGHT);
+    CHECK(am_fx_beh(34) == AM_FB_SCRV);
+    redraw();
+    dump("fx_behaviour");                               /* (FX held: K3 picked, SCRL UP DN) */
+    press(AM_B_RIGHT); press(AM_B_RIGHT);
+    CHECK(am_fx_beh(34) == AM_FB_SNAPV);                /* (round) */
+    press(AM_B_LEFT);
+    CHECK(am_fx_beh(34) == AM_FB_SCRH);
+    press(AM_B_RIGHT);
+    CHECK(am_fx_beh(34) == AM_FB_SNAPV && am.fx_used);
+    /* FX held + K4 (empty): saved; < > without a new knob: the last picked */
+    fm1_ms += 50; ev(AM_EV_ENC, 3, 1);
+    VHIN(AM_VH_FX_RESULT, 35, AM_VH_FX_SAVE, 1, 0);
+    {
+        uint8_t *q = am_vr[am_vr_w % AM_VR];
+        memset(q, 0, AM_VH_N);
+        q[0] = AM_VH_FX_MAP; q[2 + 4] = 0x0C; q[18 + 4] = 0x0C;
+        am_vr_w++;
+        am_pers_poll();
+    }
+    redraw();
+    dump("fx_assign");                                  /* (FX held: K4 picked and saved) */
+    ev(AM_EV_BTN, AM_B_FX, 0);                          /* used: FX let go stays on the page */
+    CHECK(am.page == AM_PG_FX && amm.fx_set[4] == 0x0C && amm.fx_sel == 3);
+    am.msg_ms = 0;
+    redraw();
+    dump("fx_page");
+    /* play K3 (DRAG SNAP UP DN): FX_BEGIN, the moves wait for its result, then MOVE (CW up), SNAP_END after release */
+    am_vq_r = am_vq_w;
+    fm1_ms += 300; ev(AM_EV_ENC, 2, 1);
+    CHECK(VQN() == 1 && VQ(0)[0] == AM_VH_FX_BEGIN && VQ(0)[2] == 34 && VQ(0)[3] == AM_FB_SNAPV && amm.snap == AM_SN_WAIT);
+    fm1_ms += 20; ev(AM_EV_ENC, 2, 1);
+    CHECK(VQN() == 1 && amm.sdy < 0 && amm.fx_begins >= 1);
+    VHIN(AM_VH_FX_RESULT, 34, AM_VH_FX_BEGIN, 1, 0);
+    CHECK(amm.snap == AM_SN_ON && VQN() == 2 && VQ(1)[0] == AM_VH_MOVE && (int16_t)(VQ(1)[2] | VQ(1)[3] << 8) == 0 &&
+          (int16_t)(VQ(1)[4] | VQ(1)[5] << 8) < 0 && HQN() == 0);   /* (nothing through the HID mouse) */
+    {
+        uint32_t t0 = fm1_ms;
+        while (amm.snap != AM_SN_OFF && fm1_ms - t0 < 1000u) { fm1_ms += 5; am_pers_poll(); }
+        CHECK(VQN() == 3 && VQ(2)[0] == AM_VH_SNAP_END && fm1_ms - t0 >= am_mouse_rel_ms());
+    }
+    /* SCROLL L R (FX held, < three times from SNAP UP DN): WHEEL, no button */
+    ev(AM_EV_BTN, AM_B_FX, 1);
+    fm1_ms += 30; ev(AM_EV_ENC, 2, 1);                  /* (saved again: picked) */
+    press(AM_B_LEFT);
+    ev(AM_EV_BTN, AM_B_FX, 0);
+    CHECK(am_fx_beh(34) == AM_FB_SCRH);
+    am_vq_r = am_vq_w;
+    fm1_ms += 300; ev(AM_EV_ENC, 2, -2);
+    VHIN(AM_VH_FX_RESULT, 34, AM_VH_FX_BEGIN, 1, 0);
+    CHECK(VQN() == 2 && VQ(0)[0] == AM_VH_FX_BEGIN && VQ(0)[3] == AM_FB_SCRH && VQ(1)[0] == AM_VH_WHEEL &&
+          (int16_t)(VQ(1)[2] | VQ(1)[3] << 8) == 0 && (int16_t)(VQ(1)[4] | VQ(1)[5] << 8) < 0);
+    /* another knob while K3 is on: K3 ends first (SNAP_END), then K4 begins */
+    fm1_ms += 20; ev(AM_EV_ENC, 3, 1);
+    CHECK(VQN() == 4 && VQ(2)[0] == AM_VH_SNAP_END && VQ(3)[0] == AM_VH_FX_BEGIN && VQ(3)[2] == 35 &&
+          amm.snap == AM_SN_WAIT && amm.fx_slot == 35);
+    VHIN(AM_VH_FX_RESULT, 34, AM_VH_FX_BEGIN, 1, 0);    /* (a late result for K3: not K4's) */
+    CHECK(amm.snap == AM_SN_WAIT);
+    VHIN(AM_VH_FX_RESULT, 35, AM_VH_FX_BEGIN, 0, 2);    /* K4's window is gone: nothing done */
+    CHECK(amm.snap == AM_SN_OFF && strcmp(am.msg, "P5 K4 WINDOW NOT FOUND") == 0 && VQN() == 4);
+    /* no result in time (600 ms): ended, "NOT DONE" */
+    am_vq_r = am_vq_w;
+    fm1_ms += 300; ev(AM_EV_ENC, 3, 1);
+    for (int k = 0; k < 130 && amm.snap != AM_SN_OFF; k++) { fm1_ms += 5; HELPER(AM_VH_PING, 1, 0, 0); }
+    CHECK(amm.snap == AM_SN_OFF && VQL()[0] == AM_VH_SNAP_END && strcmp(am.msg, "P5 K4 NOT DONE") == 0);
+    /* leaving mid-drag: KNOB BANK ends it at once */
+    am_vq_r = am_vq_w;
+    fm1_ms += 300; ev(AM_EV_ENC, 2, 1);
+    VHIN(AM_VH_FX_RESULT, 34, AM_VH_FX_BEGIN, 1, 0);
+    CHECK(amm.snap == AM_SN_ON);
+    press(AM_B_KNOB_BANK);
+    CHECK(am.page == AM_PG_KNOBS && amm.snap == AM_SN_OFF && VQL()[0] == AM_VH_SNAP_END);
+    /* FX tapped: in and out; held without use: stays */
+    press(AM_B_FX);
+    CHECK(am.page == AM_PG_FX);
+    ev(AM_EV_BTN, AM_B_FX, 1); fm1_ms += 500; ev(AM_EV_BTN, AM_B_FX, 0);
+    CHECK(am.page == AM_PG_FX);
+    ev(AM_EV_BTN, AM_B_FX, 1); fm1_ms += 100; ev(AM_EV_BTN, AM_B_FX, 0);
+    CHECK(am.page == AM_PG_KNOBS);
+    /* clear: FX held + SEQ REC held + K4 */
+    press(AM_B_FX);
+    am_vq_r = am_vq_w;
+    ev(AM_EV_BTN, AM_B_FX, 1);
+    ev(AM_EV_BTN, AM_B_SEQ_REC, 1);
+    fm1_ms += 30; ev(AM_EV_ENC, 3, 1);
+    ev(AM_EV_BTN, AM_B_SEQ_REC, 0);
+    ev(AM_EV_BTN, AM_B_FX, 0);
+    CHECK(VQN() == 1 && VQ(0)[0] == AM_VH_FX_CLEAR && VQ(0)[2] == 35 && !am.learn && am.page == AM_PG_FX);
+    VHIN(AM_VH_FX_RESULT, 35, AM_VH_FX_CLEAR, 1, 0);
+    CHECK(strcmp(am.msg, "P5 K4 CLEARED") == 0);
+    {
+        uint8_t *q = am_vr[am_vr_w % AM_VR];
+        memset(q, 0, AM_VH_N);
+        q[0] = AM_VH_FX_MAP; q[2 + 4] = 0x04; q[18 + 4] = 0x04;
+        am_vr_w++;
+        am_pers_poll();
+    }
+    frame();
+    CHECK(amm.fx_set[4] == 0x04 && padled_rgb[4] == 0xDCDCDCu);
+    ev(AM_EV_PAD, 0, 100); ev(AM_EV_PAD, 0, 0);         /* page 1: page 5 has a slot: its colour */
+    frame();
+    CHECK(amm.fx_page == 0 && padled_rgb[0] == 0xDCDCDCu &&
+          padled_rgb[4] == ((uint32_t)AM_PAD_RGB[4][0] << 16 | AM_PAD_RGB[4][1] << 8 | AM_PAD_RGB[4][2]));
+    /* NEW FX MODE ABSOLUTE: a slot saved as a screen point */
+    amm.fmode_def = 0;
+    am_vq_r = am_vq_w;
+    ev(AM_EV_BTN, AM_B_FX, 1);
+    fm1_ms += 30; ev(AM_EV_ENC, 0, 1);
+    ev(AM_EV_BTN, AM_B_FX, 0);
+    CHECK(VQN() == 1 && VQ(0)[2] == 0 && VQ(0)[3] == AM_FB_SNAPV);
+    amm.fmode_def = AM_PA_WIN;
+    {
+        char l[20], v[20];
+        am_grow_text(AM_GR_FMODE << 2, l, v, sizeof v);
+        CHECK(strcmp(l, "NEW FX MODE") == 0 && strcmp(v, "WINDOW") == 0);
+        am.page = AM_PG_GLOBAL;
+        am.grow = 17;
+        am_grow_fix();
+        am.msg_ms = 0;
+        redraw();
+        dump("global_fx_mode");
+        am.page = AM_PG_FX;
+    }
+    /* the helper gone: "NO HELPER", nothing sent (K3 of page 1 set, as the helper's map would) */
+    amm.fx_set[0] |= 0x04u;
+    run_ms(3000);
+    am_vq_r = am_vq_w;
+    fm1_ms += 300; ev(AM_EV_ENC, 2, 1);
+    am_pers_poll();
+    CHECK(!amm.linked && VQN() == 0 && strcmp(am.msg, "NO HELPER") == 0);
+    /* kept in the record (v8): the slots, behaviours, page; back after a power cycle */
+    ev(AM_EV_PAD, 4, 100); ev(AM_EV_PAD, 4, 0);
+    run_ms(3200);
+    CHECK(am_st.cur.ver == AM_ST_VER && am_st.cur.fx_set[4] == 0x04 && am_st.cur.fx_win[4] == 0x04 && am_st.cur.fx_page == 4 &&
+          ((am_st.cur.fx_beh[34 / 4] >> (2 * (34 % 4))) & 3u) == AM_FB_SCRH && am_st.cur.fxmode_def == AM_PA_WIN);
+    boot();
+    CHECK(amm.fx_page == 4 && am_fx_isset(34) && am_fx_iswin(34) && am_fx_beh(34) == AM_FB_SCRH);
+    {   /* a version 7 record: migrated, no FX slots, NEW FX MODE WINDOW */
+        am_rec_t r = am_st.cur;
+        memset(nor, 0xFF, sizeof nor);
+        r.ver = 7;
+        memset(r.fx_beh, 0, sizeof r.fx_beh); memset(r.fx_set, 0, sizeof r.fx_set); memset(r.fx_win, 0, sizeof r.fx_win);
+        r.fx_page = 0; r.fxmode_def = 0;
+        r.seq = 60;
+        r.crc = am_crc32(&r, AM_ST_REC - 4u);
+        CHECK(!am_rec_valid(&r) && am_rec_v45_valid(&r, 7u));
+        memcpy(nor, &r, sizeof r);
+        boot();
+        CHECK(am_st.slot == -1 && am_st.cur.ver == AM_ST_VER && amm.fmode_def == AM_PA_WIN && !am_fx_isset(34) &&
+              amm.fx_page == 0 && amm.pad_on == (uint16_t)(r.pad_on[0] | r.pad_on[1] << 8));
+        r.ver = 8; r.fx_page = 16; r.crc = am_crc32(&r, AM_ST_REC - 4u);
+        CHECK(!am_rec_valid(&r));                       /* (v8: the page 0..15) */
+    }
+    am_vq_r = am_vq_w;
+    am_vr_r = am_vr_w;
+    am_hq_r = am_hq_w;
+    /* 25: the helper's "Reset all saved coordinates": pads only, FX only, everything; kept in the record */
+    boot();
+    am_pers_set(AM_P_DUMB);
+    am_page_to(AM_PG_KNOBS);
+    amm.pad_on = 0x0005u; amm.pad_act[0] = AM_PA_CLICK | AM_PA_WIN; amm.pad_act[2] = AM_PA_RIGHT;
+    amm.fx_set[4] = 0x0C; amm.fx_win[4] = 0x04; amm.fx_beh[8] = 0x30;
+    HELPER(AM_VH_PING, 1, 0, 0);
+    HELPER(AM_VH_RESET, 2, 0, 0);                       /* FX only */
+    CHECK(amm.fx_set[4] == 0 && amm.fx_win[4] == 0 && amm.fx_beh[8] == 0 && amm.pad_on == 0x0005u &&
+          amm.pad_act[0] == (AM_PA_CLICK | AM_PA_WIN));
+    HELPER(AM_VH_RESET, 1, 0, 0);                       /* pads only: none set, HOVER in NEW PAD MODE */
+    CHECK(amm.pad_on == 0 && amm.pad_act[0] == amm.pmode_def && amm.pad_act[2] == amm.pmode_def);
+    amm.fx_set[1] = 0x01; amm.pad_on = 0x8000u;
+    HELPER(AM_VH_RESET, 3, 0, 0);                       /* everything */
+    am_pers_poll();
+    CHECK(amm.fx_set[1] == 0 && amm.pad_on == 0 && strcmp(am.msg, "ALL SPOTS RESET") == 0);
+    press(AM_B_FX);
+    frame();
+    CHECK(padled_rgb[1] == 0 && padled_rgb[15] == 0);   /* (FX pages: nothing set, dark) */
+    {
+        am_card_t c[8];
+        am_pers_cards(c);
+        CHECK(strcmp(c[0].val, "-") == 0 && c[0].dim);
+    }
+    run_ms(3200);
+    CHECK(am_st.cur.pad_on[0] == 0 && am_st.cur.pad_on[1] == 0 && am_st.cur.fx_set[1] == 0);
+    press(AM_B_FX);
+    am_vq_r = am_vq_w;
+    am_vr_r = am_vr_w;
+    am_hq_r = am_hq_w;
+    /* 26: titles (helper-typed, up to 15): their own flash record; lines of 5 on the cards; kept until typed again */
+    {
+        char ln[3][6];
+        CHECK(am_tt_wrap("", ln) == 0 && am_tt_wrap("   ", ln) == 0);
+        CHECK(am_tt_wrap("KICK", ln) == 1 && strcmp(ln[0], "KICK") == 0);
+        CHECK(am_tt_wrap("SERUM", ln) == 1 && strcmp(ln[0], "SERUM") == 0);                   /* exactly 5 */
+        CHECK(am_tt_wrap("FILTER", ln) == 2 && strcmp(ln[0], "FILTE") == 0 && strcmp(ln[1], "R") == 0);   /* 6 */
+        CHECK(am_tt_wrap("LO CUT", ln) == 2 && strcmp(ln[0], "LO") == 0 && strcmp(ln[1], "CUT") == 0);  /* word wrap */
+        CHECK(am_tt_wrap("AB CD EF", ln) == 2 && strcmp(ln[0], "AB CD") == 0 && strcmp(ln[1], "EF") == 0);
+        CHECK(am_tt_wrap("REVERB SEND", ln) == 3 && strcmp(ln[0], "REVER") == 0 && strcmp(ln[1], "B") == 0 &&
+              strcmp(ln[2], "SEND") == 0);                                                     /* long word cut */
+        CHECK(am_tt_wrap("ABCDEFGHIJKLMNO", ln) == 3 && strcmp(ln[2], "KLMNO") == 0);         /* 15 */
+        CHECK(am_tt_wrap("  DRY   WET ", ln) == 2 && strcmp(ln[0], "DRY") == 0 && strcmp(ln[1], "WET") == 0);
+        CHECK(sizeof(am_trec_t) == 4096u && sizeof(am_titles_t) == 176u * 16u);
+    }
+#define TTIN(kind, first, n, a, b, c)                                                                                  \
+    do {                                                                                                               \
+        uint8_t *q_ = am_vr[am_vr_w % AM_VR];                                                                          \
+        const char *s_[3] = {(a), (b), (c)};                                                                           \
+        memset(q_, 0, AM_VH_N);                                                                                        \
+        q_[0] = AM_VH_TITLES; q_[2] = (kind); q_[3] = (first); q_[4] = (n);                                            \
+        for (int j_ = 0; j_ < 3; j_++) if (s_[j_]) strncpy((char *)q_ + 5 + 16 * j_, s_[j_], 15);                    \
+        am_vr_w++;                                                                                                     \
+        am_pers_poll();                                                                                                \
+    } while (0)
+    memset(tnor, 0xFF, sizeof tnor);
+    boot();
+    CHECK(am_tts.sec == -1 && am.fx_dn == 0 && !am_tt.fx[34][0] && !am_tt.page[4][0]);   /* no record: no titles */
+    am_pers_set(AM_P_DUMB);
+    am_page_to(AM_PG_KNOBS);
+    am_vq_r = am_vq_w;
+    HELPER(AM_VH_PING, 1, 0, 0);
+    amm.fx_set[4] = 0x0C; amm.fx_win[4] = 0x04;
+    amm.fx_page = 4;
+    press(AM_B_FX);
+    tnor_progs = tnor_erases = 0;
+    TTIN(0x80 | AM_TK_FX, 34, 3, "cutoff", "Reverb send", "x");   /* exactly: K3 K4 K5 of page 5 */
+    TTIN(0x80 | AM_TK_PAGE, 4, 1, "SERUM", 0, 0);
+    TTIN(0x80 | AM_TK_PAD, 2, 1, "KICK", 0, 0);
+    CHECK(strcmp(am_tt.fx[34], "CUTOFF") == 0 && strcmp(am_tt.fx[35], "REVERB SEND") == 0 &&
+          strcmp(am_tt.page[4], "SERUM") == 0 && strcmp(am_tt.pad[2], "KICK") == 0);
+    {
+        am_card_t c[8];
+        am_pers_cards(c);
+        CHECK(strcmp(c[2].title, "CUTOFF") == 0 && strcmp(c[2].val, "SNAP UD") == 0 && c[2].tcol == am_tt_rgb(4) &&
+              strcmp(c[3].title, "REVERB SEND") == 0 && strcmp(c[4].title, "X") == 0 && strcmp(c[4].val, "-") == 0 &&
+              c[0].title[0] == 0 && strcmp(c[0].val, "-") == 0);   /* (K5: a title, no spot; K1: neither) */
+        CHECK(am_tt_rgb(8) != RGB(40, 60, 255) && am_tt_rgb(0) == RGB(255, 40, 40));   /* dark blue lightened */
+    }
+    TTIN(AM_TK_FX, 34, 2, "", "OTHER", 0);              /* a merge: the empty one does not clear, the other is set */
+    CHECK(strcmp(am_tt.fx[34], "CUTOFF") == 0 && strcmp(am_tt.fx[35], "OTHER") == 0);
+    TTIN(0x80 | AM_TK_FX, 35, 1, "Reverb send", 0, 0);
+    CHECK(tnor_progs == 0);                             /* (not yet: 1 s after the last change) */
+    run_ms(1200);
+    CHECK(tnor_progs == 1 && tnor_erases == 1 && am_tts.sec == 0 && am_tts.seq == 1);
+    run_ms(1200);
+    CHECK(tnor_progs == 1);                             /* (nothing changed: no write) */
+    redraw();
+    dump("fx_page_titles");                             /* page 5 "SERUM": titles in its colour */
+    /* a title is kept when its spot is saved again, its behaviour changes, its spot is cleared, all spots reset */
+    ev(AM_EV_BTN, AM_B_FX, 1);
+    fm1_ms += 30; ev(AM_EV_ENC, 2, 1);
+    press(AM_B_RIGHT);
+    ev(AM_EV_BTN, AM_B_SEQ_REC, 1);
+    fm1_ms += 30; ev(AM_EV_ENC, 3, 1);
+    ev(AM_EV_BTN, AM_B_SEQ_REC, 0);
+    ev(AM_EV_BTN, AM_B_FX, 0);
+    HELPER(AM_VH_RESET, 3, 0, 0);
+    run_ms(1200);
+    CHECK(strcmp(am_tt.fx[34], "CUTOFF") == 0 && strcmp(am_tt.fx[35], "REVERB SEND") == 0 &&
+          strcmp(am_tt.pad[2], "KICK") == 0 && tnor_progs == 1);
+    /* other pages, other colours */
+    TTIN(0x80 | AM_TK_FX, 0, 2, "VOLUME", "PAN", 0);
+    TTIN(0x80 | AM_TK_PAGE, 0, 1, "MIXER", 0, 0);
+    TTIN(0x80 | AM_TK_FX, 72, 3, "ATTACK", "DECAY", "SUS LEVEL");
+    TTIN(0x80 | AM_TK_PAGE, 9, 1, "VERY LONG NAME", 0, 0);
+    amm.fx_set[0] = 0x03; amm.fx_set[9] = 0x07;
+    ev(AM_EV_PAD, 0, 100); ev(AM_EV_PAD, 0, 0);
+    redraw();
+    dump("fx_page_titles_2");
+    ev(AM_EV_PAD, 9, 100); ev(AM_EV_PAD, 9, 0);
+    redraw();
+    dump("fx_page_titles_3");                           /* (a long page name: "10" and the name cut) */
+    /* the power cycle: the newest record back; then a clear (exactly, empty) */
+    run_ms(1200);
+    CHECK(tnor_progs == 2 && am_tts.sec == 1);
+    boot();
+    CHECK(strcmp(am_tt.fx[34], "CUTOFF") == 0 && strcmp(am_tt.page[9], "VERY LONG NAME") == 0 && am_tts.seq == 2);
+    HELPER(AM_VH_PING, 1, 0, 0);
+    TTIN(0x80 | AM_TK_FX, 1, 1, "", 0, 0);
+    CHECK(!am_tt.fx[1][0] && strcmp(am_tt.fx[0], "VOLUME") == 0);
+    run_ms(1200);
+    CHECK(tnor_progs == 3 && am_tts.sec == 0);          /* (the sectors take turns) */
+    /* link up: the titles kept here go to the helper (TITLES_UP), the empty ones skipped */
+    run_ms(3000);
+    am_vq_r = am_vq_w;
+    HELPER(AM_VH_PING, 1, 0, 0);
+    {
+        int ups = 0, seen34 = 0, seenpad = 0;
+        for (int k = 0; k < 80; k++) {
+            while (am_vq_r != am_vq_w) {
+                const uint8_t *q = am_vq[am_vq_r % AM_VQ];
+                if (q[0] == AM_VH_TITLES_UP) {
+                    ups++;
+                    for (int j = 0; j < q[4]; j++) {
+                        if (q[2] == AM_TK_FX && q[3] + j == 34 && !strcmp((const char *)q + 5 + 16 * j, "CUTOFF")) seen34 = 1;
+                        if (q[2] == AM_TK_PAD && q[3] + j == 2 && !strcmp((const char *)q + 5 + 16 * j, "KICK")) seen34 |= 0, seenpad = 1;
+                    }
+                }
+                am_vq_r++;
+            }
+            fm1_ms += 2; am_pers_poll();
+        }
+        CHECK(seen34 && seenpad && ups >= 4 && ups <= 8 && amm.tt_up == 176);
+    }
+    /* the pad page: pad 3 "KICK" */
+    press(AM_B_FX);
+    am_page_to(AM_PG_MOUSE);
+    amm.pad_on |= 0x0004u;
+    am.psel = 2;
+    am_page_to(AM_PG_PADS);
+    redraw();
+    dump("pad_page_titles");
+    am_page_to(AM_PG_MOUSE);
+    am_page_to(AM_PG_KNOBS);
+    memset(tnor, 0xFF, sizeof tnor);
+    memset(&am_tt, 0, sizeof am_tt);
+    am_tts.sec = -1; am_tts.seq = 0;
+    am_vq_r = am_vq_w;
+    am_vr_r = am_vr_w;
+    am_hq_r = am_hq_w;
+    /* 27: the helper's editor: SELECT (the SMK frames it, an FX slot's page shown), SELECT_UP only while it is open,
+     * FX_BEHS / PAD_ACTS (the editor's behaviours and actions kept as ours), FX_BEHS_UP after link-up */
+    {
+        uint8_t *q;
+        am_pers_set(AM_P_DUMB);
+        am_page_to(AM_PG_KNOBS);
+        am_vq_r = am_vq_w;
+        HELPER(AM_VH_PING, 1, 0, 0);
+        am_vq_r = am_vq_w;
+        memset(amm.fx_set, 0, sizeof amm.fx_set);
+        amm.fx_set[2] = 0x24; amm.fx_win[2] = 0x04;
+        HELPER(AM_VH_SELECT, 0, 21, 0);                 /* page 3 K6 selected in the editor */
+        CHECK(am.page == AM_PG_FX && amm.fx_page == 2 && amm.hsel_fx == 22 && amm.editor && am.fxret == AM_PG_KNOBS);
+        {
+            am_card_t c[8];
+            am_pers_cards(c);
+            CHECK(c[5].frame && !c[2].frame && !c[0].frame);
+        }
+        redraw();
+        dump("fx_select_from_helper");
+        /* used here: selected there (the page by a pad, a slot by its knob) */
+        am_vq_r = am_vq_w;
+        ev(AM_EV_PAD, 6, 100); ev(AM_EV_PAD, 6, 0);
+        CHECK(amm.fx_page == 6 && VQN() == 1 && VQ(0)[0] == AM_VH_SELECT_UP && VQ(0)[2] == 2 && VQ(0)[3] == 6);
+        ev(AM_EV_PAD, 2, 100); ev(AM_EV_PAD, 2, 0);
+        am_vq_r = am_vq_w;
+        fm1_ms += 30; ev(AM_EV_ENC, 2, 1);                 /* K3 of page 3 (set): FX_BEGIN, then SELECT_UP */
+        CHECK(VQN() == 2 && VQ(0)[0] == AM_VH_FX_BEGIN && VQ(1)[0] == AM_VH_SELECT_UP && VQ(1)[2] == 0 && VQ(1)[3] == 18 &&
+              amm.hsel_fx == 19);
+        run_ms(2000);
+        /* the behaviours from the editor: every one; the pad actions too */
+        q = am_vr[am_vr_w % AM_VR];
+        memset(q, 0, AM_VH_N);
+        q[0] = AM_VH_FX_BEHS;
+        for (int i = 0; i < 32; i++) q[2 + i] = (uint8_t)(i * 7);
+        am_vr_w++;
+        am_pers_poll();
+        CHECK(amm.fx_beh[5] == 35 && amm.fx_beh[31] == (uint8_t)(31 * 7));
+        q = am_vr[am_vr_w % AM_VR];
+        memset(q, 0, AM_VH_N);
+        q[0] = AM_VH_PAD_ACTS;
+        for (int i = 0; i < 16; i++) q[2 + i] = (uint8_t)((i & 3) | (i & 1 ? AM_PA_WIN : 0) | 0x1C);
+        am_vr_w++;
+        am_pers_poll();
+        CHECK(amm.pad_act[3] == (3 | AM_PA_WIN) && amm.pad_act[2] == 2);   /* (other bits dropped) */
+        run_ms(1500);
+        {
+            CHECK(am_st.cur.fx_beh[5] == 35 && am_st.cur.pad_act[3] == (3 | AM_PA_WIN));   /* (kept: the record) */
+        }
+        /* the editor closed: no SELECT_UP; a link-up: the behaviours go up (FX_BEHS_UP) */
+        HELPER(AM_VH_SELECT, 254, 0, 0);
+        am_vq_r = am_vq_w;
+        ev(AM_EV_PAD, 9, 100); ev(AM_EV_PAD, 9, 0);
+        CHECK(VQN() == 0 && !amm.editor && amm.hsel_fx == 0 && amm.fx_page == 9);
+        run_ms(3000);
+        CHECK(!amm.linked);
+        am_vq_r = am_vq_w;
+        HELPER(AM_VH_PING, 1, 0, 0);
+        CHECK(VQN() == 3 && VQ(0)[0] == AM_VH_HELLO && VQ(1)[0] == AM_VH_FX_BEHS_UP && VQ(1)[2 + 5] == 35);
+        press(AM_B_FX);
+        am_page_to(AM_PG_KNOBS);
+        memset(amm.fx_beh, 0, sizeof amm.fx_beh);
+        memset(amm.pad_act, 0, sizeof amm.pad_act);
+        memset(amm.fx_set, 0, sizeof amm.fx_set);
+        memset(amm.fx_win, 0, sizeof amm.fx_win);
+        amm.fx_page = 0;
+        am_vq_r = am_vq_w;
+        am_vr_r = am_vr_w;
+        am_hq_r = am_hq_w;
+        run_ms(1500);
+    }
+
+    /* 28: the helper's editor, MIDI CTRL: CTRL_GET (every knob, fader and the globals go up), CTRL / GLOBAL from the
+     * editor (kept; one not valid left as it was; each echoed), a change made here goes up, SELECT kind 3 / 4 (the
+     * bank and page shown, framed), SELECT_UP from a knob turned / a fader moved (once), the link gone: no more */
+    {
+        uint8_t got[48] = {0}, *q;
+        int globs = 0, ups = 0;
+        am_pers_set(AM_P_DUMB);
+        am_page_to(AM_PG_KNOBS);
+        am.kbank = 0;
+        am_vq_r = am_vq_w;
+        HELPER(AM_VH_PING, 1, 0, 0);
+        am_vq_r = am_vq_w;
+        HELPER(AM_VH_CTRL_GET, 3, 0, 0);
+        for (int p = 0; p < 40; p++) {
+            for (uint32_t k = 0; k < VQN(); k++) {
+                const uint8_t *r = VQ(k);
+                if (r[0] == AM_VH_CTRL_UP) {
+                    ups++;
+                    for (int j = 0; j < r[2] && j < 3; j++) {
+                        const uint8_t *e = r + 3 + 17 * j;
+                        if (e[0] < 48) got[e[0]]++;
+                        if (e[0] == 10)
+                            CHECK(e[1] == am.kcc[1][2] && e[2] == am.kmode[1][2] && e[5] == am.cw_cc[1][2]);
+                    }
+                } else if (r[0] == AM_VH_GLOBAL_UP) {
+                    globs++;
+                    CHECK(r[2] == amm.curve && r[3] == amm.rel10 && r[6] == amm.pmode_def);
+                }
+            }
+            am_vq_r = am_vq_w;
+            fm1_ms += 5;
+            am_pers_poll();
+        }
+        {
+            int all = 1;
+            for (int g = 0; g < 48; g++) all &= got[g] == 1;
+            CHECK(all && ups == 16 && globs == 1);
+        }
+        /* the editor sets bank 2 K3 (RELATIVE, BIN, FIXED, "CUTOFF") and bank 2 fader 2 ("EXPR") */
+        q = am_vr[am_vr_w % AM_VR];
+        memset(q, 0, AM_VH_N);
+        q[0] = AM_VH_CTRL; q[2] = 3;
+        {
+            uint8_t a[17] = {10, 74, AM_KM_REL, AM_RF_BIN, 1 | 5 << 4, 20, 127, 21, 0, 'C', 'U', 'T', 'O', 'F', 'F', 0, 0};
+            uint8_t f[17] = {37, 11, 0, 0, 3 << 4, 0, 0, 0, 0, 'E', 'X', 'P', 'R', 0, 0, 0, 0};   /* (2q: ch 6, ch 4) */
+            uint8_t x[17] = {11, 30, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};   /* mode 5: not valid */
+            memcpy(q + 3, a, 17); memcpy(q + 20, f, 17); memcpy(q + 37, x, 17);
+        }
+        am_vr_w++;
+        {
+            uint8_t k11 = am.kcc[1][3];
+            am_pers_poll();
+            CHECK(am.kcc[1][2] == 74 && am.kmode[1][2] == AM_KM_REL && am.kfmt[1][2] == AM_RF_BIN && am.kfix[1][2] == 1 &&
+                  am.cw_cc[1][2] == 20 && am.ccw_cc[1][2] == 21 && !memcmp(am.kname[1][2], "CUTOFF\0\0", 8) &&
+                  am.fcc[1][1] == 11 && !memcmp(am.fname[1][1], "EXPR", 5) && am.kcc[1][3] == k11 &&
+                  am.kch[1][2] == 5 && am.fch[1][1] == 3);
+            CHECK(VQN() >= 1 && VQ(0)[0] == AM_VH_CTRL_UP && VQ(0)[2] == 3 && VQ(0)[3] == 10 && VQ(0)[4] == 74 &&
+                  VQ(0)[3 + 17] == 11 && VQ(0)[3 + 18] == k11 && VQ(0)[3 + 34] == 37 &&   /* (each echoed: the refused one as it is) */
+                  VQ(0)[3 + 4] == (1 | 5 << 4) && VQ(0)[3 + 34 + 4] == 3 << 4);
+        }
+        /* a title too wide for the card: refused */
+        q = am_vr[am_vr_w % AM_VR];
+        memset(q, 0, AM_VH_N);
+        q[0] = AM_VH_CTRL; q[2] = 1; q[3] = 10; q[4] = 75; memset(q + 12, 'W', 8);
+        am_vr_w++;
+        am_pers_poll();
+        CHECK(am.kcc[1][2] == 74);
+        run_ms(1500);
+        CHECK(am_st.cur.knob_cc[1][2] == 74 && am_st.cur.kmode[1][2] == AM_KM_REL && am_st.cur.fader_cc[1][1] == 11 &&
+              !memcmp(am_st.cur.kname[1][2], "CUTOFF", 6));
+        /* changed here: goes up */
+        am_vq_r = am_vq_w;
+        am.kcc[0][4] = 99;
+        run_ms(100);
+        CHECK(VQN() == 1 && VQ(0)[0] == AM_VH_CTRL_UP && VQ(0)[2] == 1 && VQ(0)[3] == 4 && VQ(0)[4] == 99);
+        /* the globals */
+        am_vq_r = am_vq_w;
+        q = am_vr[am_vr_w % AM_VR];
+        memset(q, 0, AM_VH_N);
+        q[0] = AM_VH_GLOBAL; q[2] = 2; q[3] = 30; q[4] = 0; q[5] = 1; q[6] = AM_PA_WIN; q[7] = 0;
+        am_vr_w++;
+        am_pers_poll();
+        CHECK(amm.curve == 2 && amm.rel10 == 30 && amm.scroll == 0 && amm.invy == 1 && amm.pmode_def == AM_PA_WIN &&
+              amm.fmode_def == 0 && VQN() == 1 && VQ(0)[0] == AM_VH_GLOBAL_UP && VQ(0)[3] == 30);
+        am_vq_r = am_vq_w;
+        HELPER(AM_VH_GLOBAL, 1, 5, 0);                  /* release 50 ms: not valid */
+        CHECK(amm.curve == 2 && amm.rel10 == 30 && VQN() == 1 && VQ(0)[0] == AM_VH_GLOBAL_UP);
+        run_ms(1500);
+        CHECK(am_st.cur.mrel10 == 30 && am_st.cur.minvy == 1 && am_st.cur.knob_ch[1][2] == 5 && am_st.cur.fader_ch[1][1] == 3);
+        /* (stage 2q) the ports and channels: GLOBAL_UP carries them; an older helper's GLOBAL ([7] 0) leaves them */
+        {
+            uint8_t sp0[AM_SRC_N];
+            memcpy(sp0, am.sport, sizeof sp0);
+            am_vq_r = am_vq_w;
+            q = am_vr[am_vr_w % AM_VR];
+            memset(q, 0, AM_VH_N);
+            q[0] = AM_VH_GLOBAL; q[2] = 2; q[3] = 30; q[4] = 0; q[5] = 1; q[6] = AM_PA_WIN; q[7] = 0;
+            q[9] = 1;
+            for (int i = 0; i < AM_SRC_N; i++) q[10 + i] = AM_PT_KEYS;
+            q[10 + AM_SRC_N + AM_SCH_PEDAL] = 7; q[10 + AM_SRC_N + AM_SCH_PADS] = 9;
+            am_vr_w++;
+            am_pers_poll();
+            CHECK(am.sport[AM_SRC_KNOBS] == AM_PT_KEYS && am.sport[AM_SRC_PADS] == AM_PT_KEYS && am.sch[AM_SCH_PEDAL] == 7 &&
+                  VQN() == 1 && VQ(0)[0] == AM_VH_GLOBAL_UP && VQ(0)[9] == 3 && VQ(0)[20] == 9 &&
+                  VQ(0)[10 + AM_SRC_FADERS] == AM_PT_KEYS && VQ(0)[10 + AM_SRC_N + AM_SCH_PEDAL] == 7);
+            am_vq_r = am_vq_w;
+            q = am_vr[am_vr_w % AM_VR];
+            memset(q, 0, AM_VH_N);
+            q[0] = AM_VH_GLOBAL; q[2] = 2; q[3] = 30; q[4] = 0; q[5] = 1; q[6] = AM_PA_WIN;
+            q[9] = 1; q[10] = 3;                        /* (a port not valid: the ports left as they were) */
+            am_vr_w++;
+            am_pers_poll();
+            CHECK(am.sport[AM_SRC_KEYS] == AM_PT_KEYS && am.sch[AM_SCH_PEDAL] == 7);
+            HELPER(AM_VH_GLOBAL, 2, 30, 0);             /* (an older helper: [7] 0) */
+            CHECK(am.sport[AM_SRC_KEYS] == AM_PT_KEYS && am.sch[AM_SCH_PEDAL] == 7);
+            memcpy(am.sport, sp0, sizeof sp0);
+            am.sch[AM_SCH_PEDAL] = 0;
+        }
+        /* SELECT a knob: its bank and page, framed */
+        am_page_to(AM_PG_MOUSE);
+        HELPER(AM_VH_SELECT, 3, 13, 0);                 /* bank 2 K6 */
+        CHECK(am.page == AM_PG_KNOBS && am.kbank == 1 && amm.hsel_ctl == 14);
+        {
+            am_card_t c[8];
+            am_pers_cards(c);
+            CHECK(c[5].frame && !c[2].frame);
+        }
+        redraw();
+        dump("knob_select_from_helper");
+        HELPER(AM_VH_SELECT, 4, 5, 0);                  /* bank 2 fader 2 */
+        CHECK(am.page == AM_PG_FADERS && am.fbank == 1 && amm.hsel_ctl == 38);
+        redraw();
+        dump("fader_select_from_helper");
+        /* used here: selected there, once */
+        am_page_to(AM_PG_KNOBS);
+        am_vq_r = am_vq_w;
+        fm1_ms += 30; ev(AM_EV_ENC, 1, 1);
+        fm1_ms += 30; ev(AM_EV_ENC, 1, 1);
+        {
+            int sel = 0, idx = -1;
+            for (uint32_t k = 0; k < VQN(); k++)
+                if (VQ(k)[0] == AM_VH_SELECT_UP) { sel++; idx = VQ(k)[2] * 100 + VQ(k)[3]; }
+            CHECK(sel == 1 && idx == 309 && amm.hsel_ctl == 10);
+        }
+        am_vq_r = am_vq_w;
+        fm1_ms += 300; ev(AM_EV_FADER, 2, 20);
+        fm1_ms += 300; ev(AM_EV_FADER, 2, 60);
+        {
+            int sel = 0, idx = -1;
+            for (uint32_t k = 0; k < VQN(); k++)
+                if (VQ(k)[0] == AM_VH_SELECT_UP) { sel++; idx = VQ(k)[2] * 100 + VQ(k)[3]; }
+            CHECK(sel == 1 && idx == 406);
+        }
+        /* the link gone: nothing goes up any more */
+        run_ms(3000);
+        CHECK(!amm.linked && !amm.ctl_on && !amm.hsel_ctl);
+        am_vq_r = am_vq_w;
+        am.kcc[0][4] = 98;
+        run_ms(100);
+        CHECK(VQN() == 0);
+        am.kcc[0][4] = 20 + 4;
+        am.kbank = 0; am.fbank = 0;
+        am_page_to(AM_PG_KNOBS);
+        am_vq_r = am_vq_w;
+        am_vr_r = am_vr_w;
+        am_hq_r = am_hq_w;
+        run_ms(1500);
+    }
+
+    /* 29: the scale-aware keybed (MIDI CTRL, stage 2k): CHROMATIC as before; SNAP (the nearest, the lower on a tie),
+     * MAP (every key a degree), MUTE; the range's ends (0..127, nothing outside); a note held across a scale / channel
+     * change ends as it started; per-key overrides (NOTE, CC velocity / 127 then 0, OFF); the velocity curves (keys,
+     * pads); the GLOBAL rows and the curve view; the editor's KEYBED / KEYBED_UP / KEYS_UP; kept in the record (v9),
+     * a v8 record migrated */
+    {
+        uint32_t n0;
+        am_kb_t kb0;
+#define KEY(k, v) ev(AM_EV_KEY, (k), (v))
+#define NOTE_IS(n, v) (last_msg(0x90, &ch, &d1, &d2) && d1 == (n) && d2 == (v))
+        boot();
+        am_pers_set(AM_P_DUMB);
+        am_page_to(AM_PG_KNOBS);
+        am.oct = 0;
+        kb0 = am.kb;
+        CHECK(kb0.scale == AM_SC_CHROM && kb0.mode == AM_KBM_SNAP && kb0.ch == 0 && kb0.trans == 0 &&
+              kb0.vc[0][0] == AM_VC_LINEAR && kb0.vc[1][1] == 100 && kb0.vc[0][5] == 127 && am_kb_ok(&kb0));
+        nsent = 0;
+        KEY(1, 100);
+        CHECK(NOTE_IS(49, 100) && ch == 0);
+        KEY(1, 0);
+        CHECK(last_msg(0x80, &ch, &d1, &d2) && d1 == 49);
+        /* C MAJOR, SNAP */
+        am.kb.scale = AM_SC_MAJ;
+        for (int k = 0; k < 13; k++) {
+            static const int WANT[13] = {48, 48, 50, 50, 52, 53, 53, 55, 55, 57, 57, 59, 60};   /* C# D# F# G# A#: down */
+            nsent = 0;
+            KEY(k, 90);
+            CHECK(NOTE_IS(WANT[k], 90));
+            KEY(k, 0);
+        }
+        am.kb.root = 2;                                 /* D MAJOR: C (between B and C#) -> B */
+        KEY(0, 80);
+        CHECK(NOTE_IS(47, 80));
+        KEY(0, 0);
+        am.kb.root = 0;
+        am.kb.scale = AM_SC_MAJP;                       /* C MAJ PENTA: F -> E (1 down), F# -> G (1 up) */
+        KEY(5, 80); CHECK(NOTE_IS(52, 80)); KEY(5, 0);
+        KEY(6, 80); CHECK(NOTE_IS(55, 80)); KEY(6, 0);
+        /* MAP */
+        am.kb.scale = AM_SC_MAJ;
+        am.kb.mode = AM_KBM_MAP;
+        KEY(0, 70); CHECK(NOTE_IS(48, 70)); KEY(0, 0);
+        KEY(1, 70); CHECK(NOTE_IS(50, 70)); KEY(1, 0);
+        KEY(7, 70); CHECK(NOTE_IS(60, 70)); KEY(7, 0);
+        KEY(36, 70); CHECK(NOTE_IS(110, 70)); KEY(36, 0);   /* (5 octaves + 1 degree) */
+        am.kb.root = 2;                                 /* D MAJOR MAP: the lowest key C# (the first at or above C) */
+        KEY(0, 70); CHECK(NOTE_IS(49, 70)); KEY(0, 0);
+        am.kb.root = 0;
+        /* MUTE */
+        am.kb.mode = AM_KBM_MUTE;
+        n0 = nsent;
+        KEY(1, 70); KEY(1, 0);
+        CHECK(nsent == n0 && !am.key_note[1]);
+        KEY(2, 70); CHECK(NOTE_IS(50, 70)); KEY(2, 0);
+        /* the ends of the range: nothing outside 0..127 */
+        am.kb.mode = AM_KBM_MAP;
+        am.oct = 3; am.kb.trans = 24;                   /* key 0 = 108 */
+        KEY(0, 60); CHECK(NOTE_IS(108, 60)); KEY(0, 0);
+        KEY(11, 60); CHECK(NOTE_IS(127, 60)); KEY(11, 0);
+        n0 = nsent;
+        KEY(12, 60); KEY(12, 0); KEY(36, 60); KEY(36, 0);
+        CHECK(nsent == n0);
+        am.kb.scale = AM_SC_CHROM;
+        KEY(19, 60); CHECK(NOTE_IS(127, 60)); KEY(19, 0);
+        n0 = nsent;
+        KEY(20, 60); KEY(20, 0);
+        CHECK(nsent == n0);
+        am.oct = -3; am.kb.trans = -24;                 /* key 0 = -12 */
+        am.kb.scale = AM_SC_MAJ;
+        am.kb.mode = AM_KBM_SNAP;
+        n0 = nsent;
+        KEY(0, 60); KEY(0, 0); KEY(11, 60); KEY(11, 0);  /* -12, -1: nothing */
+        CHECK(nsent == n0);
+        KEY(12, 60); CHECK(NOTE_IS(0, 60)); KEY(12, 0);
+        KEY(13, 60); CHECK(NOTE_IS(0, 60)); KEY(13, 0);   /* C# 1 -> 0 */
+        am.oct = 0; am.kb.trans = 0;
+        /* a note held across a scale change and a channel change: its note off as it started */
+        KEY(1, 100);
+        CHECK(NOTE_IS(48, 100) && ch == 0 && am.key_note[1] == 49);
+        am.kb.scale = AM_SC_CHROM;
+        am.kb.ch = 5;
+        KEY(1, 0);
+        CHECK(last_msg(0x80, &ch, &d1, &d2) && d1 == 48 && ch == 0 && !am.key_note[1]);
+        KEY(1, 100);
+        CHECK(NOTE_IS(49, 100) && ch == 5);
+        KEY(1, 0);
+        /* the transpose */
+        am.kb.trans = -5;
+        KEY(5, 64); CHECK(NOTE_IS(48, 64)); KEY(5, 0);
+        am.kb.trans = 0;
+        /* overrides: NOTE (the octave does not move it), CC (velocity; 127), OFF */
+        am.kb.ov[5][0] = AM_KO_NOTE; am.kb.ov[5][1] = 60;
+        am.kb.ov[6][0] = AM_KO_CC; am.kb.ov[6][1] = 20;
+        am.kb.ov[7][0] = AM_KO_CC; am.kb.ov[7][1] = 21; am.kb.ov[7][2] = 1;
+        am.kb.ov[8][0] = AM_KO_OFF;
+        am.oct = 1;
+        KEY(5, 77); CHECK(NOTE_IS(60, 77) && ch == 5); KEY(5, 0);
+        nsent = 0;
+        KEY(6, 77);
+        CHECK(last_msg(0xB0, &ch, &d1, &d2) && d1 == 20 && d2 == 77 && ch == 5 && am.key_cc[6] == 21 && count_msg(0x90) == 0);
+        KEY(6, 0);
+        CHECK(last_msg(0xB0, &ch, &d1, &d2) && d1 == 20 && d2 == 0 && !am.key_cc[6]);
+        KEY(7, 30);
+        CHECK(last_msg(0xB0, &ch, &d1, &d2) && d1 == 21 && d2 == 127);
+        KEY(7, 0);
+        CHECK(last_msg(0xB0, &ch, &d1, &d2) && d1 == 21 && d2 == 0);
+        n0 = nsent;
+        KEY(8, 77); KEY(8, 0);
+        CHECK(nsent == n0);
+        am.oct = 0;
+        /* the velocity curves */
+        {
+            uint8_t lin[6] = {AM_VC_LINEAR, 100, 1, 43, 85, 127}, soft[6] = {AM_VC_SOFT, 100, 1, 43, 85, 127},
+                    hard[6] = {AM_VC_HARD, 100, 1, 43, 85, 127}, cus[6] = {AM_VC_CUSTOM, 100, 1, 127, 127, 127};
+            int mono = 1;
+            for (uint32_t v = 2; v <= 127; v++) mono &= am_vc_eval(soft, v) >= am_vc_eval(soft, v - 1);
+            CHECK(am_vc_eval(lin, 64) == 64 && am_vc_eval(lin, 1) == 1 && am_vc_eval(soft, 64) > 64 &&
+                  am_vc_eval(hard, 64) < 64 && am_vc_eval(soft, 127) == 127 && am_vc_eval(hard, 1) == 1 &&
+                  am_vc_eval(cus, 43) == 127 && am_vc_eval(cus, 1) == 1 && mono);
+        }
+        am.kb.vc[0][0] = AM_VC_FIXED; am.kb.vc[0][1] = 90;
+        KEY(0, 20); CHECK(NOTE_IS(48, 90) && am.vin == 20 && am.vout == 90 && am.vsrc == 0); KEY(0, 0);
+        am.kb.vc[1][0] = AM_VC_FIXED; am.kb.vc[1][1] = 77;
+        ev(AM_EV_PAD, 8, 30);
+        CHECK(NOTE_IS(36, 77) && ch == AM_DRUM_CH && am.vin == 30 && am.vsrc == 1);
+        ev(AM_EV_PAD, 8, 0);
+        am.kb = kb0;
+        /* the GLOBAL rows: KEY ROOT / SCALE / MODE / CURVE, the curve view (SEQ REC), kept when the page closes */
+        nor_progs = 0;
+        am_globe_tap();
+        CHECK(am.page == AM_PG_GLOBAL);
+        am.grow = 18; am_grow_fix();
+        turn(0, 2, 100);                                /* ROOT C -> D */
+        am.grow = 19; am_grow_fix();
+        turn(3, 5, 100);                                /* SCALE CHROMATIC -> DORIAN */
+        am.grow = 20; am_grow_fix();
+        turn(7, -1, 100);                               /* MODE SNAP -> MUTE */
+        CHECK(am.kb.root == 2 && am.kb.scale == AM_SC_DOR && am.kb.mode == AM_KBM_MUTE);
+        {
+            char l[20], v[20];
+            am_grow_text(AM_GR_KSCALE << 2, l, v, sizeof v);
+            CHECK(!strcmp(l, "KEY SCALE") && !strcmp(v, "DORIAN"));
+            am_kb_label(&am.kb, l, sizeof l);
+            CHECK(!strcmp(l, "D DOR MUTE"));
+        }
+        redraw();
+        dump("global_keybed_rows");
+        am.grow = 21; am_grow_fix();
+        press(AM_B_SEQ_REC);
+        CHECK(am.gcurve == 1);
+        turn(1, 30, 100);                               /* K2: the 2nd point up: LINEAR -> CUSTOM */
+        CHECK(am.kb.vc[0][0] == AM_VC_CUSTOM && am.kb.vc[0][3] == 73 && am.kb.vc[0][4] == 85);
+        KEY(0, 43);
+        CHECK(am.vout == 73);
+        KEY(0, 0);
+        redraw();
+        dump("key_curve");
+        turn(5, -10, 100);                              /* K6: FIXED 90 */
+        CHECK(am.kb.vc[0][0] == AM_VC_FIXED && am.kb.vc[0][1] == 90);
+        turn(4, 1, 100);                                /* K5: FIXED -> CUSTOM (its points kept) */
+        CHECK(am.kb.vc[0][0] == AM_VC_CUSTOM && am.kb.vc[0][3] == 73);
+        am_globe_tap();                                 /* GLOBE: the rows again */
+        CHECK(am.gcurve == 0 && am.page == AM_PG_GLOBAL);
+        am_globe_tap();
+        CHECK(am.page == AM_PG_KNOBS);
+        run_ms(3100);
+        CHECK(nor_progs == 1 && am_st.cur.ver == AM_ST_VER && am_st.cur.kb.root == 2 && am_st.cur.kb.scale == AM_SC_DOR &&
+              am_st.cur.kb.vc[0][3] == 73 && am_rec_valid(&am_st.cur));
+        /* the screen: D DORIAN SNAP, the off-scale keys grey, D marked; a held key lit */
+        am.kb.mode = AM_KBM_SNAP;
+        KEY(2, 90); KEY(9, 90);
+        redraw();
+        dump("keybed_scale_strip");
+        KEY(2, 0); KEY(9, 0);
+        /* the editor: CTRL_GET bit 2 -> the keybed's 3 parts; KEYBED sets (all or nothing), echoed; overrides; KEYS_UP */
+        am_vq_r = am_vq_w;
+        HELPER(AM_VH_PING, 1, 0, 0);
+        am_vq_r = am_vq_w;
+        HELPER(AM_VH_CTRL_GET, 4, 0, 0);
+        {
+            int parts = 0, other = 0;
+            for (int p = 0; p < 10; p++) {
+                for (uint32_t k = 0; k < VQN(); k++) {
+                    const uint8_t *r = VQ(k);
+                    if (r[0] == AM_VH_KEYBED_UP) {
+                        parts |= 1 << r[2];
+                        if (r[2] == 0) CHECK(r[3] == 2 && r[4] == AM_SC_DOR && r[7] == 24 && r[11] == 73);
+                        if (r[2] == 2) CHECK(r[3] == 19 && r[4] == 18);
+                    } else if (r[0] != AM_VH_KEYS_UP && r[0] != AM_VH_CTRL_UP && r[0] != AM_VH_GLOBAL_UP && r[0] != AM_VH_VALUES_UP) other++;
+                }
+                am_vq_r = am_vq_w;
+                fm1_ms += 5;
+                am_pers_poll();
+            }
+            CHECK(parts == 15 && other == 0);
+        }
+        {
+            uint8_t *q = am_vr[am_vr_w % AM_VR];
+            memset(q, 0, AM_VH_N);
+            q[0] = AM_VH_KEYBED; q[2] = 0;
+            q[3] = 7; q[4] = AM_SC_MINP; q[5] = AM_KBM_MAP; q[6] = 2; q[7] = 24 + 5;
+            {
+                uint8_t vc[12] = {AM_VC_SOFT, 100, 1, 43, 85, 127, AM_VC_HARD, 100, 1, 43, 85, 127};
+                memcpy(q + 8, vc, 12);
+            }
+            am_vr_w++;
+            am_pers_poll();
+            CHECK(am.kb.root == 7 && am.kb.scale == AM_SC_MINP && am.kb.mode == AM_KBM_MAP && am.kb.ch == 2 &&
+                  am.kb.trans == 5 && am.kb.vc[0][0] == AM_VC_SOFT && am.kb.vc[1][0] == AM_VC_HARD);
+            CHECK(VQN() >= 1 && VQ(0)[0] == AM_VH_KEYBED_UP && VQ(0)[2] == 0 && VQ(0)[3] == 7 && VQ(0)[7] == 29);
+            am_vq_r = am_vq_w;
+            q = am_vr[am_vr_w % AM_VR];                 /* a scale out of range: all refused, echoed as it is */
+            memset(q, 0, AM_VH_N);
+            q[0] = AM_VH_KEYBED; q[2] = 0; q[3] = 1; q[4] = 30; q[7] = 24;
+            am_vr_w++;
+            am_pers_poll();
+            CHECK(am.kb.root == 7 && am.kb.scale == AM_SC_MINP && VQN() == 1 && VQ(0)[0] == AM_VH_KEYBED_UP && VQ(0)[3] == 7);
+            am_vq_r = am_vq_w;
+            q = am_vr[am_vr_w % AM_VR];                 /* overrides: key 20 CC 64 (127), key 21 type 9 (refused) */
+            memset(q, 0, AM_VH_N);
+            q[0] = AM_VH_KEYBED; q[2] = 2; q[3] = 20; q[4] = 2;
+            q[5] = AM_KO_CC; q[6] = 64; q[7] = 1; q[8] = 9; q[9] = 1;
+            am_vr_w++;
+            am_pers_poll();
+            CHECK(am.kb.ov[20][0] == AM_KO_CC && am.kb.ov[20][1] == 64 && am.kb.ov[21][0] == AM_KO_SCALE &&
+                  VQN() == 1 && VQ(0)[0] == AM_VH_KEYBED_UP && VQ(0)[2] == 2 && VQ(0)[3] == 19 &&
+                  VQ(0)[5 + 3] == AM_KO_CC && VQ(0)[5 + 6] == 0);
+        }
+        am_vq_r = am_vq_w;
+        KEY(3, 64);                                     /* KEYS_UP: the key lit, the velocity in / out (SOFT) */
+        run_ms(10);
+        {
+            int ku = 0;
+            for (uint32_t k = 0; k < VQN(); k++)
+                if (VQ(k)[0] == AM_VH_KEYS_UP) {
+                    ku++;
+                    CHECK(VQ(k)[2] == 0x08 && VQ(k)[7] == 64 && VQ(k)[8] == am_vc_eval(am.kb.vc[0], 64) && VQ(k)[8] > 64 &&
+                          VQ(k)[9] == 0);
+                }
+            CHECK(ku == 1);
+        }
+        am_vq_r = am_vq_w;
+        KEY(3, 0);
+        run_ms(10);
+        CHECK(VQN() == 1 && VQ(0)[0] == AM_VH_KEYS_UP && VQ(0)[2] == 0);
+        run_ms(1500);
+        CHECK(am_st.cur.kb.root == 7 && am_st.cur.kb.ov[20][0] == AM_KO_CC && am_st.cur.kb.vc[1][0] == AM_VC_HARD);
+        boot();                                         /* kept */
+        CHECK(am.kb.root == 7 && am.kb.scale == AM_SC_MINP && am.kb.trans == 5 && am.kb.ov[20][1] == 64);
+        {   /* a version 8 record: migrated, the keybed at its defaults (the rest kept) */
+            am_rec_t r = am_st.cur;
+            memset(nor, 0xFF, sizeof nor);
+            r.ver = 8;
+            memset(&r.kb, 0, sizeof r.kb);
+            r.seq = 70;
+            r.knob_cc[0][0] = 33;
+            r.crc = am_crc32(&r, AM_ST_REC - 4u);
+            CHECK(!am_rec_valid(&r) && am_rec_v45_valid(&r, 8u));
+            memcpy(nor, &r, sizeof r);
+            boot();
+            CHECK(am_st.slot == -1 && am_st.cur.ver == AM_ST_VER && am.kcc[0][0] == 33 && am.kb.scale == AM_SC_CHROM &&
+                  am.kb.vc[0][5] == 127 && am.kb.vc[1][1] == 100 && am_kb_ok(&am.kb));
+            r.ver = 9; r.crc = am_crc32(&r, AM_ST_REC - 4u);
+            CHECK(!am_rec_valid(&r));                   /* (v9: a zeroed keybed's curve points are not valid) */
+        }
+        run_ms(3000);                                   /* (the link gone) */
+        am.kb = kb0;
+        am_vq_r = am_vq_w;
+        am_vr_r = am_vr_w;
+        am_hq_r = am_hq_w;
+#undef KEY
+#undef NOTE_IS
+    }
+
+    /* 30. DAW feedback (stage 2l): pad LEDs from the DAW, knob / fader values, our own echo ignored, the FEEDBACK row,
+     * GLOBAL [8], VALUES_UP, saved */
+    {
+        int ch, d1, d2;
+        uint8_t in[3];
+#define RX(a, b, c) do { in[0] = (uint8_t)(a); in[1] = (uint8_t)(b); in[2] = (uint8_t)(c); am_pers_rx_short(in); } while (0)
+        boot();
+        am_pers_set(AM_P_DUMB);
+        am_page_to(AM_PG_KNOBS);
+        CHECK(am.fbmode == AM_FBM_ON && am_st.cur.fbmode == AM_FBM_ON);
+        fm1_ms += 1000;                                 /* (no echo window left) */
+        /* pads: note on ch 10, 36.. the bottom row (pads 8..), 44.. the top */
+        uint32_t fb0 = am.fb_in;
+        RX(0x99, 44, 127);                              /* pad 1 (top left): bright, its colour */
+        RX(0x99, 49, 20);                               /* pad 6: dim (a sixth) */
+        RX(0x99, 36, 100);                              /* pad 9 (bottom left): bright */
+        RX(0x89, 36, 0);                                /* ... then off: note off */
+        RX(0xB9, 45, 64);                               /* pad 2 by a CC on ch 10, 64: bright */
+        RX(0x99, 46, 0);                                /* pad 3: note on velocity 0 = off */
+        redraw();
+        CHECK(am.fb_in == fb0 + 6);
+        CHECK(padled_rgb[0] == 0xFF2828u);
+        CHECK(padled_rgb[5] == ((0x00u / 6u) << 16 | (0xFFu / 6u) << 8 | (0x8Cu / 6u)));
+        CHECK(padled_rgb[8] == 0 && padled_rgb[2] == 0 && padled_rgb[1] != 0x0E0300u && padled_rgb[1] != 0);
+        CHECK(padled_rgb[3] == 0x0E0300u);             /* (not set by the DAW: idle dim as before) */
+        RX(0x99, 52, 127); RX(0x99, 35, 127); RX(0x98, 44, 0);   /* out of the pads / another channel: nothing */
+        CHECK(am.fb_in == fb0 + 6 && padled_rgb[0] == 0xFF2828u);
+        /* a pad held: bright orange over the DAW's; released: the DAW's again */
+        ev(AM_EV_PAD, 0, 90);
+        redraw();
+        CHECK(padled_rgb[0] == 0xFF3C00u);
+        ev(AM_EV_PAD, 0, 0);
+        uint32_t ec = am.fb_echo;
+        RX(0x99, 44, 90);                               /* our note coming back (thru): not feedback */
+        RX(0x89, 44, 0);
+        RX(0x99, 44, 0);
+        CHECK(am.fb_echo == ec + 3 && am.pad_fb[0] == 128);
+        fm1_ms += 300;                                  /* the window gone: the same bytes are the DAW's */
+        RX(0x99, 44, 0);
+        redraw();
+        CHECK(am.pad_fb[0] == 1 && padled_rgb[0] == 0);
+        /* PALETTE: the value's colour by eighths */
+        am.fbmode = AM_FBM_PALETTE;
+        RX(0x99, 44, 8); RX(0x99, 45, 127); RX(0x99, 46, 5);
+        redraw();
+        CHECK(padled_rgb[0] == 0xFF0000u && padled_rgb[1] == 0xFFFFFFu && padled_rgb[2] == 0x282828u);
+        /* OFF: ignored, the pads as before */
+        am.fbmode = AM_FBM_OFF;
+        fb0 = am.fb_in;
+        RX(0x99, 47, 127);
+        redraw();
+        CHECK(am.fb_in == fb0 && am.pad_fb[3] == 0 && padled_rgb[0] == 0x0E0300u);
+        am.fbmode = AM_FBM_ON;
+        /* knobs: an ABSOLUTE knob's CC on ch 1 sets its value in every bank; the next turn goes on from there */
+        am.kbank = 0;
+        am.kmode[0][2] = AM_KM_ABS; am.kcc[0][2] = 74; am.kfix[0][2] = 1;
+        am.kmode[2][5] = AM_KM_ABS; am.kcc[2][5] = 74;
+        am.kmode[1][0] = AM_KM_REL; am.kcc[1][0] = 74; am.cc[1][0] = 9;
+        RX(0xB0, 74, 100);
+        CHECK(am.cc[0][2] == 100 && am.cc[2][5] == 100 && am.cc[1][0] == 9);   /* (RELATIVE: none) */
+        nsent = 0;
+        fm1_ms += 300;
+        ev(AM_EV_ENC, 2, 1);
+        CHECK(last_msg(0xB0, &ch, &d1, &d2) && d1 == 74 && d2 == 101);
+        fm1_ms += 300;
+        RX(0xB0, 74, 101);                              /* our own CC back (in the window): no change */
+        CHECK(am.cc[0][2] == 101);
+        fm1_ms += 300;
+        RX(0xB1, 74, 5);                                /* channel 2: not the knobs' */
+        CHECK(am.cc[0][2] == 101);
+        /* faders: the DAW's value, soft takeover from there (the shown bank); other banks keep it */
+        am.fbank = 0;
+        am.fcc[0][1] = 11; am.fcc[3][1] = 11;
+        ev(AM_EV_FADER, 1, 30);
+        fm1_ms += 300;
+        RX(0xB0, 11, 100);
+        CHECK(am.fv[0][1] == 100 && am.fv[3][1] == 100 && !((am.fpick >> 1) & 1u));
+        nsent = 0;
+        fm1_ms += 300; ev(AM_EV_FADER, 1, 60);
+        fm1_ms += 300; ev(AM_EV_FADER, 1, 90);
+        CHECK(nsent == 0 && am.fv[0][1] == 100);       /* (not reached: nothing sent) */
+        fm1_ms += 300; ev(AM_EV_FADER, 1, 104);         /* crossed: picked up */
+        CHECK(last_msg(0xB0, &ch, &d1, &d2) && d1 == 11 && d2 == 104 && ((am.fpick >> 1) & 1u));
+        fm1_ms += 300;
+        RX(0xB0, 11, 103);                              /* the DAW where the fader stands (±1): still picked up */
+        CHECK(((am.fpick >> 1) & 1u) && am.fv[0][1] == 103);
+        /* the GLOBAL row: DAW FEEDBACK, ON / PALETTE / OFF */
+        {
+            uint8_t r[AM_GROWS_MAX];
+            char l[24], v[24];
+            CHECK(am_grows(r) == 38 && r[23] == (AM_GR_FEEDBACK << 2));
+            am_grow_text(r[23], l, v, sizeof l);
+            CHECK(strcmp(l, "DAW FEEDBACK") == 0 && strcmp(v, "ON") == 0);
+            am_page_to(AM_PG_GLOBAL);
+            for (int i = 0; i < 23; i++) press(AM_B_RIGHT);
+            CHECK(am.grow == 23);
+            ev(AM_EV_ENC, 0, 1);
+            CHECK(am.fbmode == AM_FBM_PALETTE);
+            redraw();
+            dump("global_feedback_row");
+            ev(AM_EV_ENC, 0, 1);
+            CHECK(am.fbmode == AM_FBM_OFF);
+            ev(AM_EV_ENC, 0, 1);
+            CHECK(am.fbmode == AM_FBM_ON);
+            ev(AM_EV_ENC, 0, -1);
+            CHECK(am.fbmode == AM_FBM_OFF);
+            ev(AM_EV_ENC, 0, 1);
+            am_page_to(AM_PG_KNOBS);
+        }
+        /* the editor: GLOBAL [8], GLOBAL_UP [8], VALUES_UP (CTRL_GET bit 0, then on a change) */
+        am_vq_r = am_vq_w;
+        HELPER(AM_VH_PING, 1, 0, 0);
+        am_vq_r = am_vq_w;
+        HELPER(AM_VH_CTRL_GET, 3, 0, 0);
+        {
+            int vals = 0, glob = 0;
+            for (int p = 0; p < 30; p++) {
+                for (uint32_t k = 0; k < VQN(); k++) {
+                    const uint8_t *r = VQ(k);
+                    if (r[0] == AM_VH_VALUES_UP) {
+                        vals++;
+                        CHECK(r[2 + 2] == 101 && r[2 + 32 + 1] == 103 && r[2 + 32 + 13] == 103);   /* (bank 4 F2: the same CC, set too) */
+                    } else if (r[0] == AM_VH_GLOBAL_UP) {
+                        glob++;
+                        CHECK(r[8] == AM_FBM_ON);
+                    }
+                }
+                am_vq_r = am_vq_w;
+                fm1_ms += 5;
+                am_pers_poll();
+            }
+            CHECK(vals >= 1 && glob >= 1);
+            fm1_ms += 300;
+            RX(0xB0, 74, 33);                           /* the DAW moves a knob: VALUES_UP again */
+            vals = 0;
+            for (int p = 0; p < 10; p++) {
+                for (uint32_t k = 0; k < VQN(); k++)
+                    if (VQ(k)[0] == AM_VH_VALUES_UP && VQ(k)[2 + 2] == 33) vals++;
+                am_vq_r = am_vq_w;
+                fm1_ms += 5;
+                am_pers_poll();
+            }
+            CHECK(vals == 1);
+        }
+        {
+            uint8_t *q = am_vr[am_vr_w % AM_VR];
+            memset(q, 0, AM_VH_N);
+            q[0] = AM_VH_GLOBAL; q[2] = amm.curve; q[3] = amm.rel10; q[4] = amm.scroll; q[5] = amm.invy;
+            q[6] = amm.pmode_def; q[7] = amm.fmode_def; q[8] = AM_FBM_PALETTE;
+            am_vr_w++;
+            am_pers_poll();
+            CHECK(am.fbmode == AM_FBM_PALETTE);
+            q = am_vr[am_vr_w % AM_VR];
+            memset(q, 0, AM_VH_N);
+            q[0] = AM_VH_GLOBAL; q[2] = amm.curve; q[3] = amm.rel10; q[4] = amm.scroll; q[5] = amm.invy;
+            q[8] = 3;                                   /* not a mode: all refused */
+            am_vr_w++;
+            am_pers_poll();
+            CHECK(am.fbmode == AM_FBM_PALETTE);
+        }
+        /* saved, kept at boot; FEEDBACK only in MIDI CTRL */
+        run_ms(3000);
+        CHECK(am_st.cur.fbmode == AM_FBM_PALETTE);
+        boot();
+        CHECK(am.fbmode == AM_FBM_PALETTE);
+        am.fbmode = AM_FBM_ON;
+        am_pers_set(AM_P_REMOTE);
+        fb0 = am.fb_in;
+        RX(0x99, 44, 127);
+        CHECK(am.fb_in == fb0);
+        am_pers_set(AM_P_DUMB);
+        run_ms(3000);
+        am_vq_r = am_vq_w;
+        am_vr_r = am_vr_w;
+        am_hq_r = am_hq_w;
+#undef RX
+    }
+
+    /* 31. the 3 USB ports (stage 2m): what goes out on which cable, the feedback taken per cable, PAD PORT, the Mackie
+     * cable's SysEx ring, the port names */
+    {
+        uint8_t in[3];
+#define CBL(i) ((sent[i] >> 4) & 15u)
+        boot();
+        am_pers_set(AM_P_DUMB);
+        am_page_to(AM_PG_KNOBS);
+        am.oct = 0;
+        fm1_ms += 1000;
+        legacy_ports = 0;
+        boot();
+        am_pers_set(AM_P_DUMB);
+        am_page_to(AM_PG_KNOBS);
+        {                                               /* (the defaults: every source on both ports, the pads ch 10) */
+            am_rec_t d;
+            am_rec_defaults(&d);
+            CHECK(d.sport[AM_SRC_KEYS] == AM_PT_BOTH && d.sport[AM_SRC_PADS] == AM_PT_BOTH &&
+                  d.sport[AM_SRC_KNOBS] == AM_PT_BOTH && d.sport[7] == 0 && d.sch[AM_SCH_PADS] == 9 && d.sch[0] == 0);
+        }
+        for (int i = 0; i < AM_SRC_N; i++) am.sport[i] = AM_PT_BOTH;
+        /* (stage 2q) out: every source on both ports by default, ARBI MIDI first; never on the Mackie cable */
+        nsent = 0;
+        ev(AM_EV_KEY, 12, 100);
+        CHECK(nsent == 2 && CBL(0) == AM_CBL_MIDI && CBL(1) == AM_CBL_KEYS && ((sent[0] >> 8) & 0xF0u) == 0x90u &&
+              sent[0] >> 8 == sent[1] >> 8);
+        ev(AM_EV_KEY, 12, 0);
+        CHECK(nsent == 4 && CBL(2) == AM_CBL_MIDI && CBL(3) == AM_CBL_KEYS && ((sent[2] >> 8) & 0xF0u) == 0x80u);
+        nsent = 0;
+        ev(AM_EV_BEND, 0, 1000);
+        ev(AM_EV_MODW, 0, 40);
+        ev(AM_EV_PEDAL, 0, 1);
+        ev(AM_EV_PEDAL, 0, 0);
+        CHECK(nsent == 8 && CBL(0) == AM_CBL_MIDI && CBL(1) == AM_CBL_KEYS && CBL(6) == AM_CBL_MIDI && CBL(7) == AM_CBL_KEYS);
+        nsent = 0;
+        fm1_ms += 300;
+        ev(AM_EV_ENC, 1, 1);
+        ev(AM_EV_FADER, 2, 40);
+        fm1_ms += 300;
+        ev(AM_EV_FADER, 2, 90);
+        ev(AM_EV_PAD, 3, 100);
+        ev(AM_EV_PAD, 3, 0);
+        {
+            int m = 0, k = 0, x = 0;
+            for (uint32_t i = 0; i < nsent; i++) { m += CBL(i) == AM_CBL_MIDI; k += CBL(i) == AM_CBL_KEYS; x += CBL(i) > 1u; }
+            CHECK(nsent >= 6 && m == k && x == 0);
+        }
+        /* one port per source: keys on ARBI KEYS only, knobs on ARBI MIDI only; channels per source */
+        am.sport[AM_SRC_KEYS] = AM_PT_KEYS;
+        am.sport[AM_SRC_KNOBS] = AM_PT_MIDI;
+        am.kch[am.kbank][1] = 4;
+        am.sch[AM_SCH_BEND] = 2;
+        nsent = 0;
+        ev(AM_EV_KEY, 12, 100);
+        ev(AM_EV_KEY, 12, 0);
+        fm1_ms += 300;
+        ev(AM_EV_ENC, 1, 1);
+        ev(AM_EV_BEND, 0, 500);
+        CHECK(nsent == 5 && CBL(0) == AM_CBL_KEYS && CBL(1) == AM_CBL_KEYS && CBL(2) == AM_CBL_MIDI &&
+              ((sent[2] >> 8) & 0xFFu) == 0xB4u && ((sent[3] >> 8) & 0xFFu) == 0xE2u && CBL(4) == AM_CBL_KEYS);
+        /* a per-key CC (override) on the keys' port */
+        am.kb.ov[5][0] = AM_KO_CC; am.kb.ov[5][1] = 20; am.kb.ov[5][2] = 1;
+        nsent = 0;
+        ev(AM_EV_KEY, 5, 90);
+        ev(AM_EV_KEY, 5, 0);
+        CHECK(nsent == 2 && CBL(0) == AM_CBL_KEYS && CBL(1) == AM_CBL_KEYS && ((sent[0] >> 8) & 0xF0u) == 0xB0u);
+        am.kb.ov[5][0] = AM_KO_SCALE; am.kb.ov[5][1] = 0; am.kb.ov[5][2] = 0;
+        /* the GLOBAL rows: a port per source, a channel per source; a pad held ends on the port it started on */
+        {
+            uint8_t r[AM_GROWS_MAX];
+            char l[24], v[24];
+            CHECK(am_grows(r) == 38 && r[24] == (AM_GR_PORTA << 2) && r[27] == (AM_GR_PORTA << 2 | 3) &&
+                  r[30] == (AM_GR_PORTB << 2 | 2) && r[31] == (AM_GR_KCH << 2) && r[35] == (AM_GR_CHN << 2 | 3));
+            am_grow_text(r[30], l, v, sizeof l);
+            CHECK(strcmp(l, "PADS PORT") == 0 && strcmp(v, "BOTH") == 0);
+            am_grow_text(r[35], l, v, sizeof l);
+            CHECK(strcmp(l, "PADS CH") == 0 && strcmp(v, "10") == 0);
+            ev(AM_EV_PAD, 0, 80);
+            am_page_to(AM_PG_GLOBAL);
+            for (int i = 0; i < 30; i++) press(AM_B_RIGHT);
+            CHECK(am.grow == 30);
+            nsent = 0;
+            ev(AM_EV_ENC, 0, -1);                       /* BOTH -> ARBI KEYS */
+            CHECK(am.sport[AM_SRC_PADS] == AM_PT_KEYS && nsent == 2 && CBL(0) == AM_CBL_MIDI && CBL(1) == AM_CBL_KEYS &&
+                  ((sent[0] >> 8) & 0xF0u) == 0x80u);
+            am_grow_text(r[30], l, v, sizeof l);
+            CHECK(strcmp(v, "ARBI KEYS") == 0);
+            redraw();
+            dump("global_padport_row");
+            for (int i = 0; i < 5; i++) press(AM_B_RIGHT);
+            CHECK(am.grow == 35);
+            ev(AM_EV_ENC, 0, 1);                        /* PADS CH 10 -> 11 */
+            CHECK(am.sch[AM_SCH_PADS] == 10);
+            redraw();
+            dump("global_channel_rows");
+            ev(AM_EV_ENC, 0, -1);
+            am_page_to(AM_PG_KNOBS);
+            nsent = 0;
+            ev(AM_EV_PAD, 1, 80);
+            ev(AM_EV_PAD, 1, 0);
+            CHECK(nsent == 2 && CBL(0) == AM_CBL_KEYS && CBL(1) == AM_CBL_KEYS && ((sent[0] >> 8) & 0xFFu) == 0x99u);
+        }
+        /* in: from either port (the pads: on their channel); knobs / faders: their CC on their channel; the Mackie
+         * cable not in MIDI CTRL */
+        fm1_ms += 1000;
+        uint32_t fb0 = am.fb_in;
+        in[0] = 0x99; in[1] = 44; in[2] = 127;
+        am_pers_rx_cable(in, AM_CBL_MIDI);
+        CHECK(am.fb_in == fb0 && am.pad_fb[0] == 0);    /* (the pads on ARBI KEYS now) */
+        am_pers_rx_cable(in, AM_CBL_KEYS);
+        CHECK(am.fb_in == fb0 + 1 && am.pad_fb[0] == 128);
+        am.kmode[0][3] = AM_KM_ABS; am.kcc[0][3] = 77; am.cc[0][3] = 5; am.kch[0][3] = 0;
+        in[0] = 0xB0; in[1] = 77; in[2] = 60;
+        am_pers_rx_cable(in, AM_CBL_MACKIE);
+        CHECK(am.cc[0][3] == 5);
+        in[0] = 0xB1;
+        am_pers_rx_cable(in, AM_CBL_MIDI);              /* (another channel: not this knob's) */
+        CHECK(am.cc[0][3] == 5);
+        in[0] = 0xB0;
+        am_pers_rx_cable(in, AM_CBL_KEYS);
+        CHECK(am.cc[0][3] == 60);
+        in[2] = 61;
+        am_pers_rx_cable(in, AM_CBL_MIDI);
+        CHECK(am.cc[0][3] == 61);
+        /* saved */
+        run_ms(3000);
+        CHECK(am_st.cur.sport[AM_SRC_PADS] == AM_PT_KEYS && am_st.cur.padport == 1 && am_st.cur.knob_ch[am.kbank][1] == 4 &&
+              am_st.cur.sch[AM_SCH_BEND] == 2 && am_rec_valid(&am_st.cur));
+        boot();
+        CHECK(am.sport[AM_SRC_PADS] == AM_PT_KEYS && am.sport[AM_SRC_KEYS] == AM_PT_KEYS && am.kch[am.kbank][1] == 4 &&
+              am.sch[AM_SCH_BEND] == 2);
+        /* a v10 record: every source BOTH, channel 1, the pads 10 (ARBI KEYS kept where PAD PORT had it) */
+        {
+            am_rec_t r = am_st.cur;
+            memset(nor, 0xFF, sizeof nor);
+            r.ver = 10;
+            memset(r.sport, 0, sizeof r.sport);
+            memset(r.sch, 0, sizeof r.sch);
+            memset(r.knob_ch, 0, sizeof r.knob_ch);
+            r.padport = 1;
+            r.seq = 90;
+            r.crc = am_crc32(&r, AM_ST_REC - 4u);
+            CHECK(am_rec_v45_valid(&r, 10u) && !am_rec_valid(&r));
+            memcpy(nor, &r, sizeof r);
+            boot();
+            CHECK(am_st.cur.ver == AM_ST_VER && am.sport[AM_SRC_KEYS] == AM_PT_BOTH && am.sport[AM_SRC_PADS] == AM_PT_KEYS &&
+                  am.sch[AM_SCH_PADS] == 9 && am.kch[0][0] == 0 && am_st.slot == -1);   /* (the crc: at the next save) */
+            r.ver = 11; r.sport[2] = 3; r.crc = am_crc32(&r, AM_ST_REC - 4u);
+            CHECK(!am_rec_valid(&r));
+        }
+        memset(am.kch, 0, sizeof am.kch);
+        memset(am.sch, 0, sizeof am.sch);
+        am.sch[AM_SCH_PADS] = 9;
+        am.sport[AM_SRC_KEYS] = am.sport[AM_SRC_BEND] = am.sport[AM_SRC_MODW] = am.sport[AM_SRC_PEDAL] = AM_PT_KEYS;
+        am.sport[AM_SRC_KNOBS] = am.sport[AM_SRC_FADERS] = am.sport[AM_SRC_PADS] = AM_PT_MIDI;
+        legacy_ports = 1;
+        /* the Mackie cable's SysEx ring (am_usbmidi.h): frames between F0 and F7, realtime ignored, broken / too long /
+         * full dropped */
+        {
+            static const uint8_t LCD[] = {0xF0, 0x00, 0x00, 0x66, 0x14, 0x12, 0x00, 'T', 0xF8, 'R', 'K', 0xF7};
+            am_mksx_r = am_mksx_w;
+            for (unsigned i = 0; i < sizeof LCD; i++) am_mk_sx_byte(LCD[i]);
+            CHECK(am_mksx_w - am_mksx_r == 1);
+            uint32_t k = am_mksx_r % AM_MKSX_N;
+            CHECK(am_mksx_len[k] == 9 && am_mksx[k][3] == 0x14 && am_mksx[k][4] == 0x12 && am_mksx[k][6] == 'T' &&
+                  am_mksx[k][7] == 'R');
+            am_mksx_r++;
+            am_mk_sx_byte(0xF0); am_mk_sx_byte(0x00); am_mk_sx_byte(0x90); am_mk_sx_byte(0xF7);   /* broken */
+            CHECK(am_mksx_w == am_mksx_r);
+            am_mk_sx_byte(0xF0);
+            for (int i = 0; i < 200; i++) am_mk_sx_byte(0x20);
+            am_mk_sx_byte(0xF7);
+            CHECK(am_mksx_w == am_mksx_r);                 /* (too long) */
+            uint32_t d0 = am_mksx_drop;
+            for (unsigned f = 0; f < AM_MKSX_N + 2u; f++) {
+                am_mk_sx_byte(0xF0); am_mk_sx_byte(0x01); am_mk_sx_byte(0xF7);
+            }
+            CHECK(am_mksx_w - am_mksx_r == AM_MKSX_N && am_mksx_drop == d0 + 2u);
+            am_mksx_r = am_mksx_w;
+        }
+        /* the port names */
+        CHECK(AM_STR4[0] == sizeof AM_STR4 && AM_STR4[1] == 3 && AM_STR4[2 + 2 * 5] == 'M' && AM_STR4[2 + 2 * 8] == 'I');
+        CHECK(AM_STR5[0] == sizeof AM_STR5 && AM_STR5[2 + 2 * 5] == 'K' && AM_STR5[2 + 2 * 8] == 'S');
+        CHECK(AM_STR6[0] == sizeof AM_STR6 && AM_STR6[2 + 2 * 5] == 'M' && AM_STR6[2 + 2 * 10] == 'E');
+        am_vq_r = am_vq_w;
+        am_vr_r = am_vr_w;
+        am_hq_r = am_hq_w;
+#undef CBL
+    }
+
+    /* 32. DAW MODE (stages 2m / 2n): Mackie Control / HUI on ARBI MACKIE, byte for byte as SFX MIDI Bridge
+     * (docs/arbi-midi/smb-handshake-feedback.md): the handshake, Arbi's layout (3 pages, transport, F1-F4), the
+     * feedback in, HUI, the screens */
+    {
+#define CBL(i) ((sent[i] >> 4) & 15u)
+#define S(...) do { static const uint8_t W_[] = {__VA_ARGS__}; CHECK(mk_is(i0, W_, sizeof W_)); } while (0)
+#define T(n) 0x90, (n), 0x7F, 0x90, (n), 0x00
+#define HSW(z, pt) 0xB0, 0x0F, (z), 0xB0, 0x2F, 0x40 | (pt), 0xB0, 0x0F, (z), 0xB0, 0x2F, (pt)
+        uint32_t i0;
+        boot();
+        am_mk.proto = AM_MK_MCU;
+        fm1_ms += 1000;
+        nsent = 0;
+        am_pers_set(AM_P_MCU);
+        CHECK(am_mk.active && !am_mk_online() && nsent == 0 && am.mkpage == 0);
+        /* the proactive Host Connection Query on ids 10 11 14 15, 100 ms on (Logic re-handshakes) */
+        i0 = nsent;
+        run_ms(100);
+        S(0xF0, 0x00, 0x00, 0x66, 0x10, 0x01, 'A', 'R', 'B', 'I', 'S', 'M', 'K', 0, 0, 0, 0, 0xF7,
+          0xF0, 0x00, 0x00, 0x66, 0x11, 0x01, 'A', 'R', 'B', 'I', 'S', 'M', 'K', 0, 0, 0, 0, 0xF7,
+          0xF0, 0x00, 0x00, 0x66, 0x14, 0x01, 'A', 'R', 'B', 'I', 'S', 'M', 'K', 0, 0, 0, 0, 0xF7,
+          0xF0, 0x00, 0x00, 0x66, 0x15, 0x01, 'A', 'R', 'B', 'I', 'S', 'M', 'K', 0, 0, 0, 0, 0xF7);
+        {
+            int bad = 0;
+            for (uint32_t i = 0; i < nsent; i++) bad += CBL(i) != AM_CBL_MACKIE;
+            CHECK(bad == 0 && (sent[0] & 15u) == 4u && (sent[5] & 15u) == 7u);   /* (CIN 4 .. 4, 7 at F7 + 2) */
+        }
+        /* Device Query -> Query (once per id per 500 ms); id 05 (HUI) not answered */
+        {
+            static const uint8_t DQ[] = {0x00, 0x00, 0x66, 0x14, 0x00}, DQ5[] = {0x00, 0x00, 0x66, 0x05, 0x00};
+            i0 = nsent;
+            mk_sx(DQ, sizeof DQ);
+            S(0xF0, 0x00, 0x00, 0x66, 0x14, 0x01, 'A', 'R', 'B', 'I', 'S', 'M', 'K', 0, 0, 0, 0, 0xF7);
+            i0 = nsent;
+            fm1_ms += 200;
+            mk_sx(DQ, sizeof DQ);
+            mk_sx(DQ5, sizeof DQ5);
+            CHECK(nsent == i0);
+            fm1_ms += 300;
+            mk_sx(DQ, sizeof DQ);
+            S(0xF0, 0x00, 0x00, 0x66, 0x14, 0x01, 'A', 'R', 'B', 'I', 'S', 'M', 'K', 0, 0, 0, 0, 0xF7);
+        }
+        /* the host's response to the zero challenge, Host Connection Reply -> Confirm + Go Online */
+        {
+            uint8_t c[4] = {0, 0, 0, 0}, r[4];
+            am_mk_response(c, r);
+            CHECK(r[0] == 0x0A && r[1] == 0x00 && r[2] == 0x00 && r[3] == 0x70);
+            static const uint8_t HR[] = {0x00, 0x00, 0x66, 0x14, 0x02, 'A', 'R', 'B', 'I', 'S', 'M', 'K', 0x0A, 0x00, 0x00, 0x70};
+            i0 = nsent;
+            mk_sx(HR, sizeof HR);
+            S(0xF0, 0x00, 0x00, 0x66, 0x14, 0x03, 'A', 'R', 'B', 'I', 'S', 'M', 'K', 0xF7,
+              0xF0, 0x00, 0x00, 0x66, 0x14, 0x0F, 0xF7);
+            CHECK(am.mkpage == 0 && am_mk.confirmed && am_mk.id == 0x14 && am_mk_online());
+        }
+        /* the buttons (every page): OCT- / + BANK, SEQ REC RECORD, PARA REWIND, FX FAST FWD, PATCH RETURN TO ZERO
+         * (MCU: OPTION held + REWIND), the extras: SEQ STOP, SCALE CYCLE, CHORD MARKER, BT UNDO, ARP SAVE, NOTE
+         * REPEAT CLICK; FADER BANK alone: nothing */
+        i0 = nsent;
+        press(AM_B_OCT_DN);
+        press(AM_B_OCT_UP);
+        press(AM_B_SEQ_REC);
+        press(AM_B_PARA);
+        press(AM_B_FX);
+        press(AM_B_PATCH);
+        press(AM_B_SEQ);
+        press(AM_B_SCALE);
+        press(AM_B_CHORD);
+        press(AM_B_BT);
+        press(AM_B_ARP);
+        press(AM_B_NOTE_REPEAT);
+        press(AM_B_FADER_BANK);
+        S(T(46), T(47), T(95), T(91), T(92), 0x90, 71, 0x7F, 0x90, 91, 0x7F, 0x90, 91, 0x00, 0x90, 71, 0x00,
+          T(93), T(86), T(84), T(81), T(80), T(89));
+        /* SEQ PLAY: PLAY, or STOP while the DAW's PLAY LED is lit */
+        i0 = nsent;
+        press(AM_B_SEQ_PLAY);
+        mk_in(0x90, 94, 0x7F);
+        press(AM_B_SEQ_PLAY);
+        S(T(94), T(93));
+        mk_in(0x90, 94, 0x00);
+        /* < >: the previous / next track selected (SMB sendSelectPrevious / NextTrack): none lit -> strip 1; the
+         * neighbour's SELECT; at the edge CHANNEL < / > then the edge strip */
+        i0 = nsent;
+        press(AM_B_LEFT);
+        S(T(0x18));
+        mk_in(0x90, 0x1B, 0x7F);                        /* strip 4 selected */
+        CHECK(am_mk_selected() == 3);
+        i0 = nsent;
+        press(AM_B_RIGHT);
+        S(T(0x1C));
+        mk_in(0x90, 0x1B, 0x00);
+        mk_in(0x90, 0x1F, 0x7F);                        /* strip 8 */
+        i0 = nsent;
+        press(AM_B_RIGHT);
+        S(T(49), T(0x1F));
+        mk_in(0x90, 0x1F, 0x00);
+        mk_in(0x90, 0x18, 0x7F);                        /* strip 1 */
+        i0 = nsent;
+        press(AM_B_LEFT);
+        S(T(48), T(0x18));
+        /* page 1 FADERS: the knobs are track faders (relative from the DAW's value; touch at the first detent,
+         * released 300 ms after the last) */
+        i0 = nsent;
+        ev(AM_EV_ENC, 2, 1);
+        S(0x90, 0x6A, 0x7F, 0xE2, 0x01, 0x01);
+        i0 = nsent;
+        run_ms(290);
+        CHECK(nsent == i0);
+        run_ms(15);
+        S(0x80, 0x6A, 0x00);
+        mk_in(0xE5, 0x00, 0x40);                        /* the DAW: strip 6 at 8192 */
+        fm1_ms += 200;
+        i0 = nsent;
+        ev(AM_EV_ENC, 5, -1);
+        S(0x90, 0x6D, 0x7F, 0xE5, 0x7F, 0x3E);
+        run_ms(320);
+        /* page 1 pads: upper MUTE (at once), lower SOLO on the release, held 400 ms REC ARM */
+        i0 = nsent;
+        ev(AM_EV_PAD, 0, 100);
+        ev(AM_EV_PAD, 0, 0);
+        ev(AM_EV_PAD, 9, 100);
+        CHECK(mk_bytes(i0, (uint8_t[8]){0}, 8) == 6);
+        fm1_ms += 100;
+        ev(AM_EV_PAD, 9, 0);
+        ev(AM_EV_PAD, 10, 100);
+        run_ms(390);
+        S(T(0x10), T(0x09));
+        run_ms(15);
+        S(T(0x10), T(0x09), 0x90, 0x02, 0x7F);
+        ev(AM_EV_PAD, 10, 0);
+        S(T(0x10), T(0x09), T(0x02));
+        /* the pad LEDs: MUTE orange, SOLO yellow, from the DAW */
+        mk_in(0x90, 0x10 + 3, 0x7F);
+        mk_in(0x90, 0x08 + 5, 0x7F);
+        run_ms(50);
+        frame();
+        CHECK(padled_rgb[3] == (255u << 16 | 110u << 8 | 0u) && padled_rgb[13] == (255u << 16 | 220u << 8 | 0u));
+        CHECK(padled_rgb[1] == ((255u / 12u) << 16 | (110u / 12u) << 8 | 0u));
+        /* page 2 V-POTS (KNOB BANK): V-Pots, SELECT (held: V-POT PUSH), ASSIGN TRACK SEND PAN EQ PLUG-IN INST FLIP
+         * GLOBAL */
+        press(AM_B_KNOB_BANK);
+        CHECK(am.mkpage == 1);
+        i0 = nsent;
+        ev(AM_EV_ENC, 0, 3);
+        ev(AM_EV_ENC, 7, -5);
+        S(0xB0, 0x10, 0x03, 0xB0, 0x17, 0x45);
+        i0 = nsent;
+        ev(AM_EV_PAD, 2, 100);
+        fm1_ms += 50;
+        ev(AM_EV_PAD, 2, 0);
+        ev(AM_EV_PAD, 3, 100);
+        run_ms(410);
+        ev(AM_EV_PAD, 3, 0);
+        for (int p = 8; p < 16; p++) { ev(AM_EV_PAD, p, 90); ev(AM_EV_PAD, p, 0); }
+        S(T(0x1A), 0x90, 0x23, 0x7F, 0x90, 0x23, 0x00, T(40), T(41), T(42), T(44), T(43), T(45), T(50), T(51));
+        mk_in(0x90, 42, 0x7F);                          /* PAN lit: its pad (10) in its colour */
+        run_ms(50);
+        frame();
+        CHECK(padled_rgb[10] == ((uint32_t)AM_PAD_RGB[10][0] << 16 | AM_PAD_RGB[10][1] << 8 | AM_PAD_RGB[10][2]));
+        CHECK(padled_rgb[0] == (40u << 16 | 120u << 8 | 255u));   /* (strip 1 selected) */
+        /* page 3 NAVIGATION: K1 JOG (CC 3C), K2 ZOOM + < >, K3 ZOOM + up / down (ZOOM tapped on and back off when
+         * it was off), K4 TRACK, K5 MARKER + < >, K6 NUDGE + < >, K7 BANK, K8 CHANNEL; pads ZOOM SCRUB MARKER CYCLE
+         * CLICK DROP REPLACE SAVE, F1-F8 */
+        press(AM_B_KNOB_BANK);
+        CHECK(am.mkpage == 2);
+        fm1_ms += 300;
+        i0 = nsent;
+        ev(AM_EV_ENC, 0, 2);
+        fm1_ms += 100;
+        ev(AM_EV_ENC, 0, -1);
+        S(0xB0, 0x3C, 0x02, 0xB0, 0x3C, 0x41);
+        CHECK(am.mkjog == -1 && am.mkjog_ms);
+        i0 = nsent;
+        ev(AM_EV_ENC, 1, 2);
+        S(T(100), T(99), T(99), T(100));
+        mk_in(0x90, 100, 0x7F);                         /* ZOOM on: no tap */
+        i0 = nsent;
+        ev(AM_EV_ENC, 1, -1);
+        ev(AM_EV_ENC, 2, -1);
+        S(T(98), T(97));
+        mk_in(0x90, 100, 0x00);
+        i0 = nsent;
+        ev(AM_EV_ENC, 3, 1);                            /* (strip 1 selected: strip 2) */
+        ev(AM_EV_ENC, 4, 1);
+        ev(AM_EV_ENC, 5, -1);
+        ev(AM_EV_ENC, 6, -1);
+        ev(AM_EV_ENC, 7, 1);
+        S(T(0x19), T(84), T(99), T(84), T(85), T(98), T(85), T(46), T(49));
+        i0 = nsent;
+        for (int p = 0; p < 16; p++) { ev(AM_EV_PAD, p, 90); ev(AM_EV_PAD, p, 0); }
+        S(T(100), T(101), T(84), T(86), T(89), T(87), T(88), T(80), T(54), T(55), T(56), T(57), T(58), T(59), T(60), T(61));
+        press(AM_B_KNOB_BANK);
+        CHECK(am.mkpage == 0);
+        /* F1: the selected track's fader, picked up; none selected: nothing */
+        mk_in(0x90, 0x18, 0x00);
+        mk_in(0x90, 0x19, 0x7F);                        /* strip 2 selected */
+        mk_in(0xE1, 0x00, 0x00);                        /* .. at 0 */
+        i0 = nsent;
+        ev(AM_EV_FADER, 0, 100);
+        CHECK(nsent == i0);
+        ev(AM_EV_FADER, 0, 2);
+        S(0x90, 0x69, 0x7F, 0xE1, 0x02, 0x02);
+        run_ms(300);
+        mk_in(0x90, 0x19, 0x00);
+        i0 = nsent;
+        ev(AM_EV_FADER, 0, 40);
+        CHECK(nsent == i0);
+        /* F4: MASTER (fader 9: E8, touch 70) */
+        i0 = nsent;
+        ev(AM_EV_FADER, 3, 127);
+        S(0x90, 0x70, 0x7F, 0xE8, 0x7F, 0x7F);
+        run_ms(260);
+        S(0x90, 0x70, 0x7F, 0xE8, 0x7F, 0x7F, 0x80, 0x70, 0x00);
+        /* F2 / F3: the selected strip's V-Pot in SEND (slot 1 / 2: SEND tapped once / twice), the assign lit before
+         * tapped back 500 ms on; the first reading only a reference */
+        mk_in(0x90, 0x19, 0x7F);                        /* strip 2 selected, PAN lit */
+        i0 = nsent;
+        ev(AM_EV_FADER, 1, 60);
+        CHECK(nsent == i0);
+        ev(AM_EV_FADER, 1, 63);
+        S(T(41), 0xB0, 0x11, 0x03);
+        CHECK(am.mksend == 1);
+        run_ms(510);
+        S(T(41), 0xB0, 0x11, 0x03, T(42));
+        CHECK(am.mksend == 0);
+        i0 = nsent;
+        ev(AM_EV_FADER, 2, 70);
+        ev(AM_EV_FADER, 2, 68);
+        S(T(41), T(41), 0xB0, 0x11, 0x42);
+        run_ms(510);
+        /* the keybed, wheels, pedal: MIDI on ARBI KEYS, nothing on ARBI MACKIE */
+        nsent = 0;
+        ev(AM_EV_KEY, 12, 100);
+        ev(AM_EV_KEY, 12, 0);
+        ev(AM_EV_BEND, 0, 500);
+        ev(AM_EV_MODW, 0, 30);
+        am.dped = AM_DP_OFF;                            /* (stage 2s: the DAW pedal OFF: CC 64) */
+        ev(AM_EV_PEDAL, 0, 1);
+        ev(AM_EV_PEDAL, 0, 0);
+        am.dped = AM_DP_PLAYSTOP;
+        {
+            int bad = 0;
+            for (uint32_t i = 0; i < nsent; i++) bad += CBL(i) != AM_CBL_KEYS;
+            CHECK(nsent == 6 && bad == 0 && ((sent[0] >> 8) & 0xFFu) == 0x90u && ((sent[0] >> 16) & 127u) == 60u);
+        }
+        /* feedback: the button LEDs (PLAY, REC, blink: velocity 01), rings, meters (SMB's fall), overload */
+        mk_in(0x90, 94, 0x7F);
+        mk_in(0x90, 95, 0x01);
+        run_ms(50);
+        CHECK(fm1_led[AM_B_SEQ_PLAY] == 1 && fm1_led[AM_B_SEQ_REC] == 1 && fm1_led[AM_B_SEQ] == 0);
+        CHECK(am_mk_blink_fn(AM_MKF_REC) && !am_mk_blink_fn(AM_MKF_PLAY));
+        mk_in(0x80, 94, 0x40);
+        mk_in(0x90, 95, 0x00);
+        run_ms(50);
+        CHECK(fm1_led[AM_B_SEQ_PLAY] == 0 && fm1_led[AM_B_SEQ_REC] == 0 && !am_mk_blink_fn(AM_MKF_REC));
+        mk_in(0xB0, 0x30, 0x16);
+        mk_in(0xB0, 0x31, 0x2B);
+        mk_in(0xB0, 0x33, 0x44);
+        CHECK(am_mk.ring[0] == 0x16 && am_mk.ring[1] == 0x2B && am_mk.ring[3] == 0x44);
+        mk_in(0xD0, 0x2C, 0x00);
+        CHECK(am_mk.vu[2] == 12 && am_mk_vu_shown(2) == 1000);
+        run_ms(300);
+        CHECK(am_mk_vu_shown(2) == 1000);
+        run_ms(100);
+        CHECK(am_mk_vu_shown(2) == 940);
+        mk_in(0xD0, 0x0E, 0x00);
+        CHECK(am_mk.over == 1);
+        mk_in(0xD0, 0x0F, 0x00);
+        CHECK(am_mk.over == 0);
+        /* the LCD, the timecode, the assignment */
+        {
+            static const uint8_t L0[] = {0x00, 0x00, 0x66, 0x14, 0x12, 0x00, 'K', 'i', 'c', 'k', ' ', ' ', ' ', 'S', 'n',
+                                         'a', 'r', 'e', ' ', ' ', 'B', 'a', 's', 's', ' ', ' ', ' ', 'V', 'o', 'x', 0x01,
+                                         ' ', ' ', ' ', 'G', 't', 'r', ' ', ' ', ' ', ' ', 'K', 'e', 'y', 's', ' ', ' ',
+                                         ' ', 'P', 'a', 'd', ' ', ' ', ' ', ' ', 'F', 'X', ' ', 'B', 'u', 's', ' '};
+            static const uint8_t L1[] = {0x00, 0x00, 0x66, 0x14, 0x12, 56, ' ', '-', '6', '.', '0', ' ', ' ', ' ', 'P',
+                                         '<', '2', '0', ' ', ' ', ' ', ' ', '0', '.', '0', ' ', ' ', '+', '3', '.', '5'};
+            mk_sx(L0, sizeof L0);
+            mk_sx(L1, sizeof L1);
+            CHECK(memcmp(am_mk.lcd, "Kick   Snare  Bass   Vox ", 25) == 0 && memcmp(am_mk.lcd + 56, " -6.0  ", 7) == 0);
+        }
+        for (int i = 9; i >= 0; i--)
+            mk_in(0xB0, (uint8_t)(0x40 + i), (uint8_t)((10 - i) % 10));
+        {
+            char t[24];
+            am_mk_timecode(t);
+            CHECK(strcmp(t, "1234:56:78:90") == 0);
+            mk_in(0xB0, 0x47, 0x40 | 3);
+            mk_in(0xB0, 0x44, 0x40 | 6);
+            am_mk_timecode(t);
+            CHECK(strcmp(t, "123:456:7890") == 0);
+            mk_in(0xB0, 0x49, 0x3F);
+            mk_in(0xB0, 0x48, 0x7F);
+            am_mk_timecode(t);
+            CHECK(strcmp(t, "3:456:7890") == 0);
+            mk_in(0xB0, 0x4B, 0x10);
+            mk_in(0xB0, 0x4A, 0x0E);
+            CHECK(am_mk.asgn[1] == 'P' && am_mk.asgn[0] == 'N');
+            /* bars / beats: "  5. 2. 3.000" (dots on 7, 5, 3): the ruler's position 4 bars + 1 beat + 2 16ths */
+            static const uint8_t TC[10] = {0x00, 0x00, 0x00, 0x40 | 3, 0x00, 0x40 | 2, 0x00, 0x40 | 5, 0x20, 0x20};
+            for (int i = 0; i < 10; i++) mk_in(0xB0, (uint8_t)(0x40 + i), TC[i]);
+            mk_in(0x90, 0x72, 0x7F);                    /* BEATS */
+            am_mk_timecode(t);
+            int sm;
+            CHECK(strcmp(t, "5:02:03:000") == 0 && am_mk_pos16(&sm) == (4 * 4 + 1) * 16 + 2 * 4 + 16 && !sm);
+        }
+        mk_in(0xD0, 0x2C, 0x00);
+        mk_in(0xD0, 0x09, 0x00);
+        mk_in(0xD0, 0x57, 0x00);
+        mk_in(0xE1, 0x00, 0x60);
+        mk_in(0xE4, 0x00, 0x30);
+        mk_in(0x90, 0x10 + 3, 0x7F);
+        mk_in(0x90, 0x08 + 5, 0x7F);
+        mk_in(0x90, 0x00 + 6, 0x7F);
+        mk_in(0x90, 94, 0x7F);                          /* playing, cycle on */
+        mk_in(0x90, 86, 0x7F);
+        am.mkpage = 0;
+        redraw();
+        dump("daw_p1_faders");
+        am.mkpage = 1;
+        redraw();
+        dump("daw_p2_vpots");
+        am.mkpage = 2;
+        mk_in(0x90, 101, 0x7F);                         /* SCRUB on */
+        fm1_ms += 600;
+        ev(AM_EV_ENC, 0, 3);
+        am.mkflash = AM_MKF_PLAY + 1; am.mkflash_ms = fm1_ms | 1u;
+        redraw();
+        dump("daw_p3_nav");
+        am.mkpage = 0;
+        run_ms(700);
+        mk_in(0x90, 94, 0x00);
+        mk_in(0x90, 86, 0x00);
+        mk_in(0x90, 101, 0x00);
+        /* GLOBE + FADER BANK: HUI (one protocol at a time; kept); a touch held released first */
+        ev(AM_EV_FADER, 3, 10);
+        i0 = nsent;
+        ev(AM_EV_BTN, AM_B_GLOBE, 1);
+        ev(AM_EV_BTN, AM_B_FADER_BANK, 1);
+        ev(AM_EV_BTN, AM_B_FADER_BANK, 0);
+        ev(AM_EV_BTN, AM_B_GLOBE, 0);
+        S(0x80, 0x70, 0x00);
+        CHECK(am_mk.proto == AM_MK_HUI && !am_mk_online() && am_mk.lcd[0] == ' ');
+        run_ms(3100);
+        CHECK(am_st.cur.mkproto == 1);
+        CHECK(nsent == i0 + 1);                         /* (no MCU queries in HUI) */
+        /* HUI ping: 90 00 00 (Cubase) / 80 00 xx (Pro Tools) -> 90 00 7F */
+        i0 = nsent;
+        mk_in(0x90, 0x00, 0x00);
+        mk_in(0x80, 0x00, 0x05);
+        S(0x90, 0x00, 0x7F, 0x90, 0x00, 0x7F);
+        CHECK(am_mk_online() && am_mk.n_ping == 2);
+        /* HUI out: switches (CC 0F zone, 2F 40|port / port): PLAY, RETURN TO ZERO (its own), BANK <, < (strip 1's
+         * SELECT); FX FLIP not in HUI */
+        i0 = nsent;
+        press(AM_B_SEQ_PLAY);
+        press(AM_B_PATCH);
+        press(AM_B_OCT_DN);
+        press(AM_B_LEFT);
+        press(AM_B_NOTE_REPEAT);                        /* (CLICK: none in HUI) */
+        S(HSW(0x0E, 4), HSW(0x0F, 0), HSW(0x0A, 1), HSW(0x00, 1));
+        /* page 1: a knob fader (touch zone s port 0, CC s MSB + 20+s LSB, released 300 ms on); pads MUTE / SOLO;
+         * F4 / F2: none in HUI */
+        i0 = nsent;
+        ev(AM_EV_ENC, 0, 1);
+        S(0xB0, 0x0F, 0x00, 0xB0, 0x2F, 0x40, 0xB0, 0x00, 0x01, 0xB0, 0x20, 0x01);
+        i0 = nsent;
+        run_ms(305);
+        S(0xB0, 0x0F, 0x00, 0xB0, 0x2F, 0x00);
+        i0 = nsent;
+        ev(AM_EV_FADER, 3, 100);
+        ev(AM_EV_FADER, 1, 10);
+        ev(AM_EV_FADER, 1, 20);
+        ev(AM_EV_PAD, 1, 100);
+        ev(AM_EV_PAD, 1, 0);
+        ev(AM_EV_PAD, 12, 100);
+        ev(AM_EV_PAD, 12, 0);
+        S(HSW(0x01, 2), HSW(0x04, 3));
+        /* page 2: V-Pots CC 40+n (40|n CW); assign row on zone 0B; page 3: jog CC 0D, ZOOM = the cursor MODE key,
+         * F1-F8 zone 1B; MARKER / NUDGE knobs: none in HUI */
+        press(AM_B_KNOB_BANK);
+        i0 = nsent;
+        ev(AM_EV_ENC, 1, 2);
+        ev(AM_EV_ENC, 1, -2);
+        ev(AM_EV_PAD, 8, 100);
+        ev(AM_EV_PAD, 8, 0);
+        ev(AM_EV_PAD, 9, 100);
+        ev(AM_EV_PAD, 9, 0);
+        S(0xB0, 0x41, 0x42, 0xB0, 0x41, 0x02, HSW(0x0B, 1), HSW(0x0B, 7));
+        press(AM_B_KNOB_BANK);
+        fm1_ms += 300;
+        i0 = nsent;
+        ev(AM_EV_ENC, 0, 1);
+        fm1_ms += 300;
+        ev(AM_EV_ENC, 0, -2);
+        ev(AM_EV_ENC, 4, 1);
+        ev(AM_EV_ENC, 5, 1);
+        ev(AM_EV_PAD, 0, 100);
+        ev(AM_EV_PAD, 0, 0);
+        ev(AM_EV_PAD, 8, 100);
+        ev(AM_EV_PAD, 8, 0);
+        S(0xB0, 0x0D, 0x01, 0xB0, 0x0D, 0x42, HSW(0x0D, 2), HSW(0x1B, 0));
+        press(AM_B_KNOB_BANK);
+        run_ms(400);
+        /* HUI in: LEDs (CC 0C zone, 2C 40|port), faders (CC n, 20+n), rings (CC 10+n), meters (A0), display SysEx */
+        mk_in(0x90, 0x00, 0x00);
+        mk_in(0xB0, 0x0C, 0x0E);
+        mk_in(0xB0, 0x2C, 0x44);                        /* PLAY on */
+        mk_in(0xB0, 0x0C, 0x01);
+        mk_in(0xB0, 0x2C, 0x42);                        /* MUTE 2 on */
+        mk_in(0xB0, 0x01, 0x40);
+        mk_in(0xB0, 0x21, 0x00);
+        mk_in(0xB0, 0x12, 0x06);
+        mk_in(0xA0, 0x03, 0x0C);
+        {
+            static const uint8_t D10[] = {0x00, 0x00, 0x66, 0x05, 0x00, 0x10, 0x02, 'V', 'o', 'x', ' '};
+            static const uint8_t D11[] = {0x00, 0x00, 0x66, 0x05, 0x00, 0x11, 0x05, 0x04, 0x13, 0x02, 0x01};
+            static const uint8_t D10L[] = {0x00, 0x00, 0x66, 0x05, 0x10, 0x00, 'K', 'i', 'c', 'k'};   /* (no sub-ID 00) */
+            static const uint8_t D11D[] = {0x00, 0x00, 0x66, 0x05, 0x00, 0x11, 0x30, 0x02, 0x01};    /* (30: a dot alone) */
+            mk_sx(D10, sizeof D10);
+            mk_sx(D11D, sizeof D11D);
+            CHECK(strcmp(am_mk.htime, "12.") == 0);
+            mk_sx(D11, sizeof D11);
+            mk_sx(D10L, sizeof D10L);
+            CHECK(memcmp(am_mk.hdisp[2], "Vox ", 4) == 0 && memcmp(am_mk.hdisp[0], "Kick", 4) == 0);
+            CHECK(strcmp(am_mk.htime, "123.45") == 0);
+        }
+        run_ms(50);
+        frame();
+        CHECK(fm1_led[AM_B_SEQ_PLAY] == 1 && am_mk.fader[1] == 8192 && am_mk.ring[2] == 6 && am_mk.vu[3] == 12);
+        CHECK(padled_rgb[1] == (255u << 16 | 110u << 8 | 0u));
+        mk_in(0xB0, 0x0C, 0x0E);
+        mk_in(0xB0, 0x2C, 0x04);
+        run_ms(20);
+        CHECK(fm1_led[AM_B_SEQ_PLAY] == 0);
+        mk_in(0xB0, 0x0C, 0x0E);
+        mk_in(0xB0, 0x2C, 0x44);
+        mk_in(0x90, 0x00, 0x00);
+        redraw();
+        dump("daw_hui");
+        /* no ping for 3 s: offline, the LEDs cleared */
+        run_ms(3100);
+        CHECK(!am_mk_online() && am_mk.hled[0x0E] == 0 && am_mk.hled[1] == 0);
+        run_ms(20);
+        CHECK(fm1_led[AM_B_SEQ_PLAY] == 0);
+        {
+            static const uint8_t DQ[] = {0x00, 0x00, 0x66, 0x14, 0x00};
+            i0 = nsent;
+            mk_sx(DQ, sizeof DQ);
+            CHECK(nsent == i0);
+        }
+        /* kept: HUI after a restart; GLOBE + KNOB BANK leaves DAW MODE: a pad held let go, the adapter stops, the
+         * LEDs off, ARBI MACKIE ignored */
+        boot();
+        CHECK(am_mk.proto == AM_MK_HUI);
+        am_pers_set(AM_P_MCU);
+        mk_in(0x90, 0x00, 0x00);
+        CHECK(am_mk_online());
+        fm1_led[AM_B_SEQ] = 1;
+        ev(AM_EV_PAD, 0, 100);
+        i0 = nsent;
+        ev(AM_EV_BTN, AM_B_GLOBE, 1);
+        ev(AM_EV_BTN, AM_B_KNOB_BANK, 1);
+        ev(AM_EV_BTN, AM_B_KNOB_BANK, 0);
+        ev(AM_EV_BTN, AM_B_GLOBE, 0);
+        S(0xB0, 0x0F, 0x00, 0xB0, 0x2F, 0x02);          /* (MUTE 1's release) */
+        CHECK(am.pers != AM_P_MCU && !am_mk.active && fm1_led[AM_B_SEQ] == 0 && am.mkpad[0] == 0);
+        i0 = nsent;
+        mk_in(0x90, 0x00, 0x00);
+        CHECK(nsent == i0);
+        am_mk.proto = AM_MK_MCU;
+        am_vq_r = am_vq_w;
+        am_vr_r = am_vr_w;
+        am_hq_r = am_hq_w;
+#undef HSW
+#undef T
+#undef S
+#undef CBL
+    }
+
+    /* 33. the play buttons (stage 2o, MIDI CTRL: ARP, NOTE REPEAT, SCALE, CHORD; tapped on / off, held their page); chords (types, DIATONIC, inversion, voicing), their feel
+     * (strum, humanize), the arpeggiator (patterns, rate, gate, octaves, latch) on its own tempo and on MIDI clock;
+     * every note started ended, whatever changed meanwhile; the pads in CHORD; record v10; the editor's part 3 */
+    {
+        am_kb_t kb;
+        am_kx_t x;
+        uint8_t c[AM_KX_NOTES], q[AM_ARP_SEQ];
+        uint16_t d[AM_KX_NOTES];
+        int8_t dv[AM_KX_NOTES];
+        uint32_t n, rs = 7;
+#define NOTES(...) (sizeof((uint8_t[]){__VA_ARGS__}))
+#define HAS(arr, cnt, ...) (cnt == NOTES(__VA_ARGS__) && !memcmp(arr, (uint8_t[]){__VA_ARGS__}, cnt))
+        am_kb_defaults(&kb);
+        am_kx_defaults(&x);
+        CHECK(am_kx_ok(&x) && x.on == 0 && x.ctype == AM_CT_DIA && x.rate == AM_RT_16 && x.gate == 50 &&
+              x.aoct == 1 && x.bpm == 120 && x.strum == 25 && sizeof(am_kx_t) == 16u && AM_ST_VER == 12u);
+        /* the chord types on C4 (60) */
+        x.ctype = AM_CT_MAJ;  n = am_kx_chord(&kb, &x, 60, c); CHECK(HAS(c, n, 60, 64, 67));
+        x.ctype = AM_CT_MIN;  n = am_kx_chord(&kb, &x, 60, c); CHECK(HAS(c, n, 60, 63, 67));
+        x.ctype = AM_CT_DIM;  n = am_kx_chord(&kb, &x, 60, c); CHECK(HAS(c, n, 60, 63, 66));
+        x.ctype = AM_CT_AUG;  n = am_kx_chord(&kb, &x, 60, c); CHECK(HAS(c, n, 60, 64, 68));
+        x.ctype = AM_CT_SUS2; n = am_kx_chord(&kb, &x, 60, c); CHECK(HAS(c, n, 60, 62, 67));
+        x.ctype = AM_CT_SUS4; n = am_kx_chord(&kb, &x, 60, c); CHECK(HAS(c, n, 60, 65, 67));
+        x.ctype = AM_CT_7;    n = am_kx_chord(&kb, &x, 60, c); CHECK(HAS(c, n, 60, 64, 67, 70));
+        x.ctype = AM_CT_MAJ7; n = am_kx_chord(&kb, &x, 60, c); CHECK(HAS(c, n, 60, 64, 67, 71));
+        x.ctype = AM_CT_MIN7; n = am_kx_chord(&kb, &x, 60, c); CHECK(HAS(c, n, 60, 63, 67, 70));
+        x.ctype = AM_CT_DIA;  n = am_kx_chord(&kb, &x, 60, c); CHECK(HAS(c, n, 60, 64, 67));   /* (no scale: MAJ) */
+        /* inversions, voicings */
+        x.ctype = AM_CT_MAJ; x.inv = 1; n = am_kx_chord(&kb, &x, 60, c); CHECK(HAS(c, n, 64, 67, 72));
+        x.inv = 2; n = am_kx_chord(&kb, &x, 60, c); CHECK(HAS(c, n, 67, 72, 76));
+        x.inv = 3; n = am_kx_chord(&kb, &x, 60, c); CHECK(HAS(c, n, 67, 72, 76));   /* (a triad: 2 at most) */
+        x.ctype = AM_CT_MAJ7; n = am_kx_chord(&kb, &x, 60, c); CHECK(HAS(c, n, 71, 72, 76, 79));
+        x.inv = 0; x.voicing = AM_VO_DROP2; n = am_kx_chord(&kb, &x, 60, c); CHECK(HAS(c, n, 55, 60, 64, 71));
+        x.ctype = AM_CT_MAJ; x.voicing = AM_VO_OPEN; n = am_kx_chord(&kb, &x, 60, c); CHECK(HAS(c, n, 60, 67, 76));
+        x.voicing = AM_VO_CLOSE;
+        n = am_kx_chord(&kb, &x, 125, c); CHECK(HAS(c, n, 125));   /* (above 127: left out) */
+        CHECK(am_kx_chord(&kb, &x, -1, c) == 0 && am_kx_chord(&kb, &x, 128, c) == 0);
+        /* DIATONIC in C major / A minor: the scale's own triads */
+        kb.scale = AM_SC_MAJ; kb.root = 0; x.ctype = AM_CT_DIA;
+        n = am_kx_chord(&kb, &x, 62, c); CHECK(HAS(c, n, 62, 65, 69));       /* Dm */
+        n = am_kx_chord(&kb, &x, 71, c); CHECK(HAS(c, n, 71, 74, 77));       /* Bdim */
+        n = am_kx_chord(&kb, &x, 67, c); CHECK(HAS(c, n, 67, 71, 74));       /* G */
+        kb.scale = AM_SC_NMIN; kb.root = 9;
+        n = am_kx_chord(&kb, &x, 64, c); CHECK(HAS(c, n, 64, 67, 71));       /* Em */
+        n = am_kx_chord(&kb, &x, 60, c); CHECK(HAS(c, n, 60, 64, 67));       /* C */
+        x.ctype = AM_CT_MIN7;                                                 /* (a type wins over the scale) */
+        n = am_kx_chord(&kb, &x, 60, c); CHECK(HAS(c, n, 60, 63, 67, 70));
+        /* the feel: strum times, ALT, HARP, humanize's bounds */
+        x.ctype = AM_CT_MAJ; x.strum = 25;
+        n = am_kx_chord(&kb, &x, 60, c);
+        x.feel = AM_FL_BLOCK; n = am_kx_feel(&x, c, 3, 0, &rs, d, dv); CHECK(n == 3 && d[0] == 0 && d[1] == 0 && d[2] == 0);
+        x.feel = AM_FL_UP; am_kx_feel(&x, c, 3, 0, &rs, d, dv); CHECK(d[0] == 0 && d[1] == 25 && d[2] == 50);
+        x.feel = AM_FL_DOWN; am_kx_feel(&x, c, 3, 0, &rs, d, dv); CHECK(d[0] == 50 && d[1] == 25 && d[2] == 0);
+        x.feel = AM_FL_UPSLOW; am_kx_feel(&x, c, 3, 0, &rs, d, dv); CHECK(d[0] == 0 && d[1] == 75 && d[2] == 150);
+        x.feel = AM_FL_ALT; am_kx_feel(&x, c, 3, 0, &rs, d, dv); CHECK(d[2] == 50);
+        am_kx_feel(&x, c, 3, 1, &rs, d, dv); CHECK(d[0] == 50 && d[2] == 0);
+        x.feel = AM_FL_HARP; n = am_kx_feel(&x, c, 3, 0, &rs, d, dv);
+        CHECK(HAS(c, n, 60, 64, 67, 72, 76, 79) && d[1] == 37 && d[5] == 185);
+        {
+            int bad = 0;
+            for (int t = 0; t < 400; t++) {
+                n = am_kx_chord(&kb, &x, 60, c);
+                x.feel = t & 1 ? AM_FL_HUMH : AM_FL_HUML;
+                n = am_kx_feel(&x, c, n, 0, &rs, d, dv);
+                for (uint32_t i = 0; i < n; i++)
+                    bad += d[i] > (t & 1 ? 40 : 15) || dv[i] > (t & 1 ? 20 : 8) || dv[i] < (t & 1 ? -20 : -8);
+            }
+            CHECK(bad == 0);
+        }
+        /* the arp's orders */
+        {
+            const uint8_t pool[3] = {64, 60, 67}, dup[3] = {60, 60, 64};
+            n = am_arp_seq(AM_AR_UP, pool, 3, 1, q);     CHECK(HAS(q, n, 60, 64, 67));
+            n = am_arp_seq(AM_AR_DOWN, pool, 3, 1, q);   CHECK(HAS(q, n, 67, 64, 60));
+            n = am_arp_seq(AM_AR_UPDOWN, pool, 3, 1, q); CHECK(HAS(q, n, 60, 64, 67, 64));
+            n = am_arp_seq(AM_AR_PLAYED, pool, 3, 1, q); CHECK(HAS(q, n, 64, 60, 67));
+            n = am_arp_seq(AM_AR_UP, pool, 3, 2, q);     CHECK(HAS(q, n, 60, 64, 67, 72, 76, 79));
+            n = am_arp_seq(AM_AR_UPDOWN, pool, 3, 2, q); CHECK(n == 10 && q[5] == 79 && q[6] == 76 && q[9] == 64);
+            n = am_arp_seq(AM_AR_UP, dup, 3, 1, q);      CHECK(HAS(q, n, 60, 64));
+            n = am_arp_seq(AM_AR_UPDOWN, dup, 2, 1, q);  CHECK(HAS(q, n, 60));
+            CHECK(am_arp_step_us(AM_RT_16, 120) == 125000u && am_arp_step_us(AM_RT_4, 60) == 1000000u &&
+                  am_arp_step_us(AM_RT_8T, 120) == 166666u);
+        }
+    }
+    {
+        uint8_t in[3] = {0xF8, 0, 0}, q[AM_ARP_SEQ];
+        int ons, offs;
+#define KEY(k, v) ev(AM_EV_KEY, (k), (v))
+#define HOLD(b) do { ev(AM_EV_BTN, (b), 1); run_ms(520); ev(AM_EV_BTN, (b), 0); } while (0)
+#define ST(i) ((sent[i] >> 8) & 0xFFu)
+#define D1(i) ((sent[i] >> 16) & 0x7Fu)
+#define D2(i) ((sent[i] >> 24) & 0x7Fu)
+#define COUNT_NOTES(from)                                                                                              \
+        do {                                                                                                           \
+            ons = offs = 0;                                                                                            \
+            for (uint32_t i_ = (from); i_ < nsent; i_++) {                                                              \
+                if ((ST(i_) & 0xF0u) == 0x90u && D2(i_)) ons++;                                                         \
+                if ((ST(i_) & 0xF0u) == 0x80u || ((ST(i_) & 0xF0u) == 0x90u && !D2(i_))) offs++;                       \
+            }                                                                                                          \
+        } while (0)
+/* every note-on matched by one note-off of the same note and channel, none left (sounding: none held) */
+#define BALANCED(from) bal_ok(from)
+        boot();
+        am_pers_set(AM_P_DUMB);
+        am_page_to(AM_PG_KNOBS);
+        am.oct = 0;
+        fm1_ms += 1000;
+        CHECK(am.kx.on == 0 && am_st.cur.kx.bpm == 120);
+        /* the four play buttons: tapped on / off (their LED: am_leds); held 500 ms their page; tapped there, or
+         * GLOBE: back */
+        press(AM_B_ARP);
+        CHECK((am.kx.on & AM_KXO_ARP) && am.page == AM_PG_KNOBS && !strcmp(am.msg, "ARP ON"));
+        press(AM_B_ARP);
+        CHECK(!(am.kx.on & AM_KXO_ARP));
+        press(AM_B_NOTE_REPEAT);
+        CHECK(am.kx.on == AM_KXO_RPT);
+        press(AM_B_NOTE_REPEAT);
+        press(AM_B_CHORD);
+        CHECK(am.kx.on == AM_KXO_CHORD);
+        press(AM_B_CHORD);
+        CHECK(am.kb.scale == AM_SC_CHROM);
+        press(AM_B_SCALE);                              /* (CHROMATIC -> the last scale: MAJOR at first) */
+        CHECK(am.kb.scale == AM_SC_MAJ && !strcmp(am.msg, "SCALE ON"));
+        am.kb.scale = AM_SC_DOR;
+        press(AM_B_SCALE);
+        CHECK(am.kb.scale == AM_SC_CHROM && am.kx.lscale == AM_SC_DOR);
+        press(AM_B_SCALE);
+        CHECK(am.kb.scale == AM_SC_DOR);
+        press(AM_B_SCALE);
+        HOLD(AM_B_ARP);
+        CHECK(am.page == AM_PG_KEYS && am.kxpage == AM_KXP_ARP && am.kxret == AM_PG_KNOBS && !am.kx.on);
+        press(AM_B_ARP);
+        CHECK(am.page == AM_PG_KNOBS && !am.kx.on);
+        press(AM_B_FADER_BANK);
+        HOLD(AM_B_NOTE_REPEAT);
+        CHECK(am.page == AM_PG_KEYS && am.kxpage == AM_KXP_RPT && am.kxret == AM_PG_FADERS);
+        HOLD(AM_B_CHORD);                               /* (another held there: its page, the way back kept) */
+        CHECK(am.kxpage == AM_KXP_CHORD && am.kxret == AM_PG_FADERS);
+        press(AM_B_ARP);                                /* (another tapped there: its function) */
+        CHECK(am.kx.on == AM_KXO_ARP && am.page == AM_PG_KEYS);
+        press(AM_B_ARP);
+        press(AM_B_GLOBE);
+        CHECK(am.page == AM_PG_FADERS);
+        press(AM_B_KNOB_BANK);
+        /* ARP page knobs */
+        HOLD(AM_B_ARP);
+        fm1_ms += 300; ev(AM_EV_ENC, 0, 1); ev(AM_EV_ENC, 1, 1); ev(AM_EV_ENC, 2, -2); ev(AM_EV_ENC, 3, 5);
+        ev(AM_EV_ENC, 4, 1);
+        CHECK(am.kx.arp == AM_AR_DOWN && am.kx.rate == AM_RT_32 && am.kx.gate == 40 && am.kx.aoct == 4 && am.kx.latch);
+        fm1_ms += 300; ev(AM_EV_ENC, 0, -1); ev(AM_EV_ENC, 1, -1); ev(AM_EV_ENC, 2, 2); ev(AM_EV_ENC, 3, -5);
+        ev(AM_EV_ENC, 4, -1);
+        fm1_ms += 300; ev(AM_EV_ENC, 5, 1);
+        CHECK(am.kx.bpm == 121);
+        fm1_ms += 300; ev(AM_EV_ENC, 5, -1);
+        am.kx.on = AM_KXO_ARP;                          /* (the page shows it on) */
+        redraw();
+        dump("play_arp_page");
+        am.kx.on = 0;
+        press(AM_B_ARP);                                /* (tapped on its page: back) */
+        CHECK(am.page == AM_PG_KNOBS && !am.kx.on);
+        /* REPEAT page */
+        HOLD(AM_B_NOTE_REPEAT);
+        fm1_ms += 300; ev(AM_EV_ENC, 0, -1); ev(AM_EV_ENC, 1, 2);
+        CHECK(am.kx.rrate == AM_RT_8 && am.kx.rgate == 60);
+        fm1_ms += 300; ev(AM_EV_ENC, 0, 1); ev(AM_EV_ENC, 1, -2);
+        redraw();
+        dump("play_repeat_page");
+        /* SCALE page: root, scale, mode, transpose, the curves' presets, the channel; SEQ REC the curve view */
+        HOLD(AM_B_SCALE);
+        CHECK(am.kxpage == AM_KXP_SCALE);
+        fm1_ms += 300; ev(AM_EV_ENC, 0, 2); ev(AM_EV_ENC, 1, 5); ev(AM_EV_ENC, 2, 1); ev(AM_EV_ENC, 3, 3);
+        CHECK(am.kb.root == 2 && am.kb.scale == AM_SC_DOR && am.kx.lscale == AM_SC_DOR && am.kb.mode == AM_KBM_MAP &&
+              am.kb.trans == 3);
+        fm1_ms += 300; ev(AM_EV_ENC, 4, 2); ev(AM_EV_ENC, 5, 4); ev(AM_EV_ENC, 6, 1);
+        CHECK(am.kb.vc[0][0] == AM_VC_HARD && am.kb.vc[1][0] == AM_VC_CUSTOM && am.kb.vc[1][3] == 43 && am.kb.ch == 1);
+        {
+            char b[40];
+            str_cpy(b, "x", sizeof b);
+            am_kx_label(b, sizeof b, 0);
+            CHECK(!strcmp(b, "x"));                     /* (nothing on: the scale's own label stays) */
+        }
+        redraw();
+        dump("play_scale_page");
+        press(AM_B_SEQ_REC);
+        CHECK(am.gcurve == 1 && !am.learn);
+        press(AM_B_RIGHT);
+        CHECK(am.gcurve == 2);
+        redraw();
+        dump("play_scale_padcurve");
+        press(AM_B_SEQ_REC);
+        CHECK(am.gcurve == 0 && am.page == AM_PG_KEYS);
+        fm1_ms += 300; ev(AM_EV_ENC, 2, -1); ev(AM_EV_ENC, 3, -3); ev(AM_EV_ENC, 6, -1);
+        am.kb.vc[0][0] = AM_VC_LINEAR; am.kb.vc[1][0] = AM_VC_LINEAR;
+        fm1_ms += 300; ev(AM_EV_ENC, 0, -2);
+        press(AM_B_SCALE);                              /* (on its page: back) */
+        CHECK(am.page == AM_PG_KNOBS && am.kb.scale == AM_SC_DOR);
+        press(AM_B_SCALE);                              /* scale off for the chord tests */
+        /* CHORD page */
+        HOLD(AM_B_CHORD);
+        fm1_ms += 300; ev(AM_EV_ENC, 0, 1); ev(AM_EV_ENC, 2, 1); ev(AM_EV_ENC, 3, 2); ev(AM_EV_ENC, 4, 1);
+        CHECK(am.kx.ctype == AM_CT_MAJ && am.kx.inv == 1 && am.kx.voicing == AM_VO_DROP2 && am.kx.strum == 30);
+        fm1_ms += 300; ev(AM_EV_ENC, 2, -1); ev(AM_EV_ENC, 3, -2); ev(AM_EV_ENC, 4, -1);
+        press(AM_B_CHORD);                              /* (tapped on its page: back, still off) */
+        CHECK(am.page == AM_PG_KNOBS && !am.kx.on);
+        press(AM_B_CHORD);                              /* on */
+        run_ms(3100);
+        CHECK(am_st.cur.ver == AM_ST_VER && am_st.cur.kx.on == AM_KXO_CHORD && am_st.cur.kx.ctype == AM_CT_MAJ &&
+              am_rec_valid(&am_st.cur));
+        HOLD(AM_B_CHORD);
+        redraw();
+        dump("play_chord_page");
+        press(AM_B_GLOBE);
+        /* CHORD, BLOCK: 3 notes at once on ARBI KEYS, ended at the release */
+        am.kx.feel = AM_FL_BLOCK;
+        nsent = 0;
+        KEY(12, 100);
+        CHECK(nsent == 0);                              /* (started by the poll) */
+        run_ms(5);
+        CHECK(nsent == 3 && ST(0) == 0x90 && D1(0) == 60 && D1(1) == 64 && D1(2) == 67 && D2(0) == 100 &&
+              ((sent[0] >> 4) & 15u) == AM_CBL_KEYS);
+        {
+            char b[40] = "";
+            am_held_chord(b);
+            CHECK(!strcmp(b, "C"));
+            am_kx_label(b, sizeof b, 0);
+            CHECK(!strcmp(b, "C BLOCK"));
+        }
+        redraw();
+        dump("play_chord_held");
+        KEY(12, 0);
+        CHECK(nsent == 6 && D1(3) == 60 && D1(4) == 64 && D1(5) == 67 && (ST(3) & 0xF0u) == 0x80u);
+        /* STRUM UP: 25 ms apart; let go at 30 ms: the third never starts */
+        am.kx.feel = AM_FL_UP;
+        nsent = 0;
+        KEY(14, 90);                                    /* D: D F# A */
+        run_ms(5);
+        CHECK(nsent == 1 && D1(0) == 62);
+        run_ms(15);
+        CHECK(nsent == 1);                              /* (20 ms: not yet) */
+        run_ms(5);
+        CHECK(nsent == 2 && D1(1) == 66);
+        KEY(14, 0);
+        run_ms(100);
+        CHECK(BALANCED(0) && nsent == 4);
+        /* STRUM DOWN high to low; HUMANIZE: every note ended */
+        am.kx.feel = AM_FL_DOWN;
+        nsent = 0;
+        KEY(12, 100); run_ms(60);
+        CHECK(nsent == 3 && D1(0) == 67 && D1(2) == 60);
+        KEY(12, 0);
+        am.kx.feel = AM_FL_HUMH;
+        nsent = 0;
+        for (int t = 0; t < 20; t++) { KEY(12 + t % 5, 100); run_ms(10); KEY(12 + t % 5, 0); run_ms(5); }
+        run_ms(100);
+        COUNT_NOTES(0);
+        CHECK(ons == offs && ons > 0 && BALANCED(0));
+        /* CHORD off while a chord is held: the notes it started end at the release */
+        am.kx.feel = AM_FL_BLOCK;
+        nsent = 0;
+        KEY(12, 100); run_ms(5);
+        press(AM_B_CHORD);
+        CHECK(!am.kx.on);
+        KEY(12, 0);
+        CHECK(nsent == 6 && D1(3) == 60 && D1(5) == 67 && BALANCED(0));
+        press(AM_B_CHORD);
+        /* the pads in CHORD: types latched (again: DIATONIC; MIN held: MIN7), feels; no notes */
+        nsent = 0;
+        ev(AM_EV_PAD, 15, 100); ev(AM_EV_PAD, 15, 0);
+        CHECK(am.kx.ctype == AM_CT_MAJ7 && nsent == 0);
+        ev(AM_EV_PAD, 15, 100); ev(AM_EV_PAD, 15, 0);
+        CHECK(am.kx.ctype == AM_CT_DIA);
+        ev(AM_EV_PAD, 9, 100); ev(AM_EV_PAD, 9, 0);
+        CHECK(am.kx.ctype == AM_CT_MIN);
+        ev(AM_EV_PAD, 9, 100); run_ms(450);
+        CHECK(am.kx.ctype == AM_CT_MIN7);
+        ev(AM_EV_PAD, 9, 0);
+        CHECK(am.kx.ctype == AM_CT_MIN7);
+        ev(AM_EV_PAD, 3, 100); ev(AM_EV_PAD, 3, 0);
+        CHECK(am.kx.feel == AM_FL_UPSLOW && nsent == 0);
+        frame();
+        CHECK(padled_rgb[3] != 0 && padled_rgb[9] == 0xFFFFFFu && padled_rgb[8] != padled_rgb[9]);
+        ev(AM_EV_PAD, 0, 100); ev(AM_EV_PAD, 0, 0);
+        ev(AM_EV_PAD, 8, 100); ev(AM_EV_PAD, 8, 0);
+        CHECK(am.kx.feel == AM_FL_BLOCK && am.kx.ctype == AM_CT_MAJ);
+        press(AM_B_CHORD);                              /* (CHORD off: the pads play notes again) */
+        nsent = 0;
+        ev(AM_EV_PAD, 8, 100); ev(AM_EV_PAD, 8, 0);
+        CHECK(nsent == 2 && D1(0) == 36);
+        /* the arp, its own tempo: UP, 1/16 at 120 BPM (125 ms), gate 50 % */
+        press(AM_B_ARP);
+        CHECK(am.kx.on == AM_KXO_ARP && am.kx.arp == AM_AR_UP);
+        nsent = 0;
+        KEY(16, 100);                                   /* E, then C */
+        KEY(12, 90);
+        CHECK(nsent == 0);
+        {
+            uint32_t t0 = fm1_ms, on_t[8], on_n[8], k = 0, off_t = 0;
+            for (int s = 0; s < 120; s++) {
+                uint32_t b = nsent;
+                fm1_ms += 5; am_pers_poll();
+                for (uint32_t i = b; i < nsent; i++) {
+                    if (ST(i) == 0x90 && k < 8) { on_t[k] = fm1_ms - t0; on_n[k++] = D1(i); }
+                    if (ST(i) == 0x80 && !off_t) off_t = fm1_ms - t0;
+                }
+            }
+            CHECK(k == 5 && on_n[0] == 60 && on_n[1] == 64 && on_n[2] == 60 && on_n[3] == 64 && on_n[4] == 60);
+            CHECK(on_t[0] == 5 && on_t[1] >= 125 && on_t[1] <= 135 && on_t[4] >= 500 && on_t[4] <= 510);
+            CHECK(off_t >= 65 && off_t <= 75);
+        }
+        KEY(16, 0);
+        KEY(12, 0);
+        run_ms(200);
+        CHECK(BALANCED(0) && am.apool_n == 0 && am.anote == 0);
+        /* LATCH: let go, it goes on; a new hold replaces the notes; LATCH off: they go */
+        am.kx.latch = 1;
+        nsent = 0;
+        KEY(12, 100); KEY(12, 0);
+        run_ms(300);
+        COUNT_NOTES(0);
+        CHECK(ons >= 2 && am.apool_n == 1);
+        KEY(19, 100); KEY(19, 0);                       /* G alone */
+        CHECK(am.apool_n == 1 && am.apool[0][0] == 67);
+        KEY(16, 100);
+        KEY(17, 100);                                   /* (E and F held together: both) */
+        KEY(16, 0); KEY(17, 0);
+        CHECK(am.apool_n == 2);
+        HOLD(AM_B_ARP);
+        fm1_ms += 300; ev(AM_EV_ENC, 4, -1);            /* LATCH off on the ARP page */
+        CHECK(am.kx.latch == 0 && am.apool_n == 0);
+        press(AM_B_GLOBE);
+        run_ms(200);
+        CHECK(BALANCED(0) && am.anote == 0);
+        /* MIDI clock: steps on the ticks (1/16: 6), from START; its length from the ticks' spacing */
+        nsent = 0;
+        KEY(12, 100); KEY(16, 100);
+        in[0] = 0xFA; am_pers_rx_cable(in, 0);
+        {
+            int ok = 1, steps = 0;
+            for (int t = 0; t < 24; t++) {
+                uint32_t b = nsent;
+                in[0] = 0xF8;
+                am_pers_rx_cable(in, 0);
+                for (uint32_t i = b; i < nsent; i++)
+                    if (ST(i) == 0x90) { steps++; ok &= t % 6 == 0; }
+                for (int m = 0; m < 4; m++) { fm1_ms += 5; am_pers_poll(); }   /* (20 ms a tick: 125 BPM) */
+            }
+            CHECK(ok && steps == 4 && am_clk_on() && am.clk_iv16 == 320u);
+        }
+        {
+            char b[40] = "";
+            am_kx_label(b, sizeof b, 0);
+            CHECK(!strcmp(b, "ARP 1/16"));
+        }
+        HOLD(AM_B_ARP);
+        redraw();
+        dump("play_arp_sync");
+        press(AM_B_GLOBE);
+        in[0] = 0xFC; am_pers_rx_cable(in, 0);          /* stopped: its own tempo again */
+        CHECK(!am_clk_on());
+        nsent = 0;
+        run_ms(260);
+        COUNT_NOTES(0);
+        CHECK(ons == 3);                                /* (0, 125, 250 ms) */
+        KEY(12, 0); KEY(16, 0);
+        run_ms(200);
+        /* the arp over a CHORD: the chord's notes, UP over 2 octaves */
+        press(AM_B_CHORD);
+        am.kx.ctype = AM_CT_MAJ;
+        am.kx.aoct = 2;
+        nsent = 0;
+        KEY(12, 100);
+        {
+            uint32_t k = 0, on_n[8];
+            for (int s = 0; s < 160; s++) {
+                uint32_t b = nsent;
+                fm1_ms += 5; am_pers_poll();
+                for (uint32_t i = b; i < nsent; i++)
+                    if (ST(i) == 0x90 && k < 8) on_n[k++] = D1(i);
+            }
+            CHECK(k == 7 && on_n[0] == 60 && on_n[1] == 64 && on_n[2] == 67 && on_n[3] == 72 && on_n[5] == 79 && on_n[6] == 60);
+        }
+        {
+            char b[40] = "";
+            am_kx_label(b, sizeof b, 0);
+            CHECK(!strcmp(b, "C ARP 1/16"));
+        }
+        /* the arp switched off while held: its note ends, the key then plays nothing */
+        press(AM_B_ARP);
+        CHECK(!(am.kx.on & AM_KXO_ARP) && am.anote == 0 && am.apool_n == 0);
+        KEY(12, 0);
+        run_ms(50);
+        CHECK(BALANCED(0));
+        am.kx.aoct = 1;
+        /* NOTE REPEAT on a key: own tempo 1/16 at 120 BPM, gate 50 %: on at 0, off at ~62, on at 125 ... */
+        press(AM_B_CHORD);                              /* (CHORD off) */
+        press(AM_B_NOTE_REPEAT);
+        CHECK(am.kx.on == AM_KXO_RPT);
+        nsent = 0;
+        KEY(12, 100);
+        {
+            uint32_t t0 = fm1_ms, on_t[8], k = 0, off_t[8], j = 0;
+            for (int s = 0; s < 80; s++) {
+                uint32_t b = nsent;
+                fm1_ms += 5; am_pers_poll();
+                for (uint32_t i = b; i < nsent; i++) {
+                    if (ST(i) == 0x90 && D2(i) && k < 8) on_t[k++] = fm1_ms - t0;
+                    if (ST(i) == 0x80 && j < 8) off_t[j++] = fm1_ms - t0;
+                }
+            }
+            CHECK(nsent > 0 && D1(0) == 60 && k == 3 && on_t[0] >= 125 && on_t[0] <= 135 && on_t[1] >= 250 &&
+                  on_t[1] <= 260 && j == 3 && off_t[0] >= 60 && off_t[0] <= 70);
+        }
+        KEY(12, 0);                                     /* (released while its gate is closed: no second off) */
+        run_ms(100);
+        CHECK(BALANCED(0) && !am.krpt_off);
+        /* NOTE REPEAT on a chord: all its notes again each step */
+        press(AM_B_CHORD);
+        nsent = 0;
+        KEY(12, 100);
+        run_ms(140);
+        COUNT_NOTES(0);
+        CHECK(ons == 6 && offs == 3);
+        {
+            char b[40] = "";
+            am_kx_label(b, sizeof b, 0);
+            CHECK(!strcmp(b, "C BLOCK RPT 1/16"));
+        }
+        HOLD(AM_B_NOTE_REPEAT);
+        redraw();
+        dump("play_repeat_chord");
+        press(AM_B_GLOBE);
+        KEY(12, 0);
+        run_ms(50);
+        CHECK(BALANCED(0));
+        /* NOTE REPEAT on a pad: its pressure the velocity */
+        press(AM_B_CHORD);
+        nsent = 0;
+        ev(AM_EV_PAD, 8, 100);
+        run_ms(70);                                     /* (the gate closes) */
+        fm1_in.pad_press[8] = 40;
+        run_ms(70);
+        {
+            int found = 0;
+            for (uint32_t i = 0; i < nsent; i++)
+                if (ST(i) == 0x99 && D2(i) == 40 && D1(i) == 36) found = 1;
+            CHECK(found);
+        }
+        fm1_in.pad_press[8] = 0;
+        ev(AM_EV_PAD, 8, 0);
+        run_ms(50);
+        CHECK(BALANCED(0) && !am.prpt_off);
+        /* ARP and NOTE REPEAT at once: the arp wins, repeat paused ("(RPT)"); arp off: repeat again */
+        press(AM_B_ARP);
+        CHECK(am.kx.on == (AM_KXO_ARP | AM_KXO_RPT) && !AM_KX_RPT());
+        {
+            char b[40] = "";
+            am_kx_label(b, sizeof b, 0);
+            CHECK(!strcmp(b, "ARP 1/16 (RPT)"));
+        }
+        nsent = 0;
+        KEY(12, 100); KEY(16, 100);
+        run_ms(300);
+        COUNT_NOTES(0);
+        CHECK(ons == 3);                                /* (the arp's steps only: 0, 125, 250) */
+        press(AM_B_ARP);                                /* arp off: its note ends; held keys play nothing */
+        run_ms(300);
+        KEY(12, 0); KEY(16, 0);
+        run_ms(100);
+        CHECK(BALANCED(0));
+        /* repeat switched off while its gate holds a note off: the note sounds again (then ends at the release) */
+        nsent = 0;
+        KEY(12, 100);
+        run_ms(200);                                    /* (on 0, off ~62, on 125, off ~187) */
+        CHECK(am.krpt_off != 0);
+        press(AM_B_NOTE_REPEAT);
+        CHECK(!am.krpt_off);
+        KEY(12, 0);
+        run_ms(50);
+        CHECK(BALANCED(0));
+        /* repeat on MIDI clock: a step every 6 ticks */
+        press(AM_B_NOTE_REPEAT);
+        nsent = 0;
+        KEY(12, 100);
+        in[0] = 0xFA; am_pers_rx_cable(in, 0);
+        {
+            int ons_ = 0;
+            for (int t = 0; t < 24; t++) {
+                uint32_t b = nsent;
+                in[0] = 0xF8;
+                am_pers_rx_cable(in, 0);
+                for (uint32_t i = b; i < nsent; i++)
+                    if (ST(i) == 0x90 && D2(i)) ons_++;
+                for (int m = 0; m < 4; m++) { fm1_ms += 5; am_pers_poll(); }
+            }
+            CHECK(ons_ == 4);
+        }
+        in[0] = 0xFC; am_pers_rx_cable(in, 0);
+        KEY(12, 0);
+        run_ms(50);
+        CHECK(BALANCED(0));
+        press(AM_B_NOTE_REPEAT);
+        /* DAW MODE while a chord is held: every note ended; the play buttons are DAW MODE's there */
+        press(AM_B_CHORD);
+        nsent = 0;
+        KEY(12, 100); run_ms(5);
+        am_pers_set(AM_P_MCU);
+        CHECK(BALANCED(0));
+        press(AM_B_ARP);
+        HOLD(AM_B_SCALE);
+        CHECK(am.page != AM_PG_KEYS && (am.kx.on & AM_KXO_ARP) == 0);
+        nsent = 0;
+        KEY(12, 100); run_ms(5); KEY(12, 0);
+        CHECK(nsent == 2);                              /* (DAW MODE's keybed: plain notes) */
+        am_pers_set(AM_P_DUMB);
+        /* the editor: KEYBED part 3 (15 bytes) both ways */
+        am_vq_r = am_vq_w;
+        {
+            uint8_t *q_ = am_vr[am_vr_w % AM_VR];
+            am_kx_t y;
+            am_kx_defaults(&y);
+            y.on = AM_KXO_CHORD | AM_KXO_RPT; y.ctype = AM_CT_SUS4; y.feel = AM_FL_HARP; y.arp = AM_AR_PLAYED; y.bpm = 99;
+            y.rrate = AM_RT_8T;
+            memset(q_, 0, AM_VH_N);
+            q_[0] = AM_VH_KEYBED; q_[2] = 3;
+            memcpy(q_ + 3, &y, AM_KX_WIRE);
+            am_vr_w++;
+            am_pers_poll();
+            CHECK(am.kx.ctype == AM_CT_SUS4 && am.kx.feel == AM_FL_HARP && am.kx.arp == AM_AR_PLAYED && am.kx.bpm == 99 &&
+                  am.kx.on == (AM_KXO_CHORD | AM_KXO_RPT) && am.kx.rrate == AM_RT_8T);
+            q_ = am_vr[am_vr_w % AM_VR];                 /* (not valid: left as it was) */
+            memset(q_, 0, AM_VH_N);
+            q_[0] = AM_VH_KEYBED; q_[2] = 3;
+            memcpy(q_ + 3, &y, AM_KX_WIRE);
+            q_[3 + 11] = 250;                           /* (BPM 250) */
+            am_vr_w++;
+            am_pers_poll();
+            CHECK(am.kx.bpm == 99);
+            CHECK(am_kb_pack(3, q) == 16 && q[0] == 3 && q[1] == (AM_KXO_CHORD | AM_KXO_RPT) && q[2] == AM_CT_SUS4 &&
+                  q[12] == 99 && q[13] == AM_RT_8T);
+        }
+        HELPER(AM_VH_CTRL_GET, 4, 0, 0);
+        {
+            int got = 0;
+            for (int p = 0; p < 10; p++) {
+                for (uint32_t k = 0; k < VQN(); k++)
+                    if (VQ(k)[0] == AM_VH_KEYBED_UP && VQ(k)[2] == 3) got = VQ(k)[3] == (AM_KXO_CHORD | AM_KXO_RPT) && VQ(k)[14] == 99;
+                am_vq_r = am_vq_w;
+                fm1_ms += 5;
+                am_pers_poll();
+            }
+            CHECK(got);
+        }
+        /* record v10: a v9 record migrates (the keybed kept, the play buttons off at their defaults); a bad one is not
+         * taken */
+        run_ms(3100);
+        {
+            am_rec_t r = am_st.cur;
+            CHECK(r.kx.bpm == 99 && am_rec_valid(&r));
+            memset(nor, 0xFF, sizeof nor);
+            r.ver = 9;
+            memset(&r.kx, 0, sizeof r.kx);
+            r.kb.root = 5;
+            r.seq = 80;
+            r.crc = am_crc32(&r, AM_ST_REC - 4u);
+            CHECK(!am_rec_valid(&r) && am_rec_v45_valid(&r, 9u));
+            memcpy(nor, &r, sizeof r);
+            boot();
+            CHECK(am_st.slot == -1 && am_st.cur.ver == AM_ST_VER && am.kb.root == 5 && am.kx.bpm == 120 &&
+                  am.kx.on == 0 && am_kx_ok(&am.kx));
+            r.ver = 10; r.kx.gate = 3; r.crc = am_crc32(&r, AM_ST_REC - 4u);
+            CHECK(!am_rec_valid(&r));
+        }
+#undef ST
+#undef D1
+#undef D2
+#undef COUNT_NOTES
+#undef BALANCED
+#undef KEY
+#undef HOLD
+#undef NOTES
+#undef HAS
+    }
+    /* the other screens: boot, FM1 REMOTE (not linked / linked), DAW */
+    lcd_fill(0, 0, 240, 240, T_BG);
+    am_ui_boot();
+    dump("boot");
+    boot();
+    am_pers_set(AM_P_REMOTE);
+    am.msg_ms = 0;
+    redraw();
+    dump("remote_nolink");
+    {
+        uint8_t fr[5 + 42 + 116], *q = fr + 5;
+        const char *L[4] = {"CUTOFF", "RESO", "ATTACK", "RELEASE"}, *V[4] = {"2.4", "35", "12", "800"};
+        const char *U[4] = {"kHz", "%", "ms", "ms"};
+        int R[4] = {600, 350, 120, 800};
+        memset(fr, 0, sizeof fr);
+        fr[0] = 0x7D; fr[1] = 0x46; fr[2] = 0x4C; fr[3] = 0x54; fr[4] = 7;
+        q[13] = 1;
+        memcpy(q + 18, "WARM PAD", 8);
+        memcpy(q + 34, "ANALOG", 6);
+        for (int i = 0; i < 4; i++) {
+            uint8_t *c = q + 42 + 29 * i;
+            memcpy(c, L[i], strlen(L[i])); memcpy(c + 10, V[i], strlen(V[i])); memcpy(c + 20, U[i], strlen(U[i]));
+            c[26] = (uint8_t)((R[i] + 1) & 127); c[27] = (uint8_t)((R[i] + 1) >> 7);
+        }
+        am_pers_rx_sysex(fr, sizeof fr);
+    }
+
+    /* ===== stage 2p: the PATCH pages ===== */
+    {
+#define HQN() (am_hq_w - am_hq_r)
+#define HQ(i) (am_hq[(am_hq_r + (i)) % AM_HQ])
+#define PKT(i) sent[i]
+#ifndef CBL
+#define CBL(i) ((sent[i] >> 4) & 15u)
+#endif
+#define PST(i) ((sent[i] >> 8) & 0xFFu)
+#define PD1(i) ((sent[i] >> 16) & 0xFFu)
+#define PD2(i) ((sent[i] >> 24) & 0xFFu)
+        uint8_t m[AM_VH_N];
+        legacy_ports = 1;
+        memset(pnor, 0xFF, sizeof pnor);
+        memset(snor, 0xFF, sizeof snor);
+        boot();
+        am_pers_set(AM_P_DUMB);
+        am_page_to(AM_PG_KNOBS);
+        CHECK(apt.sec[1] == -1 && apt.sec[2] == -1 && !apt.st_ok && !am_pp_page_used(0) && apt.page == 0);
+        CHECK(sizeof apt.pg == 3968u && sizeof apt.pool == 3072u && sizeof apt.st == 3072u);
+        /* the link up: the info goes with the rest */
+        am_vq_r = am_vq_w;
+        HELPER(AM_VH_PING, 1, 0, 0);
+        {
+            int info = 0;
+            for (uint32_t k = 0; k < VQN(); k++)
+                if (VQ(k)[0] == AM_VH_PP_INFO_UP) {
+                    uint32_t c = am_pp_st_crc();
+                    info = VQ(k)[3] == 0 && VQ(k)[4] == (c & 0xFFu) && VQ(k)[9] == AM_PP_VER;
+                }
+            CHECK(info);
+        }
+        /* the editor sets page 1: pads 1-4, the knobs, sequence 0 */
+#define SEND(...) do { static const uint8_t z_[] = {__VA_ARGS__}; memset(m, 0, sizeof m); memcpy(m, z_, sizeof z_); \
+                       memcpy(am_vr[am_vr_w % AM_VR], m, AM_VH_N); am_vr_w++; am_pers_poll(); } while (0)
+        am_vq_r = am_vq_w;
+        SEND(AM_VH_PP_PADS, 0, 0, 0, 4,
+             AM_PK_CC, 0x10 | 2, 20, 127, 0, 0, 0, 0, 0, 0, 0, 0,            /* P1 CC 20 127 / 0, ch 3, ARBI KEYS */
+             AM_PK_KEY, 0, 0x01, 0x06, 0, 0, 0, 0, 0, 0, 0, 0,                /* P2 CTRL+C */
+             AM_PK_TEXT, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0,                     /* P3 the string in sequence 0 */
+             AM_PK_CLICK, AM_PC_POINT, 0, 0, 0, 0, 0x00, 0x40, 0x00, 0x20, 0, 0);   /* P4 a click at 16384, 8192 */
+        CHECK(apt.pg[0].pad[0].t == AM_PK_CC && apt.pg[0].pad[1].b == 0x06 && apt.pg[0].pad[3].x[1] == 0x40 && apt.sets == 1);
+        CHECK(VQN() >= 1 && VQ(0)[0] == AM_VH_PP_PADS_UP && VQ(0)[2] == 0 && VQ(0)[3] == 0 && VQ(0)[5] == AM_PK_CC &&
+              VQ(0)[5 + 12] == AM_PK_KEY);              /* (back as kept) */
+        SEND(AM_VH_PP_KNOBS, 0, 0,
+             AM_KT_CC, 0x20, 30, 0, 0, 0, 0,                                   /* K1 CC 30 on both ports */
+             AM_KT_MOUSE, 0, AM_KA_X, 4, 0, 0, 0,                              /* K2 the pointer X, 4 a detent */
+             AM_KT_CWMIDI, 0, 40, 127, 41, 1, 0,                               /* K3 CW CC 40 = 127, CCW CC 41 = 1 */
+             AM_KT_CWKEY, 0, 0, 0x4F, 0, 0x50, 0,                              /* K4 RIGHT / LEFT */
+             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        CHECK(apt.pg[0].knob[1].t == AM_KT_MOUSE && apt.pg[0].knob[3].d == 0x50);
+        SEND(AM_VH_PP_SEQ, 0, 0,
+             AM_SO_CHAR, 'H', 0, AM_SO_CHAR, 'i', 0, AM_SO_DELAY, 100, 0, AM_SO_KEY, 0, 0x28, AM_SO_CC, 50, 64,
+             AM_SO_NEXT, 1, 0);
+        SEND(AM_VH_PP_SEQ, 0, 1, AM_SO_CHAR, '!', 0);
+        CHECK(apt.pool[0][0].op == AM_SO_CHAR && apt.pool[0][5].op == AM_SO_NEXT && apt.pool[1][0].a == '!');
+        /* refused: a pad of no kind, a knob's mouse speed 0, a step's NEXT past the pool: kept as they were */
+        {
+            uint32_t r0 = apt.refused;
+            SEND(AM_VH_PP_PADS, 0, 0, 0, 1, 40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+            SEND(AM_VH_PP_KNOBS, 0, 0, AM_KT_MOUSE, 0, AM_KA_X, 0, 0, 0, 0);
+            SEND(AM_VH_PP_SEQ, 0, 2, AM_SO_NEXT, 64, 0);
+            SEND(AM_VH_PP_PADS, 0, 0, 14, 4, AM_PK_CC, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0);   /* (past pad 16) */
+            CHECK(apt.refused == r0 + 4 && apt.pg[0].pad[0].t == AM_PK_CC && apt.pg[0].knob[0].t == AM_KT_CC &&
+                  apt.pool[2][0].op == AM_SO_END);
+        }
+        /* titles: page 1's name (the titles record), P1 "VOL UP", K1 "CUTOFF" */
+        SEND(AM_VH_TITLES, 0, AM_TK_PPAGE, 0, 1, 'E', 'D', 'I', 'T', 0);
+        SEND(AM_VH_PP_STITLES, 0, 0, 0, 1, 'v', 'o', 'l', ' ', 'u', 'p', 0, 0);
+        SEND(AM_VH_PP_STITLES, 0, 16, 0, 1, 'C', 'U', 'T', 'O', 'F', 'F', '#', 0);
+        {
+            char t[9];
+            am_pp_title(0, 0, t);
+            CHECK(strcmp(t, "VOL UP") == 0 && strcmp(am_tt.ppage[0], "EDIT") == 0);
+            am_pp_title(0, 16, t);
+            CHECK(strcmp(t, "CUTOFF") == 0);            /* (8 A-Z 0-9 space: '#' a space, trailing dropped) */
+        }
+        /* saved 1 s later: PAGES and POOL in two of the three sectors, the titles in theirs */
+        pnor_progs = snor_progs = 0;
+        run_ms(1100);
+        CHECK(pnor_progs == 2 && snor_progs == 1 && apt.sec[1] >= 0 && apt.sec[2] >= 0 && apt.sec[1] != apt.sec[2] &&
+              apt.st_ok && apt.fails == 0);
+        /* PATCH tapped on the knob page: the PATCH page (page 1) */
+        am_vq_r = am_vq_w;
+        press(AM_B_PATCH);
+        CHECK(am.page == AM_PG_PATCH && apt.page == 0 && am.pret == AM_PG_KNOBS);
+        {
+            char t[16];
+            am_card_t c[8];
+            am_pers_title(t, sizeof t);
+            CHECK(strcmp(t, "PATCH 1") == 0);
+            am_pers_cards(c);
+            CHECK(strcmp(c[0].title, "CUTOFF") == 0 && strcmp(c[0].val, "CC30") == 0 && strcmp(c[1].val, "MOUSE X") == 0 &&
+                  strcmp(c[3].val, "RIGHT") == 0 && c[4].dim && !c[0].dim);
+        }
+        redraw();
+        dump("patch_page");
+        /* P1: CC 20 127 on ARBI KEYS ch 3; let go: 0 */
+        nsent = 0;
+        ev(AM_EV_PAD, 0, 100);
+        CHECK(nsent == 1 && CBL(0) == AM_CBL_KEYS && PST(0) == 0xB2 && PD1(0) == 20 && PD2(0) == 127);
+        CHECK(strncmp(apt.last, "P1 VOL UP  CC 20", 16) == 0);
+        ev(AM_EV_PAD, 0, 0);
+        CHECK(nsent == 2 && PD2(1) == 0);
+        /* P2: CTRL+C held while the pad is (keyboard report 3), let go: up */
+        am_hq_r = am_hq_w;
+        ev(AM_EV_PAD, 1, 100);
+        CHECK(HQN() == 1 && HQ(0)[0] == 3 && HQ(0)[1] == 0x01 && HQ(0)[2] == 0x06 && HQ(0)[3] == 0);
+        ev(AM_EV_PAD, 1, 0);
+        CHECK(HQN() == 2 && HQ(1)[0] == 3 && HQ(1)[1] == 0 && HQ(1)[2] == 0);
+        /* P4: the pointer to its point, LEFT down while held (absolute report 4) */
+        am_hq_r = am_hq_w;
+        ev(AM_EV_PAD, 3, 100);
+        CHECK(HQN() == 1 && HQ(0)[0] == 4 && HQ(0)[1] == 1 && (HQ(0)[2] | HQ(0)[3] << 8) == 16384 &&
+              (HQ(0)[4] | HQ(0)[5] << 8) == 8192);
+        ev(AM_EV_PAD, 3, 0);
+        CHECK(HQN() == 2 && HQ(1)[0] == 4 && HQ(1)[1] == 0 && (HQ(1)[2] | HQ(1)[3] << 8) == 16384);
+        /* P3: "Hi", 100 ms, ENTER, CC 50 64, then sequence 1's "!" (US layout: shifted keys) */
+        am_hq_r = am_hq_w;
+        nsent = 0;
+        ev(AM_EV_PAD, 2, 100);
+        ev(AM_EV_PAD, 2, 0);
+        fm1_ms += 1; am_pers_poll();
+        CHECK(HQN() == 4 && HQ(0)[1] == 0x02 && HQ(0)[2] == 0x0B && HQ(1)[2] == 0 && HQ(2)[1] == 0 && HQ(2)[2] == 0x0C);
+        run_ms(60);
+        CHECK(HQN() == 4 && nsent == 0);                /* (the delay) */
+        run_ms(60);
+        CHECK(HQN() == 8 && HQ(4)[2] == 0x28 && nsent == 1 && PST(0) == 0xB0 && PD1(0) == 50 && HQ(6)[1] == 0x02 &&
+              HQ(6)[2] == 0x1E && !apt.run[0].on);
+        /* the knobs: K1 CC 30 (both ports), K2 the pointer, K3 CW / CCW CCs, K4 RIGHT / LEFT tapped */
+        nsent = 0;
+        am_hq_r = am_hq_w;
+        turn(0, 3, 100);
+        CHECK(nsent == 6 && CBL(0) == AM_CBL_MIDI && CBL(1) == AM_CBL_KEYS && PD1(0) == 30 && PD2(0) == 1 && PD2(5) == 3 &&
+              apt.kv[0][0] == 3);
+        am_hq_r = am_hq_w;
+        turn(1, 2, 100);
+        CHECK(HQN() == 2 && HQ(0)[0] == 1 && (int8_t)HQ(0)[2] == 4 && HQ(0)[3] == 0 && (int8_t)HQ(1)[2] == 4);
+        nsent = 0;
+        turn(2, -2, 100);
+        CHECK(nsent == 2 && PD1(0) == 41 && PD2(0) == 1);
+        am_hq_r = am_hq_w;
+        turn(3, 1, 100);
+        CHECK(HQN() == 2 && HQ(0)[0] == 3 && HQ(0)[2] == 0x4F && HQ(1)[2] == 0);
+        /* the pads lit: set ones in their colour, empty ones dark; a held one white */
+        redraw();
+        CHECK(padled_rgb[0] != 0 && padled_rgb[5] == 0);
+        ev(AM_EV_PAD, 1, 100);
+        redraw();
+        CHECK(padled_rgb[1] == 0xF0F0F0u);
+        /* leaving with a key held: let go */
+        am_hq_r = am_hq_w;
+        press(AM_B_KNOB_BANK);
+        CHECK(am.page == AM_PG_KNOBS && HQN() >= 1 && HQ(0)[0] == 3 && HQ(0)[1] == 0 && HQ(0)[2] == 0 && !apt.held);
+        /* PATCH held: the map on the pads (page 1 white, a page with something coloured, empty dark) */
+        apt.pg[4].pad[0].t = AM_PK_CLICK;
+        ev(AM_EV_BTN, AM_B_PATCH, 1);
+        redraw();
+        CHECK(apt.dn && padled_rgb[0] == 0xDCDCDCu && padled_rgb[4] != 0 && padled_rgb[2] == 0);
+        dump("patch_map");
+        ev(AM_EV_PAD, 6, 100);                          /* + pad 7: page 7 */
+        ev(AM_EV_PAD, 6, 0);
+        CHECK(am.page == AM_PG_PATCH && apt.page == 6);
+        press(AM_B_RIGHT);                              /* + >: page 8 */
+        CHECK(apt.page == 7);
+        ev(AM_EV_BTN, AM_B_PATCH, 0);
+        CHECK(!apt.dn && am.page == AM_PG_PATCH && apt.page == 7);   /* (used: the release does not step) */
+        press(AM_B_PATCH);                              /* a tap on a page: the next with something (page 1) */
+        CHECK(apt.page == 0);
+        press(AM_B_PATCH);
+        CHECK(apt.page == 4);
+        press(AM_B_LEFT);                               /* < >: any page */
+        CHECK(apt.page == 3);
+        press(AM_B_FADER_BANK);
+        CHECK(am.page == AM_PG_FADERS);
+        press(AM_B_PATCH);                              /* back: the page shown last */
+        CHECK(am.page == AM_PG_PATCH && apt.page == 3);
+        apt.pg[4].pad[0].t = 0;
+        /* a named page: the header */
+        apt.page = 0;
+        redraw();
+        dump("patch_named");
+        /* the faders play on; SEQ REC does not start learn here */
+        nsent = 0;
+        ev(AM_EV_FADER, 0, 90);
+        fm1_ms += 300;
+        ev(AM_EV_FADER, 0, 60);
+        press(AM_B_SEQ_REC);
+        CHECK(!am.learn && am.page == AM_PG_PATCH);
+        /* power cycle: everything back */
+        boot();
+        CHECK(apt.pg[0].pad[0].t == AM_PK_CC && apt.pg[0].knob[3].b == 0x4F && apt.pool[0][1].a == 'i' && apt.st_ok &&
+              strcmp(am_tt.ppage[0], "EDIT") == 0);
+        {
+            char t[9];
+            am_pp_title(0, 16, t);
+            CHECK(strcmp(t, "CUTOFF") == 0);
+        }
+        /* three sectors taking turns: a PAGES save never in the POOL's sector, a cut save leaves the old record */
+        {
+            int8_t pl = apt.sec[2], pg0 = apt.sec[1];
+            apt.pg[1].pad[0].t = AM_PK_MIDDLE;
+            CHECK(am_pp_save(AM_PPR_PAGES) == 0 && apt.sec[1] != pl && apt.sec[1] != pg0 && apt.sec[2] == pl);
+            apt.pg[1].pad[1].t = AM_PK_RIGHT;
+            CHECK(am_pp_save(AM_PPR_PAGES) == 0 && apt.sec[1] == pg0 && apt.sec[2] == pl);
+            /* a cut: the erase done, the record half-written: the read-back fails, the old one stays live */
+            {
+                int8_t before = apt.sec[1];
+                uint32_t f0 = apt.fails;
+                apt.pg[1].pad[2].t = AM_PK_MOVE;
+                memset(pnor + (uint32_t)(3 - before - pl) * 4096u, 0xFF, 4096);   /* (the spare: erased) */
+                memcpy(pnor + (uint32_t)(3 - before - pl) * 4096u, &apt, 100);   /* (part of a record: not valid) */
+                boot();
+                CHECK(apt.sec[1] == before && apt.pg[1].pad[1].t == AM_PK_RIGHT && apt.pg[1].pad[2].t == 0 && apt.fails == f0);
+            }
+        }
+        /* the titles' sector cut during its write: lost (st_ok 0, the CRC of none); the helper sends them again */
+        {
+            uint32_t c0;
+            SEND(AM_VH_PP_STITLES, 0, 1, 0, 1, 'M', 'U', 'T', 'E', 0, 0, 0, 0);
+            snor_cut_next = 1;
+            run_ms(1100);
+            CHECK(!apt.st_ok && apt.fails >= 1);
+            boot();
+            CHECK(!apt.st_ok && apt.st[0][0] == 0);
+            c0 = am_pp_st_crc();
+            amm.linked = 0;
+            am_vq_r = am_vq_w;
+            HELPER(AM_VH_PING, 1, 0, 0);
+            {
+                int got = 0;
+                for (uint32_t k = 0; k < VQN(); k++)
+                    if (VQ(k)[0] == AM_VH_PP_INFO_UP)
+                        got = VQ(k)[3] == 0 && (VQ(k)[4] | VQ(k)[5] << 8 | VQ(k)[6] << 16 | (uint32_t)VQ(k)[7] << 24) == c0;
+                CHECK(got);
+            }
+            SEND(AM_VH_PP_STITLES, 0, 0, 0, 2, 'V', 'O', 'L', ' ', 'U', 'P', 0, 0, 'M', 'U', 'T', 'E', 0, 0, 0, 0);
+            run_ms(1100);
+            CHECK(apt.st_ok && apt.st[1][0] == 'M');
+            boot();
+            CHECK(apt.st_ok && apt.st[0][0] == 'V' && apt.st[1][3] == 'E');
+        }
+        /* PP_GET: everything goes up (64 pad blocks, 16 knob pages, 64 sequences, 55 title reports, the info) */
+        {
+            int pads = 0, knobs = 0, seqs = 0, tts = 0, info = 0;
+            amm.linked = 1;
+            amm.link_ms = fm1_ms;
+            am_vq_r = am_vq_w;
+            HELPER(AM_VH_PP_GET, 3, 0, 0);
+            for (int k = 0; k < 400; k++) {
+                while (am_vq_r != am_vq_w) {
+                    const uint8_t *q = am_vq[am_vq_r % AM_VQ];
+                    pads += q[0] == AM_VH_PP_PADS_UP;
+                    knobs += q[0] == AM_VH_PP_KNOBS_UP;
+                    seqs += q[0] == AM_VH_PP_SEQ_UP;
+                    tts += q[0] == AM_VH_PP_STITLES_UP;
+                    info += q[0] == AM_VH_PP_INFO_UP;
+                    am_vq_r++;
+                }
+                fm1_ms += 1;
+                amm.link_ms = fm1_ms;
+                am_pers_poll();
+            }
+            CHECK(pads == 64 && knobs == 16 && seqs == 64 && tts == 55 && info == 1);
+        }
+        /* a multi-action's CLICK: where the pointer is (the relative report's buttons), after a MOVE: there */
+        {
+            am_page_to(AM_PG_PATCH);
+            apt.page = 0;
+            apt.pg[0].pad[7].t = AM_PK_MULTI;
+            apt.pg[0].pad[7].a = 5;
+            memset(apt.pool[5], 0, sizeof apt.pool[5]);
+            apt.pool[5][0] = (am_pstep_t){AM_SO_MOVEX, 0x00, 0x10};
+            apt.pool[5][1] = (am_pstep_t){AM_SO_MOVEY, 0x00, 0x20};
+            apt.pool[5][2] = (am_pstep_t){AM_SO_CLICK, 2, 0};
+            apt.pool[5][3] = (am_pstep_t){AM_SO_CLICK, 1, 1};
+            apt.pool[5][4] = (am_pstep_t){AM_SO_CLICK, 1, 2};
+            am_hq_r = am_hq_w;
+            ev(AM_EV_PAD, 7, 100);
+            ev(AM_EV_PAD, 7, 0);
+            fm1_ms += 1; am_pers_poll();
+            CHECK(HQN() == 5 && HQ(0)[0] == 4 && (HQ(0)[2] | HQ(0)[3] << 8) == 0x1000 && (HQ(0)[4] | HQ(0)[5] << 8) == 0x2000 &&
+                  HQ(1)[0] == 1 && HQ(1)[1] == 2 && HQ(2)[0] == 1 && HQ(2)[1] == 0 && HQ(3)[1] == 1 && HQ(4)[1] == 0 && !apt.rbtn);
+            apt.pg[0].pad[7].t = 0;
+        }
+        /* a pad's app: the helper asked to open it; without the helper: said */
+        apt.pg[0].pad[5].t = AM_PK_APP;
+        am_page_to(AM_PG_PATCH);
+        apt.page = 0;
+        am_vq_r = am_vq_w;
+        ev(AM_EV_PAD, 5, 100);
+        ev(AM_EV_PAD, 5, 0);
+        CHECK(VQN() == 1 && VQ(0)[0] == AM_VH_PP_RUN && VQ(0)[2] == 0 && VQ(0)[3] == 5);
+        amm.linked = 0;
+        ev(AM_EV_PAD, 5, 100);
+        ev(AM_EV_PAD, 5, 0);
+        CHECK(strcmp(am.msg, "NO HELPER") == 0);
+        apt.pg[0].pad[5].t = 0;
+        am_page_to(AM_PG_KNOBS);
+        memset(pnor, 0xFF, sizeof pnor);
+        memset(snor, 0xFF, sizeof snor);
+        boot();
+    }
+    redraw();
+    dump("remote_linked");
+    am_pers_set(AM_P_MCU);
+    am.msg_ms = 0;
+    redraw();
+    dump("daw");
+
+    /* ===== stage 2r: what a knob's card shows (SHOW: FULL / TITLE / KNOB) ===== */
+    {
+        am_card_t c[8];
+        uint8_t *q;
+        am_pers_set(AM_P_DUMB);
+        am_page_to(AM_PG_KNOBS);
+        am.kbank = 0;
+        am.learn = 0;
+        memset(am.kname[0][0], 0, AM_NAME_N); memcpy(am.kname[0][0], "CUTOFF", 6);
+        am.kmode[0][0] = AM_KM_ABS; am.kdisp[0][0] = AM_KD_TITLE;
+        am.kmode[0][1] = AM_KM_CW; am.kdisp[0][1] = AM_KD_KNOB;
+        am.kmode[0][2] = AM_KM_CW; am.kdisp[0][2] = AM_KD_FULL;
+        am.kmode[0][3] = AM_KM_CW; am.kdisp[0][3] = AM_KD_TITLE; memset(am.kname[0][3], 0, AM_NAME_N);
+        am_pers_cards(c);
+        CHECK(c[0].kind == AM_CK_FX && strcmp(c[0].title, "CUTOFF") == 0 && strcmp(c[0].label, "K1") == 0 && c[0].val[0] == 0 &&
+              c[0].tcol == 0 && c[0].cc[0] == 0);
+        CHECK(c[1].kind == AM_CK_ENDLESS && c[1].ratio >= 0 && c[2].kind == AM_CK_CW && c[3].kind == AM_CK_FX &&
+              strncmp(c[3].title, "CC", 2) == 0);           /* (no title: "CC20" as the title) */
+        nsent = 0;
+        turn(1, 1, 100);                                    /* a KNOB card turned: still sends its CW CC, "CW" shown */
+        am_pers_cards(c);
+        CHECK(count_msg(0xB0) >= 1 && c[1].kind == AM_CK_ENDLESS && strcmp(c[1].val, "CW") == 0);
+        redraw();
+        dump("knob_show_title_knob");
+        /* the link: bits 1..2 of byte [3] both ways; 3 refused */
+        am_vq_r = am_vq_w;
+        q = am_vr[am_vr_w % AM_VR];
+        memset(q, 0, AM_VH_N);
+        q[0] = AM_VH_CTRL; q[2] = 2;
+        {
+            uint8_t a2[17] = {5, 30, AM_KM_CW, 0, 0 | AM_KD_KNOB << 1 | 2 << 4, 40, 127, 41, 1, 'Z', 'O', 'O', 'M', 0, 0, 0, 0};
+            uint8_t x2[17] = {6, 31, AM_KM_ABS, 0, 3 << 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};   /* SHOW 3: not valid */
+            memcpy(q + 3, a2, 17); memcpy(q + 20, x2, 17);
+        }
+        am_vr_w++;
+        {
+            uint8_t k6 = am.kcc[0][6];
+            am_pers_poll();
+            CHECK(am.kdisp[0][5] == AM_KD_KNOB && am.kch[0][5] == 2 && am.kmode[0][5] == AM_KM_CW && am.kcc[0][6] == k6);
+        }
+        {
+            uint8_t o[16];
+            am_ctl_pack(5, o);
+            CHECK(o[3] == (AM_KD_KNOB << 1 | 2 << 4));
+            am_glob_pack(o);
+            CHECK(o[7] == 3);
+        }
+        /* the config page: SHOW last; KNOB only for CW / CCW; kept by SEQ REC */
+        am.nsel = 0;
+        am_cf_open(0);                                      /* K1: ABSOLUTE, TITLE */
+        {
+            uint8_t r[8];
+            uint32_t n = am_cf_rows(r);
+            CHECK(r[n - 1u] == AM_CR_SHOW && am.cf_v[AM_CR_SHOW] == AM_KD_TITLE);
+            am.cf_row = (uint8_t)(n - 1u);
+        }
+        turn(0, 1, 100);                                    /* TITLE -> FULL (ABSOLUTE: FULL / TITLE only) */
+        CHECK(am.cf_v[AM_CR_SHOW] == AM_KD_FULL);
+        turn(0, 1, 100);
+        CHECK(am.cf_v[AM_CR_SHOW] == AM_KD_TITLE);
+        am_cf_close(1);
+        CHECK(am.kdisp[0][0] == AM_KD_TITLE);
+        am_cf_open(1);                                      /* K2: CW / CCW, KNOB */
+        {
+            uint8_t r[8];
+            uint32_t n = am_cf_rows(r);
+            am.cf_row = (uint8_t)(n - 1u);
+            CHECK(n == 8u && am.cf_v[AM_CR_SHOW] == AM_KD_KNOB);
+        }
+        turn(0, 1, 100);
+        CHECK(am.cf_v[AM_CR_SHOW] == AM_KD_FULL);
+        turn(0, -1, 100);
+        CHECK(am.cf_v[AM_CR_SHOW] == AM_KD_KNOB);
+        {
+            am_card_t cc[8];
+            am_pers_cards(cc);
+            CHECK(strcmp(cc[7].label, "SHOW") == 0 && strcmp(cc[7].val, "KNOB") == 0);
+        }
+        redraw();
+        dump("knob_config_show");
+        am_cf_close(1);
+        /* saved and back after a power cycle */
+        am_save_now();
+        CHECK(am_st.cur.kdisp[0][0] == AM_KD_TITLE && am_st.cur.kdisp[0][1] == AM_KD_KNOB && am_st.cur.kdisp[0][5] == AM_KD_KNOB &&
+              am_st.cur.ver == 12u);
+        boot();
+        CHECK(am.kdisp[0][0] == AM_KD_TITLE && am.kdisp[0][1] == AM_KD_KNOB && am.kdisp[0][2] == AM_KD_FULL);
+        /* a v11 record: every card FULL */
+        {
+            am_rec_t r = am_st.cur, m;
+            r.ver = 11u;
+            memset(r.kdisp, 0x55, sizeof r.kdisp);          /* (v11: reserved bytes, whatever they were) */
+            r.crc = am_crc32(&r, AM_ST_REC - 4u);
+            CHECK(am_rec_v45_valid(&r, 11u));
+            am_rec_migrate_v45(&m, &r);
+            CHECK(m.ver == 12u && m.kdisp[0][0] == AM_KD_FULL && m.kdisp[3][7] == AM_KD_FULL && m.knob_cc[0][0] == r.knob_cc[0][0]);
+        }
+    }
+
+    /* ===== stage 2s: DAW MODE's sustain pedal (PLAY / STOP default, TAP / MOMENTARY; OFF: CC 64) ===== */
+    {
+        uint8_t r[AM_GROWS_MAX], o[24];
+        char l[24], v[24];
+        int ch, d1, d2;
+        am_pers_set(AM_P_MCU);
+        am_mk.proto = AM_MK_MCU;
+        memset(am_mk.led, 0, sizeof am_mk.led);
+        CHECK(am.dped == AM_DP_PLAYSTOP && am.dpmode == AM_DPM_TAP);   /* (the defaults) */
+        nsent = 0;
+        ev(AM_EV_PEDAL, 0, 1);                          /* TAP, the DAW stopped: PLAY pressed and let go */
+        CHECK(nsent == 2 && ((sent[0] >> 8) & 0xFFu) == 0x90u && ((sent[0] >> 16) & 127u) == 94u && ((sent[0] >> 24) & 127u) == 127u &&
+              ((sent[1] >> 24) & 127u) == 0u && CBL(0) == AM_CBL_MACKIE);
+        ev(AM_EV_PEDAL, 0, 0);
+        CHECK(nsent == 2 && am.pedal == 0);             /* (TAP: the release does nothing; no CC 64) */
+        am_mk.led[94u >> 3] |= (uint8_t)(1u << (94u & 7u));   /* the DAW plays (its PLAY LED) */
+        nsent = 0;
+        ev(AM_EV_PEDAL, 0, 1);                          /* .. the pedal: STOP */
+        CHECK(nsent == 2 && ((sent[0] >> 16) & 127u) == 93u);
+        ev(AM_EV_PEDAL, 0, 0);
+        am_mk.led[94u >> 3] &= (uint8_t)~(1u << (94u & 7u));
+        am.dpmode = AM_DPM_MOMENT;                      /* MOMENTARY PLAY / STOP: plays while held */
+        nsent = 0;
+        ev(AM_EV_PEDAL, 0, 1);
+        CHECK(nsent == 2 && ((sent[0] >> 16) & 127u) == 94u);
+        ev(AM_EV_PEDAL, 0, 0);
+        CHECK(nsent == 4 && ((sent[2] >> 16) & 127u) == 93u);
+        am.dped = AM_DP_CYCLE;                          /* MOMENTARY CYCLE: on while held, off again */
+        nsent = 0;
+        ev(AM_EV_PEDAL, 0, 1);
+        ev(AM_EV_PEDAL, 0, 1);                          /* (a repeat: nothing) */
+        ev(AM_EV_PEDAL, 0, 0);
+        CHECK(nsent == 4 && ((sent[0] >> 16) & 127u) == 86u && ((sent[2] >> 16) & 127u) == 86u);
+        am.dpmode = AM_DPM_TAP;
+        am.dped = AM_DP_REC;
+        nsent = 0;
+        ev(AM_EV_PEDAL, 0, 1);
+        ev(AM_EV_PEDAL, 0, 0);
+        CHECK(nsent == 2 && ((sent[0] >> 16) & 127u) == 95u);
+        am.dped = AM_DP_OFF;                            /* OFF: CC 64 as in the other modes */
+        nsent = 0;
+        ev(AM_EV_PEDAL, 0, 1);
+        CHECK(last_msg(0xB0, &ch, &d1, &d2) && d1 == 64 && d2 == 127);
+        am.dped = AM_DP_PLAYSTOP;                       /* (held as CC 64: its release still ends the sustain) */
+        ev(AM_EV_PEDAL, 0, 0);
+        CHECK(last_msg(0xB0, &ch, &d1, &d2) && d1 == 64 && d2 == 0 && am.pedal == 0);
+        am_pers_set(AM_P_DUMB);                         /* the other modes: CC 64 whatever DAW PEDAL says */
+        nsent = 0;
+        ev(AM_EV_PEDAL, 0, 1);
+        CHECK(last_msg(0xB0, &ch, &d1, &d2) && d1 == 64 && d2 == 127);
+        ev(AM_EV_PEDAL, 0, 0);
+        /* the GLOBAL rows */
+        CHECK(am_grows(r) == 38 && r[36] == (AM_GR_DPEDAL << 2) && r[37] == (AM_GR_DPMODE << 2));
+        am_grow_text(r[36], l, v, sizeof l);
+        CHECK(strcmp(l, "DAW PEDAL") == 0 && strcmp(v, "PLAY/STOP") == 0);
+        am_page_to(AM_PG_GLOBAL);
+        am.grow = 36;
+        am_glob_turn(-1);
+        CHECK(am.dped == AM_DP_OFF);
+        am_grow_text(r[36], l, v, sizeof l);
+        CHECK(strcmp(v, "OFF (CC 64)") == 0);
+        am_glob_turn(-1);
+        CHECK(am.dped == AM_DP_DROP);
+        am_glob_turn(1);
+        am_glob_turn(1);
+        am.grow = 37;
+        am_glob_turn(1);
+        am_grow_text(r[37], l, v, sizeof l);
+        CHECK(am.dped == AM_DP_PLAYSTOP && am.dpmode == AM_DPM_MOMENT && strcmp(l, "DAW PEDAL MODE") == 0 &&
+              strcmp(v, "MOMENTARY") == 0);
+        am_grow_fix();
+        am.dirty |= AM_D_ALL;
+        redraw();
+        dump("global_daw_pedal");
+        /* the editor link: GLOBAL_UP [7] 3, [19] [20]; GLOBAL with [9] 3 sets them, a bad one refused */
+        am_glob_pack(o);
+        CHECK(o[7] == 3 && o[19] == AM_DP_PLAYSTOP && o[20] == AM_DPM_MOMENT);
+        {
+            uint8_t m[3 + 21] = {AM_VH_GLOBAL, 1, 1, 30, 0, 0, 0, 0, 0, 3};
+            memcpy(m + 10, am.sport, AM_SRC_N);
+            memcpy(m + 10 + AM_SRC_N, am.sch, 4);
+            m[21] = AM_DP_UNDO;
+            m[22] = AM_DPM_TAP;
+            am_glob_in(m);
+            CHECK(am.dped == AM_DP_UNDO && am.dpmode == AM_DPM_TAP);
+            m[21] = AM_DP_N;
+            am_glob_in(m);
+            CHECK(am.dped == AM_DP_UNDO);
+            m[9] = 1;                                   /* (a 2q editor: the pedal kept) */
+            m[21] = AM_DP_STOP;
+            am_glob_in(m);
+            CHECK(am.dped == AM_DP_UNDO);
+        }
+        /* saved, and a v11 record read as PLAY / STOP, TAP */
+        am.dped = AM_DP_MARKER;
+        am.dpmode = AM_DPM_MOMENT;
+        am_save_now();
+        CHECK(am_st.cur.dped == AM_DP_MARKER && am_st.cur.dpmode == AM_DPM_MOMENT);
+        {
+            am_rec_t a = am_st.cur, b;
+            a.ver = 11u;
+            memset(a.kdisp, 0x55, sizeof a.kdisp);
+            a.dped = 0x55;
+            a.dpmode = 0x55;
+            a.crc = am_crc32(&a, AM_ST_REC - 4u);
+            CHECK(am_rec_v45_valid(&a, 11u));
+            am_rec_migrate_v45(&b, &a);
+            CHECK(b.ver == 12u && b.dped == AM_DP_PLAYSTOP && b.dpmode == AM_DPM_TAP);
+        }
+        am.dped = AM_DP_PLAYSTOP;
+        am.dpmode = AM_DPM_TAP;
+        am_page_to(AM_PG_KNOBS);
+    }
+
+    /* ===== stage 3: FM1 REMOTE, the SMK side (the pads as the FM-1's white keys, KEYS PANEL, < >, MASTER / track
+     * volumes over op 4, the FM-1's LEDs on the buttons and pads) ===== */
+    {
+#define W(i) wire[i]
+        uint8_t fr[5 + 42 + 116];
+        am_card_t c[8];
+        am_pers_set(AM_P_REMOTE);
+        memset(fr, 0, sizeof fr);
+        fr[0] = 0x7D; fr[1] = 0x46; fr[2] = 0x4C; fr[3] = 0x54; fr[4] = 7;
+        fr[6] = (uint8_t)(1u << (FB_SEQ - 7) | 1u << (FB_PLAY - 7));   /* lb: SEQ, PLAY lit */
+        fr[8] = 1;                                      /* lk: key 0 (F3) lit (bit 0); key 9 (D4) dim */
+        fr[5 + 9 + 1] = (uint8_t)(1u << (9 - 7));
+        memcpy(fr + 5 + 18, "BASS 1", 6);
+        am_pers_rx_sysex(fr, sizeof fr);
+        CHECK(amp.linked && amp.lb == ((1u << FB_SEQ) | (1u << FB_PLAY)) && amp.lk == 1u && amp.dk == (1u << 9));
+        CHECK(am_remote_btn_lit(AM_B_SEQ) && am_remote_btn_lit(AM_B_SEQ_PLAY) && !am_remote_btn_lit(AM_B_FX) &&
+              !am_remote_btn_lit(AM_B_KNOB_BANK));
+        redraw();
+        CHECK(padled_rgb[8] == 0xE6E6E6u && padled_rgb[0] == 0 && padled_rgb[13] == 0x181818u);   /* (pad 9: lower row
+                                                         * first, F3; pad 14: white key 6, D4, dim) */
+        dump("remote_pads_lit");
+        /* a pad: the FM-1's white key, held while it is (op 3 k0..k3) */
+        nwire = 0;
+        ev(AM_EV_PAD, 8, 100);
+        CHECK(nwire == 1 && W(5) == 3 && W(8) == 1 && W(9) == 0 && W(10) == 0 && W(11) == 0 && W(19) == 0xF7);
+        ev(AM_EV_PAD, 1, 100);                          /* upper row, 2nd: white key 10 (A4: key 16) */
+        CHECK(nwire == 2 && W(8) == 1 && W(9) == 0 && W(10) == (1u << (16 - 14)));
+        redraw();
+        CHECK(padled_rgb[8] == 0xFF3C00u && padled_rgb[1] == 0xFF3C00u);
+        ev(AM_EV_PAD, 8, 0);
+        ev(AM_EV_PAD, 1, 0);
+        CHECK(nwire == 4 && W(8) == 0 && W(10) == 0);
+        /* the keybed: MIDI notes, KEYS PANEL (FADER BANK): the FM-1's keys */
+        nsent = 0;
+        nwire = 0;
+        am.oct = 0;
+        ev(AM_EV_KEY, 5, 100);                          /* F3 (48 + 5 = 53): a MIDI note */
+        CHECK(nsent == 1 && nwire == 0);
+        ev(AM_EV_KEY, 5, 0);
+        press(AM_B_FADER_BANK);
+        CHECK(am.rkeys == 1);
+        nsent = 0;
+        ev(AM_EV_KEY, 5, 100);                          /* F3: FM-1 key 0 */
+        ev(AM_EV_KEY, 31, 100);                         /* G5 (79): key 26 */
+        ev(AM_EV_KEY, 0, 100);                          /* C3: below F3, nothing */
+        CHECK(nsent == 0 && am.rkey[5] == 1 && am.rkey[31] == 27 && am.rkey[0] == 0 && W(8) == 1 && W(11) == (1u << (26 - 21)));
+        redraw();
+        dump("remote_keys_panel");
+        press(AM_B_FADER_BANK);                         /* back to MIDI: the FM-1 keys let go */
+        CHECK(am.rkeys == 0 && am.rkey[5] == 0 && W(8) == 0 && W(11) == 0 && nsent == 0);
+        ev(AM_EV_KEY, 5, 0);
+        ev(AM_EV_KEY, 31, 0);
+        ev(AM_EV_KEY, 0, 0);
+        CHECK(nsent == 0 && W(8) == 0);                 /* (the releases: nothing more) */
+        /* < >: SELECT one step each way (op 3 e0) */
+        nwire = 0;
+        press(AM_B_RIGHT);
+        fm1_ms += 25; AM_PROTO_PANEL.poll();
+        CHECK(nwire >= 1 && W(5) == 3 && W(12) == 65);
+        press(AM_B_LEFT);
+        press(AM_B_LEFT);
+        fm1_ms += 25; AM_PROTO_PANEL.poll();
+        CHECK(W(12) == 62);
+        /* K1 MASTER, the faders the tracks' volumes: op 4 */
+        turn(0, 1, 100);
+        CHECK(W(5) == 4 && W(6) == 0 && W(7) == 65 && W(8) == 0xF7 && wire_n == 9);
+        am_pers_cards(c);
+        CHECK(strcmp(c[0].label, "MASTER") == 0 && strcmp(c[0].val, "+") == 0 && !c[0].dim);
+        ev(AM_EV_FADER, 2, 90);
+        CHECK(W(5) == 4 && W(6) == 3 && W(7) == 90 && am.rvol[3] == 90);
+        CHECK(strcmp(am.msg, "T3 VOLUME") == 0 || strstr(am.msg, "T3") != 0);
+        /* the link gone: no LEDs; leaving FM1 REMOTE lets go of the keys */
+        fm1_ms += 4000;
+        AM_PROTO_PANEL.poll();
+        CHECK(!amp.linked && amp.lb == 0 && !am_remote_btn_lit(AM_B_SEQ));
+        ev(AM_EV_PAD, 3, 100);
+        am_pers_set(AM_P_DUMB);
+        CHECK(am.rpads == 0 && amp.keys == 0 && amp.on == 0);
+        ev(AM_EV_PAD, 3, 0);
+#undef W
+    }
+
+    printf("%d checks, %d failed\n", checks, fails);
+    return fails != 0;
+}
