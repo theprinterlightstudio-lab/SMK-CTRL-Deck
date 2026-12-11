@@ -3006,6 +3006,7 @@ namespace ArbiMouseHelper
             BuildPatch();                                          // (stage 2p: PatchEditor.cs)
             BuildGlobalSections();                                 // (SMK CTRL Deck: DeckTabs.cs)
             BuildPorts();
+            LayoutTabs();                                          // (Arbi's order, DeckTabs.cs)
             info.Left = 1000;
             info.Width = 224;
 
@@ -3135,7 +3136,7 @@ namespace ArbiMouseHelper
                     e.Handled = true;
                 }
             };
-            SetTab(TAB_FX);
+            SetTab(TAB_PATCH);                                     // (the first tab)
         }
         void BuildInspector()
         {

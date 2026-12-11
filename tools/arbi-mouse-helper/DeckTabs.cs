@@ -148,6 +148,20 @@ namespace ArbiMouseHelper
         string loopErr = "";
         bool portsRead;
 
+        // the tabs in Arbi's order: PATCH PAGES, MOUSE PADS, KNOBS + FADERS, FX PAGES, KEYBED, GLOBAL, PORTS; the status
+        // line after them
+        void LayoutTabs()
+        {
+            Button[] t = { tabPatch, tabPads, tabMidi, tabFx, tabKeys, tabGlob, tabPorts };
+            int[] w = { 120, 116, 136, 104, 92, 92, 84 };
+            int x = 16;
+            for (int i = 0; i < t.Length; i++) {
+                t[i].SetBounds(x, 12, w[i], 32);
+                x += w[i] + 6;
+            }
+            status.Left = x + 4;
+            status.Width = 994 - status.Left;
+        }
         void BuildPorts()
         {
             tabPorts = B(this, "PORTS", 772, 12, 100, 32, delegate { SetTab(TAB_PORTS); });
