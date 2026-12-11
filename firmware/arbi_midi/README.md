@@ -518,12 +518,14 @@ page; KNOB / FADER BANK leave. DAW MODE keeps its own meaning for these buttons.
     WIN + a key). Windows keeps some WIN combinations for itself; set those with the boxes above.
 - The screen:
   - The header shows "PATCH n", or the page's name in its colour.
-  - The 8 knob cards are two thin rows (K1..K4, K5..K8): the label, its value top right (a CC knob's value, CW),
-    and its title, or what it does in yellow. A knob being turned lights in its colour.
-  - Under them, the page's 16 pads as cards, two rows of 8 as on the SMK, with their number and title. Each card is
-    the colour its LED shows (white while held or toggled on, dark when empty; the page map while PATCH is held),
-    and the pad last pressed is framed white.
-  - The strip shows the last pad used (for 3 s), or the help while PATCH is held.
+  - The 8 knobs are two short rows (K1..K4, K5..K8): a set knob shows its title, or what it does in yellow; an
+    empty one "K5" in grey. A knob being turned lights in its colour.
+  - Under them, the page's 16 pads as a 4 x 4 grid of rounded cards down to the footer, with their number and title
+    (or what they do). Each card is the colour its LED shows (white while held or toggled on; the page map, with the
+    pages' names, while PATCH is held); an empty pad is outlined, and the pad last pressed is framed white.
+  - A knob turned shows big over the pads: K1..K8, what it does, its title (or what it does) large, and a CC's value
+    with a bar, or which side was turned (CCW / CW). It goes 500 ms after the last turn; another knob turned takes over.
+  - The footer shows the last pad used (for 3 s), or the help while PATCH is held (the pads take the strip's room).
   - The pads light in their colour when set, white while held or toggled on, and stay dark when empty.
 - USB: the HID interface gains two reports.
   - ID 3 is a keyboard (8 modifier bits and 6 keys).
@@ -621,7 +623,7 @@ other tabs keep the SMK CTRL Deck layout.
 - The record lives in 0xF2000..0xF3FFF, the top two sectors of the SMK map's free window. ARBI MPE uses only
   0xEB000..0xECFFF of that window, so both firmwares keep their own settings. Four records fit a sector; the two
   sectors take turns, with one erase per 4 saves.
-- Host test: `firmware/arbi_midi/test/run.sh`, run after `./build-arbi-midi.sh`. It covers 1107 checks and writes the screens
+- Host test: `firmware/arbi_midi/test/run.sh`, run after `./build-arbi-midi.sh`. It covers 1112 checks and writes the screens
   to `build/arbi-midi/screens/`.
 ## Files
 

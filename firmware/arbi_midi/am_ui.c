@@ -3,7 +3,8 @@
  * header black and the footer a dark red band, each with a red rule):
  *    0 ..  21  header: ARBI MIDI, MIDI activity, the page and bank (MIDI CTRL: "KNOBS B") or the personality (yellow)
  *   22 .. 190  the body: the 2 x 4 knob cards (am_knob.c: the BANNER metal knob), K1..K4 on top, K5..K8 below; or
- *              a PATCH page (two thin knob rows, the 16 pads under them: am_draw_patch); or
+ *              a PATCH page (two short knob rows, the 16 pads under them 4 x 4 down to the footer, a knob
+ *              turned big over them: am_draw_patch); or
  *              the fader page (4 vertical faders); or the DAW personality's message
  *  192 .. 221  the strip: learn; the program number; the 4 horizontal faders (a fader moved on the knob grid); or the
  *              last note and its velocity (3+ notes held: the chord's name) with a 37-key keyboard, the keys held lit
@@ -919,8 +920,6 @@ static void am_draw_strip(void)
         const char *t = amm.snap ? "SNAP: LEFT DOWN, BACK ON RELEASE"
                         : (amm.btn & 1u) ? "LEFT BUTTON DOWN (DRAG)" : "K1 K2 SNAP  K3 K4 DRAG  K5 K6 MOVE";
         cv_text_in(0, CAP_IN(S, AM_STRIP_H), 240, &AF_S, t, (amm.btn & 1u) || amm.snap ? UX_NAME : T_MID, T_BG);
-    } else if (am.pers == AM_P_DUMB && am.page == AM_PG_PATCH) {  /* (stage 2p) the last pad fired, or the map's help */
-        cv_text_in(0, CAP_IN(S, AM_STRIP_H), 240, &AF_S, am_pp_strip(), apt.dn || apt.last_ms ? UX_NAME : T_MID, T_BG);
     } else if (am.pers == AM_P_DUMB && apt.dn) {                   /* (PATCH held elsewhere: the map) */
         cv_text_in(0, CAP_IN(S, AM_STRIP_H), 240, &AF_S, am_pp_strip(), UX_NAME, T_BG);
     } else if (am.pers == AM_P_DUMB && am.page == AM_PG_FX) {     /* the FX pages: what holding FX does, or a knob on */
@@ -1121,28 +1120,94 @@ static void am_draw_padpage(void)
     }
 }
 
-/* ---- the PATCH pages (MIDI CTRL): the 8 knobs as two thin rows (K1..K4, K5..K8: the label, the value top right,
- * the title or what it does) and the page's 16 pads under them, two rows of 8 as on the SMK. A pad card is in the
- * colour its LED shows (am_pp_pad_led: its colour, white while held or on, the page map while PATCH is held), dark
- * when empty; the pad last pressed framed white. A row is drawn only when what it shows changed. ---- */
-#define AM_PPK_Y 23                                     /* knob rows: y 23 and 58, 34 high */
-#define AM_PPK_H 34
-#define AM_PPP_Y 96                                     /* pad rows: y 96 and 144, 48 high (the card 44, its frame) */
-#define AM_PPP_H 48
+/* ---- the PATCH pages (MIDI CTRL): the 8 knobs as two short rows (K1..K4, K5..K8: the label and the title, or what
+ * it does), the page's 16 pads under them as a 4 x 4 grid of rounded cards down to the footer (the strip's room; its
+ * lines go to the footer, am_pp_foot). A pad card is the colour its LED shows (am_pp_pad_led: its colour, white while
+ * held or on, the page map while PATCH is held), outlined when empty, framed white when pressed last; its number, its
+ * title or what it does (the map: the page's name). A knob turned shows big over the pads (its title or what it does,
+ * the action, a CC's value, the side turned) until AM_PP_SHOW_MS after the last turn; another knob takes over. Only
+ * what changed is drawn. ---- */
+#define AM_PPK_Y 23                                     /* knob rows: y 23 and 44, 20 high */
+#define AM_PPK_H 20
+#define AM_PPP_Y 67                                     /* pad rows: y 67, 105, 143, 181: 38 a row, the card 35 */
+#define AM_PPP_H 38
+#define AM_PPP_CH 35
+#define AM_PPO_H (4 * AM_PPP_H)                         /* the big knob view over the pads: 240 x 152 (two canvases) */
 typedef struct {
-    uint8_t rgb[3], sel;
-    char n[AM_PP_TN + 1];
+    uint8_t rgb[3], sel, act;
+    char n[16];                                         /* the title, or (act) what it does; the map: the page's name */
 } am_ppshow_t;
+typedef struct {
+    uint8_t k, t, v, dir;
+    uint16_t col;
+    char big[16], act[28];
+} am_ppov_t;
+static void am_big_text(int32_t x0, int32_t w, int32_t y, int32_t h, const char *s, uint32_t maxmag, uint16_t fg,
+                        uint16_t bg);                   /* (below, with the volume view) */
 static am_card_t am_ppk_shown[8];
 static am_ppshow_t am_ppp_shown[16];
-static uint8_t am_pp_shown_ok;                          /* bit per row: the knob rows 0, 1; the pad rows 2, 3 */
+static am_ppov_t am_ppo_shown;
+static uint8_t am_pp_shown_ok;                          /* bit per row: knob rows 0, 1; pad rows 2..5; the big view 6 */
 static void am_pp_view(uint32_t p, am_ppshow_t *s)
 {
     memset(s, 0, sizeof *s);
     am_pp_pad_led(p, s->rgb);
-    s->sel = (uint8_t)(!apt.dn && apt.lastp == p + 1u);
-    if (!apt.dn)
-        am_pp_title(apt.page, p, s->n);
+    if (apt.dn) {                                       /* the map: pad n is page n, its name */
+        str_cpy(s->n, am_tt.ppage[p], sizeof s->n);
+        return;
+    }
+    s->sel = (uint8_t)(apt.lastp == p + 1u);
+    am_pp_title(apt.page, p, s->n);
+    if (!s->n[0] && apt.pg[apt.page].pad[p].t) {
+        am_pp_pad_does(&apt.pg[apt.page].pad[p], s->n, sizeof s->n);
+        s->act = 1;
+    }
+}
+static void am_pp_ov(uint32_t i, am_ppov_t *o)          /* what the big view of knob i shows */
+{
+    static const char *const AX[AM_KA_N] = {"MOUSE X", "MOUSE Y", "WHEEL", "H WHEEL"};
+    const am_pknob_t *k = &apt.pg[apt.page].knob[i & 7u];
+    char t[AM_PP_TN + 1], a[16], b[16];
+    memset(o, 0, sizeof *o);
+    o->k = (uint8_t)i;
+    o->t = k->t;
+    o->dir = (uint8_t)(apt.kdir[i & 7u] > 0 ? 1 : 2);
+    o->col = k->col ? am_tt_rgb(k->col - 1u) : BK_COL[i & 3u];
+    am_pp_title(apt.page, AM_PP_PADS + i, t);
+    a[0] = b[0] = 0;
+    switch (k->t) {
+    case AM_KT_CC:
+        o->v = apt.kv[apt.page][i & 7u];
+        str_cpy(a, "CC", sizeof a);
+        fmt_int(a + 2, k->a);
+        str_cpy(o->act, "CC ", sizeof o->act);
+        fmt_int(o->act + 3, k->a);
+        break;
+    case AM_KT_MOUSE:
+        str_cpy(a, AX[k->a % AM_KA_N], sizeof a);
+        str_cpy(o->act, a, sizeof o->act);
+        str_cpy(o->act + str_len(o->act), "  SPEED ", sizeof o->act - str_len(o->act));
+        fmt_int(o->act + str_len(o->act), k->b);
+        break;
+    case AM_KT_CWMIDI:
+        str_cpy(a, "CW CC", sizeof a);
+        fmt_int(a + 5, k->a);
+        str_cpy(o->act, a, sizeof o->act);
+        str_cpy(o->act + str_len(o->act), "  CCW CC", sizeof o->act - str_len(o->act));
+        fmt_int(o->act + str_len(o->act), k->c);
+        break;
+    case AM_KT_CWKEY:
+        am_pp_key_name(k->a, k->b, a, sizeof a);
+        am_pp_key_name(k->c, k->d, b, sizeof b);
+        str_cpy(o->act, a, sizeof o->act);
+        str_cpy(o->act + str_len(o->act), "  /  ", sizeof o->act - str_len(o->act));
+        str_cpy(o->act + str_len(o->act), b, sizeof o->act - str_len(o->act));
+        break;
+    default:
+        str_cpy(a, "NOT SET", sizeof a);
+        break;
+    }
+    str_cpy(o->big, t[0] ? t : a, sizeof o->big);
 }
 static void am_draw_pp_knobs(uint32_t r, const am_card_t *c)
 {
@@ -1154,18 +1219,16 @@ static void am_draw_pp_knobs(uint32_t r, const am_card_t *c)
         int32_t x = AM_CARD_X(k), w = AM_CARD_W;
         int hot = q->hot && !q->dim;
         uint16_t bg = hot ? BK_COL[i & 3u] : T_SURF;
-        uint16_t lc = q->dim ? T_DIM : hot ? RGB(0, 0, 0) : T_MID;
-        uint16_t vc = q->dim ? T_DIM : hot ? RGB(0, 0, 0) : RGB(250, 250, 250);
-        uint16_t mc = q->dim ? T_DIM : hot ? RGB(0, 0, 0) : q->title[0] ? (q->tcol ? q->tcol : BK_COL[i & 3u]) : UX_NAME;
-        const char *s = q->title[0] ? q->title : q->val;
-        const aafont_t *f = text_w(&AF_M, s) <= w - 4 ? &AF_M : &AF_S;
+        uint16_t mc = hot ? RGB(0, 0, 0) : q->title[0] ? (q->tcol ? q->tcol : BK_COL[i & 3u]) : UX_NAME;
         char t[16];
-        text_fit(t, sizeof t, s, f, w - 4);
         cv_rect(x, 0, w, AM_PPK_H, bg);
-        cv_text(x + 4, 4 - AF_S_CAP_Y, &AF_S, q->label, lc);
-        if (q->unit[0])
-            cv_text(x + w - 4 - text_w(&AF_S, q->unit), 4 - AF_S_CAP_Y, &AF_S, q->unit, vc);
-        cv_text_in(x, 19 - (f == &AF_M ? AF_M_CAP_Y : AF_S_CAP_Y), w, f, t, mc, bg);
+        if (q->dim) {                                   /* empty: "K5" in grey */
+            cv_text(x + 4, CAP_IN(S, AM_PPK_H), &AF_S, q->label, T_DIM);
+        } else {                                        /* set: its title, or what it does, the whole width (the
+                                                         * column says which knob; the big view names it) */
+            text_fit(t, sizeof t, q->title[0] ? q->title : q->val, &AF_S, w - 6);
+            cv_text_in(x, CAP_IN(S, AM_PPK_H), w, &AF_S, t, mc, bg);
+        }
         cv_frame(x, 0, w, AM_PPK_H, T_LINE);
     }
     cv_blit(0, (uint32_t)(AM_PPK_Y + (AM_PPK_H + 1) * (int32_t)r));
@@ -1174,39 +1237,69 @@ static void am_draw_pp_pads(uint32_t r, const am_ppshow_t *v)
 {
     uint32_t c;
     cv_begin(240, AM_PPP_H, T_BG);
-    for (c = 0; c < 8u; c++) {
-        uint32_t q = r * 8u + c;
-        int32_t x = 2 + 30 * (int32_t)c;
+    for (c = 0; c < 4u; c++) {
+        uint32_t q = r * 4u + c;
+        int32_t x = AM_CARD_X(c), w = AM_CARD_W, h = AM_PPP_CH, in = v[q].sel ? 2 : 1;
         int on = v[q].rgb[0] | v[q].rgb[1] | v[q].rgb[2];
         uint16_t col = on ? RGB(v[q].rgb[0], v[q].rgb[1], v[q].rgb[2]) : T_SURF;
         uint16_t tc = on ? RGB(0, 0, 0) : T_MID;
-        char n[4];
-        cv_rect(x, 2, 26, AM_PPP_H - 4, col);
-        if (v[q].sel) {
-            cv_frame(x - 2, 0, 30, AM_PPP_H, RGB(250, 250, 250));
-            cv_frame(x - 1, 1, 28, AM_PPP_H - 2, RGB(250, 250, 250));
-        }
+        uint16_t ring = v[q].sel ? RGB(250, 250, 250) : on ? col : RGB(120, 120, 124);
+        char n[4], t[16];
+        cv_rrect(x, 0, w, h, -7, ring, T_BG);           /* (-r: rounded in every style) */
+        if (v[q].sel || !on)
+            cv_rrect(x + in, in, w - 2 * in, h - 2 * in, -6, col, ring);
         fmt_int(n, (int32_t)q + 1);
-        cv_text(x + 13 - text_w(&AF_S, n) / 2, 2 + CAP_IN(S, 28), &AF_S, n, tc);
-        if (v[q].n[0]) {                                /* a title: its first characters that fit */
-            char tt[AM_PP_TN + 1];
-            uint32_t k;
-            str_cpy(tt, v[q].n, sizeof tt);
-            for (k = str_len(tt); k > 1u && text_w(&AF_S, tt) > 24; k--)
-                tt[k - 1u] = 0;
-            cv_text(x + 13 - text_w(&AF_S, tt) / 2, 2 + 24 + CAP_IN(S, 16), &AF_S, tt, tc);
+        cv_text(x + 6, 4 - AF_S_CAP_Y, &AF_S, n, tc);
+        if (v[q].n[0]) {
+            const aafont_t *f = !v[q].act && text_w(&AF_M, v[q].n) <= w - 6 ? &AF_M : &AF_S;
+            text_fit(t, sizeof t, v[q].n, f, w - 6);
+            cv_text_in(x, (f == &AF_M ? 18 - AF_M_CAP_Y : 21 - AF_S_CAP_Y), w, f, t,
+                       on ? RGB(0, 0, 0) : v[q].act ? T_MID : RGB(250, 250, 250), col);
         }
     }
     cv_blit(0, (uint32_t)(AM_PPP_Y + AM_PPP_H * (int32_t)r));
 }
+static const am_ppov_t *am_ppo;
+static void am_pp_ov_paint(void)                        /* the big knob view, 240 x AM_PPO_H (cv_oy: which half) */
+{
+    const am_ppov_t *o = am_ppo;
+    char l[3];
+    l[0] = 'K';
+    l[1] = (char)('1' + o->k);
+    l[2] = 0;
+    cv_rrect(3, 1, 234, AM_PPO_H - 4, -10, o->col, T_BG);
+    cv_rrect(5, 3, 230, AM_PPO_H - 8, -8, T_SURF, o->col);
+    cv_text(14, 12 - AF_M_CAP_Y, &AF_M, l, o->col);
+    if (o->act[0]) {
+        char t[28];
+        text_fit(t, sizeof t, o->act, &AF_S, 180);
+        cv_text_r(226, 14 - AF_S_CAP_Y, &AF_S, t, T_MID, T_SURF);
+    }
+    am_big_text(12, 216, 50, 44, o->big, 3, o->t ? o->col : T_DIM, T_SURF);
+    if (o->t == AM_KT_CC) {                             /* a CC: its value, a bar */
+        char n[6];
+        int32_t fw = (int32_t)o->v * 196 / 127;
+        cv_rect(22, 106, 196, 10, T_LINE);
+        if (fw > 0)
+            cv_rect(22, 106, fw, 10, o->col);
+        fmt_int(n, o->v);
+        cv_text_in(0, 124 - AF_M_CAP_Y, 240, &AF_M, n, RGB(250, 250, 250), T_SURF);
+    } else if (o->t) {                                  /* the side turned: CCW on the left, CW on the right */
+        uint16_t lb = o->dir == 2u ? o->col : T_BG, rb = o->dir == 1u ? o->col : T_BG;
+        uint16_t lt = o->dir == 2u ? RGB(0, 0, 0) : T_MID, rt = o->dir == 1u ? RGB(0, 0, 0) : T_MID;
+        cv_rrect(22, 104, 94, 32, -6, lb, T_SURF);
+        cv_rrect(124, 104, 94, 32, -6, rb, T_SURF);
+        am_mk_tri(32, 112, 16, 0, lt);
+        am_mk_tri(200, 112, 16, 1, rt);
+        cv_text(48, 104 + CAP_IN(S, 32), &AF_S, "CCW", lt);
+        cv_text_r(194, 104 + CAP_IN(S, 32), &AF_S, "CW", rt, rb);
+    }
+}
 static void am_draw_patch(int all)
 {
     am_card_t now[8];
-    am_ppshow_t v[16];
     uint32_t r, i;
     am_pp_cards(now);
-    for (i = 0; i < 16u; i++)
-        am_pp_view(i, &v[i]);
     for (r = 0; r < 2u; r++) {
         int same = !all && ((am_pp_shown_ok >> r) & 1u);
         for (i = r * 4u; same && i < r * 4u + 4u; i++)
@@ -1217,11 +1310,38 @@ static void am_draw_patch(int all)
                 am_ppk_shown[i] = now[i];
             am_pp_shown_ok |= (uint8_t)(1u << r);
         }
-        if (all || !((am_pp_shown_ok >> (2u + r)) & 1u) || memcmp(&v[r * 8u], &am_ppp_shown[r * 8u], 8u * sizeof v[0])) {
-            am_draw_pp_pads(r, v);
-            memcpy(&am_ppp_shown[r * 8u], &v[r * 8u], 8u * sizeof v[0]);
-            am_pp_shown_ok |= (uint8_t)(4u << r);
+    }
+    if (apt.kshow) {                                    /* a knob turned: shown big over the pads */
+        am_ppov_t o;
+        am_pp_ov(apt.kshow - 1u, &o);
+        if (all || !((am_pp_shown_ok >> 6) & 1u) || memcmp(&o, &am_ppo_shown, sizeof o)) {
+            am_ppo = &o;
+            cv_begin(240, 120, T_BG);
+            cv_oy = 0;
+            am_pp_ov_paint();
+            cv_blit(0, AM_PPP_Y);
+            cv_begin(240, AM_PPO_H - 120, T_BG);
+            cv_oy = -120;
+            am_pp_ov_paint();
+            cv_blit(0, AM_PPP_Y + 120);
+            cv_oy = 0;
+            am_ppo_shown = o;
+            am_pp_shown_ok = (uint8_t)((am_pp_shown_ok & 3u) | 0x40u);   /* (the pads: drawn again after it) */
         }
+        return;
+    }
+    am_pp_shown_ok &= (uint8_t)~0x40u;
+    {
+        am_ppshow_t v[16];
+        for (i = 0; i < 16u; i++)
+            am_pp_view(i, &v[i]);
+        for (r = 0; r < 4u; r++)
+            if (all || !((am_pp_shown_ok >> (2u + r)) & 1u) ||
+                memcmp(&v[r * 4u], &am_ppp_shown[r * 4u], 4u * sizeof v[0])) {
+                am_draw_pp_pads(r, v);
+                memcpy(&am_ppp_shown[r * 4u], &v[r * 4u], 4u * sizeof v[0]);
+                am_pp_shown_ok |= (uint8_t)(4u << r);
+            }
     }
 }
 
@@ -1374,7 +1494,7 @@ static void am_ui_frame(void)
             am_draw_faders((d & AM_D_BODY) != 0);
     } else if (am.pers == AM_P_DUMB && am.page == AM_PG_PATCH) {
         if (d & AM_D_BODY) {
-            lcd_fill(0, AM_HEAD_H, 240, AM_STRIP_Y - AM_HEAD_H, T_BG);
+            lcd_fill(0, AM_HEAD_H, 240, AM_FOOT_Y - AM_HEAD_H, T_BG);   /* (the pads: the strip's room too) */
             am_shown_ok = 0;                            /* (the knob cards: drawn again when back) */
             am_pp_shown_ok = 0;
         }
@@ -1385,7 +1505,7 @@ static void am_ui_frame(void)
             lcd_fill(0, AM_HEAD_H, 240, AM_STRIP_Y - AM_HEAD_H, T_BG);
         am_draw_cards((d & AM_D_BODY) != 0);
     }
-    if (d & AM_D_STRIP)
+    if ((d & AM_D_STRIP) && !(am.pers == AM_P_DUMB && am.page == AM_PG_PATCH))   /* (PATCH: the pads are there) */
         am_draw_strip();
     if (d & AM_D_FOOT)
         am_draw_foot();

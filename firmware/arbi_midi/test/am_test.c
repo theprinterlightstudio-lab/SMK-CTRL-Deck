@@ -4194,21 +4194,24 @@ int main(int argc, char **argv)
         }
         redraw();
         dump("patch_page");
-        /* the screen: two thin knob rows (K1 at y 23), the 16 pads under them (row 1 at y 96): P1 in its LED colour,
-         * P6 (empty) dark, nothing framed yet */
+        /* the screen: two short knob rows (K1 at y 23), the 16 pads under them 4 x 4 (card x 3 + 59 c, y 67 + 38 r,
+         * 57 x 35, rounded): P1 in its LED colour to its edge, P6 and P9 (empty) dark inside a grey ring, nothing framed */
+#define PPE(p) fb[(67 + 38 * ((p) / 4) + 17) * 240 + 3 + 59 * ((p) % 4)]       /* a pad card's left edge (mid height) */
+#define PPI(p) fb[(67 + 38 * ((p) / 4) + 17) * 240 + 6 + 59 * ((p) % 4)]       /* .. 3 px inside it */
         {
             uint8_t c0[3];
             am_pp_pad_led(0, c0);
-            CHECK(fb[100 * 240 + 4] == RGB(c0[0], c0[1], c0[2]) && fb[100 * 240 + 154] == T_SURF &&
-                  fb[150 * 240 + 4] == T_SURF && fb[25 * 240 + 5] == T_SURF && fb[97 * 240 + 0] == T_BG);
+            CHECK(PPE(0) == RGB(c0[0], c0[1], c0[2]) && PPI(0) == RGB(c0[0], c0[1], c0[2]) && PPI(5) == T_SURF &&
+                  PPE(5) == RGB(120, 120, 124) && PPI(8) == T_SURF && fb[25 * 240 + 4] == T_SURF && !apt.kshow);
+            CHECK(strcmp(am_pp_foot(), "PATCH: NEXT  KNOB/FADER BANK: BACK") == 0);   /* (the strip's lines: the footer) */
         }
         /* P1: CC 20 127 on ARBI KEYS ch 3; let go: 0 */
         nsent = 0;
         ev(AM_EV_PAD, 0, 100);
         CHECK(nsent == 1 && CBL(0) == AM_CBL_KEYS && PST(0) == 0xB2 && PD1(0) == 20 && PD2(0) == 127);
         frame();                                        /* (only what changed: P1 white while held, framed) */
-        CHECK(fb[100 * 240 + 4] == RGB(240, 240, 240) && fb[97 * 240 + 0] == RGB(250, 250, 250) && apt.lastp == 1);
-        CHECK(strncmp(apt.last, "P1 VOL UP  CC 20", 16) == 0);
+        CHECK(PPI(0) == RGB(240, 240, 240) && PPE(0) == RGB(250, 250, 250) && apt.lastp == 1);
+        CHECK(strncmp(apt.last, "P1 VOL UP  CC 20", 16) == 0 && am_pp_foot() == apt.last);   /* (in the footer, 3 s) */
         ev(AM_EV_PAD, 0, 0);
         CHECK(nsent == 2 && PD2(1) == 0);
         /* P2: CTRL+C held while the pad is (keyboard report 3), let go: up */
@@ -4251,15 +4254,35 @@ int main(int argc, char **argv)
         am_hq_r = am_hq_w;
         turn(3, 1, 100);
         CHECK(HQN() == 2 && HQ(0)[0] == 3 && HQ(0)[2] == 0x4F && HQ(1)[2] == 0);
+        /* a knob turned: shown big over the pads (the last one turned took over: K4), in its colour; 500 ms after
+         * the last turn the pads are back */
+        {
+            const am_pknob_t *k4 = &apt.pg[0].knob[3];
+            uint16_t kc = k4->col ? am_tt_rgb(k4->col - 1u) : BK_COL[3];
+            redraw();
+            CHECK(apt.kshow == 4 && fb[107 * 240 + 4] == kc && fb[107 * 240 + 8] == T_SURF && PPE(0) != RGB(250, 250, 250));
+            dump("patch_knob_show");
+            turn(0, 1, 100);                            /* K1: takes over, a CC: its value */
+            frame();
+            CHECK(apt.kshow == 1 && fb[107 * 240 + 4] == BK_COL[0] && apt.kv[0][0] == 4);
+            dump("patch_knob_show_cc");
+            run_ms(450);
+            CHECK(apt.kshow == 1);
+            run_ms(100);
+            frame();
+            CHECK(!apt.kshow && PPI(5) == T_SURF && PPE(5) == RGB(120, 120, 124));
+        }
         /* the pads lit: set ones in their colour, empty ones dark; a held one white */
         redraw();
         CHECK(padled_rgb[0] != 0 && padled_rgb[5] == 0);
         ev(AM_EV_PAD, 1, 100);
         redraw();
         CHECK(padled_rgb[1] == 0xF0F0F0u);
-        CHECK(fb[100 * 240 + 34] == RGB(240, 240, 240) && fb[97 * 240 + 30] == RGB(250, 250, 250) &&
-              fb[97 * 240 + 0] == T_BG);                /* (P2 held and framed; P1 no longer) */
+        CHECK(PPI(1) == RGB(240, 240, 240) && PPE(1) == RGB(250, 250, 250) &&
+              PPE(0) != RGB(250, 250, 250));            /* (P2 held and framed; P1 no longer) */
         dump("patch_pads_held");
+#undef PPE
+#undef PPI
         /* leaving with a key held: let go */
         am_hq_r = am_hq_w;
         press(AM_B_KNOB_BANK);

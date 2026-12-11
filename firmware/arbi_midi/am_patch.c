@@ -41,6 +41,7 @@
 #define AM_PP_RUNS 4u                                   /* multi-actions running at once */
 #define AM_PP_HOLD_MS 400u                              /* PATCH held this long: the map stays, the release does not
                                                          * step */
+#define AM_PP_SHOW_MS 500u                              /* a knob turned: its big view stays so long after the last turn */
 enum { AM_PPR_PAGES = 1, AM_PPR_POOL = 2 };
 
 /* a pad: t (AM_PK_*), cp (channel 0..3, port 4..5 AM_PT_*, 6 TOGGLE, 7 AT ITS POINT), a b c, col (0 the pad's
@@ -105,6 +106,9 @@ static struct {
     uint32_t saves, fails;
     uint8_t page, dn, used;                             /* the page shown; PATCH held, something done while held */
     uint8_t lastp;                                      /* the pad last pressed on this page + 1 (0 none): framed */
+    uint8_t kshow;                                      /* the knob turned last + 1: shown big over the pads (am_ui.c) */
+    uint32_t kshow_ms;                                  /* .. since (fm1_ms | 1): gone AM_PP_SHOW_MS after the last turn */
+    int8_t kdir[AM_PP_KNOBS];                           /* each knob's last turn: +1 CW, -1 CCW */
     uint32_t dn_ms;
     uint8_t kv[AM_PP_PAGES][AM_PP_KNOBS];               /* AM_KT_CC knobs' values */
     uint16_t latch[AM_PP_PAGES];                        /* TOGGLE pads on */
@@ -557,6 +561,7 @@ static void am_pp_goto(uint32_t pg)
     apt.page = (uint8_t)(pg % AM_PP_PAGES);
     apt.last_ms = 0;
     apt.lastp = 0;
+    apt.kshow = 0;
     am_mouse_sel_up(7, apt.page);                       /* (the helper's editor: this page) */
     am.dirty |= AM_D_HEAD | AM_D_CARDS | AM_D_STRIP | AM_D_PADS | AM_D_FOOT;
 }
@@ -588,8 +593,9 @@ static void am_pp_leave(void)                           /* (am_page_to: off the 
     apt.rbtn = 0;
     am_hid_push(0, 0, 0, 0, 0);                         /* (a relative click held: up) */
     apt.dn = 0;
+    apt.kshow = 0;
 }
-static void am_pp_fired(uint32_t p, const am_ppad_t *q)   /* the strip: "P5 COPY  CTRL+C" */
+static void am_pp_fired(uint32_t p, const am_ppad_t *q)   /* the footer: "P5 COPY  CTRL+C" */
 {
     char t[AM_PP_TN + 1], d[16];
     str_cpy(apt.last, "P", sizeof apt.last);
@@ -603,7 +609,7 @@ static void am_pp_fired(uint32_t p, const am_ppad_t *q)   /* the strip: "P5 COPY
     str_cpy(apt.last + str_len(apt.last), "  ", sizeof apt.last - str_len(apt.last));
     str_cpy(apt.last + str_len(apt.last), d, sizeof apt.last - str_len(apt.last));
     apt.last_ms = fm1_ms | 1u;
-    am.dirty |= AM_D_STRIP;
+    am.dirty |= AM_D_STRIP | AM_D_FOOT;
 }
 static void am_pp_pad(uint32_t p, uint32_t vel)
 {
@@ -709,6 +715,9 @@ static void am_pp_knob(uint32_t i, int32_t d)
         break;
     }
     am.khot_ms[i & 7u] = fm1_ms | 1u;
+    apt.kdir[i & 7u] = (int8_t)(d > 0 ? 1 : -1);
+    apt.kshow = (uint8_t)((i & 7u) + 1u);              /* (shown big; another knob turned takes over) */
+    apt.kshow_ms = fm1_ms | 1u;
     am.dirty |= AM_D_CARDS;
 }
 
@@ -977,7 +986,11 @@ static void am_pp_poll(void)
     }
     if (apt.last_ms && fm1_ms - apt.last_ms >= 3000u) {
         apt.last_ms = 0;
-        am.dirty |= AM_D_STRIP;
+        am.dirty |= AM_D_STRIP | AM_D_FOOT;
+    }
+    if (apt.kshow && fm1_ms - apt.kshow_ms >= AM_PP_SHOW_MS) {   /* the big knob view: back to the pads */
+        apt.kshow = 0;
+        am.dirty |= AM_D_CARDS;
     }
     am_pp_upload();
 }
@@ -1038,8 +1051,12 @@ static const char *am_pp_strip(void)
         return apt.last;
     return "PADS: ACTIONS   K1-K8   < > PAGES";
 }
-static const char *am_pp_foot(void)
+static const char *am_pp_foot(void)                     /* (the pads fill the strip's room: its lines are here) */
 {
+    if (apt.dn)
+        return am_pp_strip();                           /* PATCH held: the map's help */
+    if (apt.last_ms)
+        return apt.last;                                /* the last pad fired, 3 s */
     return amm.linked ? "PATCH: NEXT  KNOB/FADER BANK: BACK" : "NO HELPER (APPS)  PATCH: NEXT";
 }
 static void am_pp_pad_led(uint32_t p, uint8_t *rgb)     /* a pad's LED on the PATCH pages (or the map, PATCH held) */
