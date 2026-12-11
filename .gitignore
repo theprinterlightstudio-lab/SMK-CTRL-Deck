@@ -3,3 +3,4 @@ __pycache__/
 *.fwsc
 tools/arbi-mouse-helper/*.exe
 .DS_Store
+tools/arbi-mouse-helper/ARBI Mouse Helper 2h.ico
