@@ -35,9 +35,12 @@ The Deck: `tools/arbi-mouse-helper/build-helper.bat` (Windows' own .NET Framewor
 
 ## Install
 
-```sh
+Windows (PowerShell, in this folder; `python3` on Windows is only the Microsoft Store placeholder, so use `py`):
+
+```powershell
 py -m pip install mido python-rtmidi
-py toolsm1_install.py buildrbi-midi-smk37-elite.fwsc
+py tools/fm1_install.py --info                               # the keyboard's port and identity
+py tools/fm1_install.py build/arbi-midi-smk37-elite.fwsc
 ```
 
 Back to stock: hold OCTAVE- + OCTAVE+ for 5 s (UBOOT) and use the manufacturer's updater. Follow

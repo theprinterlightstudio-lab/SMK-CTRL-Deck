@@ -22,7 +22,9 @@ showed and, for MIDI, what a MIDI monitor (MIDI-OX, Protokol) received.
 
 ## 1. Install and boot
 
-- [ ] `py toolsm1_install.py buildrbi-midi-smk37-elite.fwsc` finishes; the keyboard restarts.
+- [ ] In PowerShell, in the ARBI-MIDI-CTRL folder: `py tools/fm1_install.py --info` finds the keyboard and prints
+      its identity (SMK-37 Elite).
+- [ ] `py tools/fm1_install.py build/arbi-midi-smk37-elite.fwsc` finishes; the keyboard restarts.
 - [ ] The screen shows ARBI MIDI's knob grid (black header, 2 × 4 knob cards, red footer). No flicker, no garbled text.
 - [ ] Power off and on: it boots the same way (two failed boots in a row would enter UBOOT instead).
 
@@ -30,7 +32,8 @@ showed and, for MIDI, what a MIDI monitor (MIDI-OX, Protokol) received.
 
 - [ ] Hold OCTAVE- + OCTAVE+ for 5 s: the unit enters UBOOT, and the manufacturer's updater sees it.
 - [ ] With the manufacturer's updater, install the stock package; the unit boots stock firmware.
-- [ ] From stock, `py toolsm1_install.py buildrbi-midi-smk37-elite.fwsc` again; it boots ARBI MIDI.
+- [ ] From stock, `py tools/fm1_install.py build/arbi-midi-smk37-elite.fwsc` again; it boots ARBI MIDI.
+- [ ] From ARBI MIDI itself: `py tools/fm1_install.py --info` finds it (port "ARBI MIDI"), so later updates work.
       (`fm1_install.py` talks to a running firmware, not to UBOOT.)
 
 If either step fails, stop and go back to the firmware you noted in section 0.
