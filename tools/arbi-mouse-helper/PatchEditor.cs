@@ -40,8 +40,9 @@ namespace ArbiMouseHelper
         int pickLeft, stepY;
         int pickWhat;                                              // 0 the pad's point (a drag's start), 1 a step's, 2 a drag's target
         public const int PICK_S = 5;                               // the pointer is taken this many seconds after the button
-        CheckBox penter;
-        ComboBox pdbtn;
+        CheckBox penter, psenter;                                  // ENTER after a key string / a TYPE TEXT step
+        ComboBox pdbtn, pview;
+        Label lview;
         NumericUpDown px2, py2;
         Label plx2, ply2, ldbtn;
         Button ppick2;
@@ -181,6 +182,10 @@ namespace ArbiMouseHelper
             pdbtn = C(pinsp, 0, 0, 110);
             pdbtn.Items.AddRange(PP.BUTTONS);
             pdbtn.SelectedIndexChanged += delegate { if (!loading) PSet(delegate(PPad d) { d.A = 1 << Math.Max(0, pdbtn.SelectedIndex); }, null); };
+            lview = L(pinsp, "BIG VIEW ON THE SMK WHILE TURNED", 0, 0, 300, DIM, 8.5f, false);
+            pview = C(pinsp, 0, 0, 200);
+            pview.Items.AddRange(PP.VIEWS);
+            pview.SelectedIndexChanged += delegate { if (!loading) PSet(null, delegate(PKnob k) { k.View = Math.Max(0, pview.SelectedIndex); }); };
             lpick = L(pinsp, "", 0, 0, 380, SEL, 9f, true);
             ppoint = Chk(pinsp, "AT ITS POINT  (else where the pointer is)");
             ppoint.CheckedChanged += delegate { if (!loading) { PSet(delegate(PPad d) { d.AtPoint = ppoint.Checked; }, null); PRefillInsp(); } };
@@ -262,6 +267,8 @@ namespace ArbiMouseHelper
             psmode.SelectedIndexChanged += sclick;
             psS = T(pinsp, 0, 0, 300);
             psS.TextChanged += delegate { if (!loading) StepSet(delegate(PStep s) { s.S = psS.Text; }); };
+            psenter = Chk(pinsp, "PRESS ENTER AFTER IT");
+            psenter.CheckedChanged += delegate { if (!loading) StepSet(delegate(PStep s) { if (s.Op == PP.SO_TYPE) s.B = psenter.Checked ? 1 : 0; }); };
             pspick = B(pinsp, "Pick the point (" + PICK_S + " s)", 0, 0, 170, 26, delegate { StartPick(1); });
             psbrowse = B(pinsp, "Browse", 0, 0, 80, 26, delegate { Browse(psS); });
             pickTimer.Interval = 1000;
@@ -540,6 +547,11 @@ namespace ArbiMouseHelper
                 ShowKey(pmods2, pkey2, k.C, k.D);
                 y += 84;
             }
+            if (!pad && t != PP.KT_NONE) {                         // (every knob kind: encoder or arrows on the SMK)
+                Place(lview, pview, 14, y);
+                pview.SelectedIndex = Math.Min(2, Math.Max(0, k.View));
+                y += 52;
+            }
             if (pad && (t == PP.PK_MOVE || t == PP.PK_CLICK || t == PP.PK_RIGHT || t == PP.PK_MIDDLE)) {
                 if (t != PP.PK_MOVE) {
                     ppoint.SetBounds(14, y, 330, 24);
@@ -709,7 +721,7 @@ namespace ArbiMouseHelper
             bool was = loading;
             loading = true;
             foreach (Control c in new Control[] { psop, lsA, psA, lsB, psB, pskey, catchers[pskey], psbtn, psmode, psS, pspick,
-                                                  psbrowse, lpick })
+                                                  psbrowse, lpick, psenter })
                 c.Visible = false;
             foreach (CheckBox cb in psmods) cb.Visible = false;
             PStep s = SelStep();
@@ -729,6 +741,9 @@ namespace ArbiMouseHelper
                 psS.SetBounds(14, y, 388, 24);
                 psS.Visible = true;
                 psS.Text = s.S;
+                psenter.SetBounds(14, y + 30, 330, 24);
+                psenter.Visible = true;
+                psenter.Checked = s.B == 1;
                 break;
             case PP.SO_APP:
                 psS.SetBounds(14, y, 300, 24);

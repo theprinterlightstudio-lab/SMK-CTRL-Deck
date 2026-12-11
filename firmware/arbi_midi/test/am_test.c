@@ -4227,18 +4227,26 @@ int main(int argc, char **argv)
               (HQ(0)[4] | HQ(0)[5] << 8) == 8192);
         ev(AM_EV_PAD, 3, 0);
         CHECK(HQN() == 2 && HQ(1)[0] == 4 && HQ(1)[1] == 0 && (HQ(1)[2] | HQ(1)[3] << 8) == 16384);
-        /* P3: "Hi", 100 ms, ENTER, CC 50 64, then sequence 1's "!" (US layout: shifted keys) */
+        /* P3: "Hi", 100 ms, ENTER, CC 50 64, then sequence 1's "!" (US layout: shifted keys); typed as a hand would:
+         * a character or a tap, then AM_PP_TYPE_MS before the next step */
         am_hq_r = am_hq_w;
         nsent = 0;
         ev(AM_EV_PAD, 2, 100);
         ev(AM_EV_PAD, 2, 0);
         fm1_ms += 1; am_pers_poll();
-        CHECK(HQN() == 4 && HQ(0)[1] == 0x02 && HQ(0)[2] == 0x0B && HQ(1)[2] == 0 && HQ(2)[1] == 0 && HQ(2)[2] == 0x0C);
+        CHECK(HQN() == 2 && HQ(0)[1] == 0x02 && HQ(0)[2] == 0x0B && HQ(1)[2] == 0);   /* H (shifted), then a pause */
+        run_ms(AM_PP_TYPE_MS - 5u);
+        CHECK(HQN() == 2);
+        run_ms(10);
+        CHECK(HQN() == 4 && HQ(2)[1] == 0 && HQ(2)[2] == 0x0C);                       /* i */
         run_ms(60);
         CHECK(HQN() == 4 && nsent == 0);                /* (the delay) */
         run_ms(60);
-        CHECK(HQN() == 8 && HQ(4)[2] == 0x28 && nsent == 1 && PST(0) == 0xB0 && PD1(0) == 50 && HQ(6)[1] == 0x02 &&
-              HQ(6)[2] == 0x1E && !apt.run[0].on);
+        CHECK(HQN() == 6 && HQ(4)[2] == 0x28 && nsent == 0);                          /* ENTER, then a pause */
+        run_ms(AM_PP_TYPE_MS + 5u);
+        CHECK(HQN() == 8 && nsent == 1 && PST(0) == 0xB0 && PD1(0) == 50 && HQ(6)[1] == 0x02 && HQ(6)[2] == 0x1E);
+        run_ms(AM_PP_TYPE_MS + 5u);                     /* ("!": its pause, then the end) */
+        CHECK(!apt.run[0].on);
         /* the knobs: K1 CC 30 (both ports), K2 the pointer, K3 CW / CCW CCs, K4 RIGHT / LEFT tapped */
         nsent = 0;
         am_hq_r = am_hq_w;
@@ -4266,6 +4274,16 @@ int main(int argc, char **argv)
             frame();
             CHECK(apt.kshow == 1 && fb[107 * 240 + 4] == BK_COL[0] && apt.kv[0][0] == 4);
             dump("patch_knob_show_cc");
+            apt.pg[0].knob[3].cp |= AM_KV_ENC;         /* K4 (CW / CCW keys) set to an encoder: the needle moves */
+            {
+                uint8_t p0 = apt.kpos[3];
+                turn(3, -1, 100);
+                frame();
+                CHECK(apt.kshow == 4 && apt.kpos[3] == ((p0 - 4) & 127));
+                dump("patch_knob_show_enc");
+            }
+            apt.pg[0].knob[3].cp &= (uint8_t)~AM_KV_ENC;
+            turn(0, -1, 100);                           /* (back to K1, 3) */
             run_ms(450);
             CHECK(apt.kshow == 1);
             run_ms(100);

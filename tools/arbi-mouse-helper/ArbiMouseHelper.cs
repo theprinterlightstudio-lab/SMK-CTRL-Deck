@@ -6251,6 +6251,25 @@ namespace ArbiMouseHelper
                             Check(known && KeyCatch.Usage(Keys.C) == 0x06 && KeyCatch.Usage(Keys.F5) == 0x3E && KeyCatch.Usage(Keys.D0) == 0x27 &&
                                   KeyCatch.Usage(Keys.ControlKey) == 0 && KeyCatch.Usage(Keys.LWin) == 0,
                                   "PATCH: the shortcut box: the PC's keys as the SMK's (a modifier alone: none)");
+                            // a knob's big view (bits 6 / 7 of its cp); a TYPE TEXT step with ENTER after it
+                            PatchBook vb = new PatchBook(null);
+                            PKnob ve = vb.Knob[0, 0]; ve.T = PP.KT_CWKEY; ve.B = 0x4F; ve.D = 0x50; ve.View = 1; ve.Ch = 2;
+                            PKnob va = vb.Knob[0, 1]; va.T = PP.KT_CC; va.A = 7; va.View = 2;
+                            PPad tm = vb.Pad[0, 0]; tm.T = PP.PK_MULTI;
+                            PStep ts1 = new PStep(); ts1.Op = PP.SO_TYPE; ts1.S = "ab"; ts1.B = 1; tm.Steps.Add(ts1);
+                            PStep ts2 = new PStep(); ts2.Op = PP.SO_TYPE; ts2.S = "c"; tm.Steps.Add(ts2);
+                            PatchBook.Compiled vc = vb.Compile();
+                            int vsq = vc.Pads[0][2];
+                            PatchBook vr = new PatchBook(null);
+                            vr.Adopt(vc.Pads, vc.Knobs, vc.Pool, vc.Titles);
+                            PatchBook vd = new PatchBook(null);
+                            vd.Deser(vb.Ser().Split('\n'));
+                            Check(vc.Knobs[0][1] == (2 | 0x40) && vc.Knobs[0][8] == 0x80 && vr.Knob[0, 0].View == 1 && vr.Knob[0, 0].Ch == 2 &&
+                                  vr.Knob[0, 1].View == 2 && vd.Knob[0, 0].View == 1 && vd.Knob[0, 1].View == 2,
+                                  "PATCH: a knob's big view (ENCODER / ARROWS) sent, adopted, kept");
+                            Check(vc.Pool[vsq][6] == PP.SO_KEY && vc.Pool[vsq][8] == 0x28 && vc.Pool[vsq][9] == PP.SO_CHAR &&
+                                  vr.Pad[0, 0].Steps.Count == 2 && vr.Pad[0, 0].Steps[0].B == 1 && vr.Pad[0, 0].Steps[1].B == 0 &&
+                                  vd.Pad[0, 0].Steps[0].B == 1, "PATCH: a TYPE TEXT step with ENTER after it");
                         }
                         // the link: the SMK's (empty) pages come up; the master copy goes down, only what differs
                         rh.PB = pb;

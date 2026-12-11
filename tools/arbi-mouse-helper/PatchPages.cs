@@ -40,6 +40,8 @@ namespace ArbiMouseHelper
         public static readonly string[] STEP_NAMES = { "SHORTCUT (tap)", "KEYS DOWN (hold)", "ALL KEYS UP", "TYPE TEXT",
                                                        "DELAY", "MIDI CC", "MIDI NOTE", "CLICK", "MOVE POINTER", "WHEEL", "OPEN APP" };
         public static readonly string[] PORTS = { "ARBI MIDI", "ARBI KEYS", "BOTH" };
+        // a knob's big view on the SMK while it is turned (am_patch.c AM_KV_*): by its kind (MIDI: the encoder), or set
+        public static readonly string[] VIEWS = { "AUTO  (MIDI: ENCODER)", "ENCODER", "ARROWS  (CCW / CW)" };
         public static readonly string[] BUTTONS = { "LEFT", "RIGHT", "MIDDLE" };
         public static readonly string[] CLICK_MODES = { "CLICK", "DOWN", "UP" };
 
@@ -130,7 +132,8 @@ namespace ArbiMouseHelper
             case PP.SO_KEY: return "SHORTCUT " + PP.Combo(A, B);
             case PP.SO_DOWN: return "HOLD " + PP.Combo(A, B);
             case PP.SO_UP: return "ALL KEYS UP";
-            case PP.SO_TYPE: return "TYPE \"" + (S.Length > 24 ? S.Substring(0, 24) + "..." : S).Replace("\n", "⏎") + "\"";
+            case PP.SO_TYPE: return "TYPE \"" + (S.Length > 24 ? S.Substring(0, 24) + "..." : S).Replace("\n", "⏎") + "\"" +
+                                    (B == 1 ? " ⏎" : "");
             case PP.SO_DELAY: return "DELAY " + A + " ms";
             case PP.SO_CC: return "CC " + A + " = " + B;
             case PP.SO_NOTE: return B > 0 ? "NOTE " + A + " ON " + B : "NOTE " + A + " OFF";
@@ -194,6 +197,7 @@ namespace ArbiMouseHelper
     class PKnob
     {
         public int T, Ch, Port, A, B, C, D, Col;
+        public int View;                                           // its big view while turned: 0 AUTO, 1 ENCODER, 2 ARROWS
         public string Title = "";
         public PKnob Clone() { return (PKnob)MemberwiseClone(); }
         public string Describe()
@@ -298,7 +302,7 @@ namespace ArbiMouseHelper
                     if (!k.Used) continue;
                     b.AppendLine("K" + p + "." + i + "=" + string.Join(",", new string[] {
                         k.T.ToString(), k.Ch.ToString(), k.Port.ToString(), k.A.ToString(), k.B.ToString(), k.C.ToString(),
-                        k.D.ToString(), k.Col.ToString(), PP.B64(k.Title) }));
+                        k.D.ToString(), k.Col.ToString(), PP.B64(k.Title), k.View.ToString() }));
                 }
             }
             return b.ToString();
@@ -351,6 +355,7 @@ namespace ArbiMouseHelper
                     PKnob q = new PKnob();
                     q.T = n[0]; q.Ch = n[1]; q.Port = n[2]; q.A = n[3]; q.B = n[4]; q.C = n[5]; q.D = n[6]; q.Col = n[7];
                     q.Title = PP.CleanTitle(PP.Un64(f[8]));
+                    if (f.Length >= 10) int.TryParse(f[9], out q.View);   // (older files: AUTO)
                     Knob[p, i] = q;
                 }
             }
@@ -413,6 +418,7 @@ namespace ArbiMouseHelper
                 case PP.SO_TYPE:
                     foreach (char ch in (s.S ?? "").Replace("\r\n", "\n"))
                         if (PP.Typable(ch)) r.Add(new byte[] { PP.SO_CHAR, (byte)ch, 0 });
+                    if (s.B == 1) r.Add(new byte[] { PP.SO_KEY, 0, 0x28 });   // (ENTER after the text)
                     break;
                 case PP.SO_MOVE: {
                     int x = Clamp(s.A, 0, 32767), y = Clamp(s.B, 0, 32767);
@@ -515,7 +521,7 @@ namespace ArbiMouseHelper
                     PKnob k = Knob[p, i];
                     byte[] o = new byte[7];
                     o[0] = (byte)Clamp(k.T, 0, 4);
-                    o[1] = Cp(k.Ch, k.Port, false, false);
+                    o[1] = Cp(k.Ch, k.Port, k.View == 1, k.View == 2);    // (bit 6 ENCODER, bit 7 ARROWS: AM_KV_*)
                     o[6] = (byte)Clamp(k.Col, 0, 16);
                     if (k.T == PP.KT_CC) o[2] = (byte)Clamp(k.A, 0, 127);
                     else if (k.T == PP.KT_MOUSE) { o[2] = (byte)Clamp(k.A, 0, 3); o[3] = (byte)Clamp(k.B, 1, 16); }
@@ -561,7 +567,8 @@ namespace ArbiMouseHelper
                             foreach (PStep s in d.Steps) if (s.Op == PP.SO_TYPE) b.Append(s.S);
                             d.Text = b.ToString();
                             PStep last = d.Steps.Count > 0 ? d.Steps[d.Steps.Count - 1] : null;
-                            d.Enter = last != null && last.Op == PP.SO_KEY && last.A == 0 && last.B == 0x28;
+                            d.Enter = last != null && ((last.Op == PP.SO_KEY && last.A == 0 && last.B == 0x28) ||
+                                                       (last.Op == PP.SO_TYPE && last.B == 1));
                             d.Steps.Clear();
                         } else if (d.T == PP.PK_DRAG) {           // the first MOVE the start, the last the target
                             bool first = true;
@@ -584,6 +591,7 @@ namespace ArbiMouseHelper
                     k.Ch = knobs[p][o + 1] & 15; k.Port = Math.Min(2, (knobs[p][o + 1] >> 4) & 3);
                     k.A = knobs[p][o + 2]; k.B = knobs[p][o + 3]; k.C = knobs[p][o + 4]; k.D = knobs[p][o + 5];
                     k.Col = knobs[p][o + 6];
+                    k.View = (knobs[p][o + 1] & 0x40) != 0 ? 1 : (knobs[p][o + 1] & 0x80) != 0 ? 2 : 0;
                     k.Title = Get(titles, p * PP.SLOTS + 16 + i);
                     Knob[p, i] = k;
                 }
@@ -616,8 +624,12 @@ namespace ArbiMouseHelper
                 s.Op = op; s.A = a; s.B = b;
                 if (op == PP.SO_CHAR) {
                     PStep last = l.Count > 0 ? l[l.Count - 1] : null;
-                    if (last != null && last.Op == PP.SO_TYPE) { last.S += (char)a; continue; }
+                    if (last != null && last.Op == PP.SO_TYPE && last.B == 0) { last.S += (char)a; continue; }   // (after its ENTER: a new one)
                     s.Op = PP.SO_TYPE; s.S = ((char)a).ToString(); s.A = 0;
+                } else if (op == PP.SO_KEY && a == 0 && b == 0x28 && l.Count > 0 && l[l.Count - 1].Op == PP.SO_TYPE &&
+                           l[l.Count - 1].B == 0) {
+                    l[l.Count - 1].B = 1;                             // (typed text, then ENTER: the text's ENTER)
+                    continue;
                 } else if (op == PP.SO_MOVEX) { mx = a | b << 8; continue; }
                 else if (op == PP.SO_MOVEY) { s.Op = PP.SO_MOVE; s.A = Math.Max(0, mx); s.B = a | b << 8; }
                 else if (op == PP.SO_DELAY) { s.A = a | b << 8; s.B = 0; }

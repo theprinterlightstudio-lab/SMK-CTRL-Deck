@@ -42,6 +42,8 @@
 #define AM_PP_HOLD_MS 400u                              /* PATCH held this long: the map stays, the release does not
                                                          * step */
 #define AM_PP_SHOW_MS 500u                              /* a knob turned: its big view stays so long after the last turn */
+#define AM_PP_TYPE_MS 20u                               /* a sequence's typed character / shortcut tap: the next step not
+                                                         * sooner (typed as a hand would: no letter lost) */
 enum { AM_PPR_PAGES = 1, AM_PPR_POOL = 2 };
 
 /* a pad: t (AM_PK_*), cp (channel 0..3, port 4..5 AM_PT_*, 6 TOGGLE, 7 AT ITS POINT), a b c, col (0 the pad's
@@ -52,7 +54,10 @@ enum { AM_PK_NONE, AM_PK_CC, AM_PK_NOTE, AM_PK_MOVE, AM_PK_CLICK, AM_PK_RIGHT, A
 #define AM_PC_TOGGLE 0x40u
 #define AM_PC_POINT 0x80u
 typedef struct { uint8_t t, cp, a, b, c, col, x[2], y[2], res[2]; } am_ppad_t;
-/* a knob: t (AM_KT_*), cp (channel, port), a b c d, col */
+/* a knob: t (AM_KT_*), cp (channel, port; its big view while turned: AM_KV_ENC an encoder, AM_KV_ARROWS the sides,
+ * neither: by its kind, MIDI an encoder), a b c d, col */
+#define AM_KV_ENC 0x40u
+#define AM_KV_ARROWS 0x80u
 enum { AM_KT_NONE, AM_KT_CC, AM_KT_MOUSE, AM_KT_CWMIDI, AM_KT_CWKEY, AM_KT_N };
 enum { AM_KA_X, AM_KA_Y, AM_KA_WHEEL, AM_KA_HWHEEL, AM_KA_N };   /* AM_KT_MOUSE's a; b the speed 1..16 */
 typedef struct { uint8_t t, cp, a, b, c, d, col; } am_pknob_t;
@@ -109,6 +114,7 @@ static struct {
     uint8_t kshow;                                      /* the knob turned last + 1: shown big over the pads (am_ui.c) */
     uint32_t kshow_ms;                                  /* .. since (fm1_ms | 1): gone AM_PP_SHOW_MS after the last turn */
     int8_t kdir[AM_PP_KNOBS];                           /* each knob's last turn: +1 CW, -1 CCW */
+    uint8_t kpos[AM_PP_KNOBS];                          /* an endless knob's needle in its big view (0..127, wraps) */
     uint32_t dn_ms;
     uint8_t kv[AM_PP_PAGES][AM_PP_KNOBS];               /* AM_KT_CC knobs' values */
     uint16_t latch[AM_PP_PAGES];                        /* TOGGLE pads on */
@@ -427,6 +433,7 @@ static int am_pp_step(am_prun_t *r)
         break;
     case AM_SO_KEY:
         am_pp_tap(s->a, s->b);
+        r->wait_ms = fm1_ms + AM_PP_TYPE_MS;
         break;
     case AM_SO_DOWN:
         am_pp_key_down(s->a, s->b);
@@ -437,6 +444,7 @@ static int am_pp_step(am_prun_t *r)
     case AM_SO_CHAR: {
         uint32_t k = am_pp_char_key(s->a);
         am_pp_tap(k & 0x200u ? 0x02u : 0u, k & 0xFFu);
+        r->wait_ms = fm1_ms + AM_PP_TYPE_MS;
         break;
     }
     case AM_SO_DELAY:
@@ -716,6 +724,7 @@ static void am_pp_knob(uint32_t i, int32_t d)
     }
     am.khot_ms[i & 7u] = fm1_ms | 1u;
     apt.kdir[i & 7u] = (int8_t)(d > 0 ? 1 : -1);
+    apt.kpos[i & 7u] = (uint8_t)((apt.kpos[i & 7u] + 4 * d) & 127);
     apt.kshow = (uint8_t)((i & 7u) + 1u);              /* (shown big; another knob turned takes over) */
     apt.kshow_ms = fm1_ms | 1u;
     am.dirty |= AM_D_CARDS;

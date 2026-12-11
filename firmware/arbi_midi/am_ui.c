@@ -1138,7 +1138,7 @@ typedef struct {
     char n[16];                                         /* the title, or (act) what it does; the map: the page's name */
 } am_ppshow_t;
 typedef struct {
-    uint8_t k, t, v, dir;
+    uint8_t k, t, v, dir, enc, pos;                     /* (enc: an encoder, else the sides; pos: an endless needle) */
     uint16_t col;
     char big[16], act[28];
 } am_ppov_t;
@@ -1172,6 +1172,8 @@ static void am_pp_ov(uint32_t i, am_ppov_t *o)          /* what the big view of 
     o->k = (uint8_t)i;
     o->t = k->t;
     o->dir = (uint8_t)(apt.kdir[i & 7u] > 0 ? 1 : 2);
+    o->enc = (uint8_t)((k->cp & AM_KV_ENC) ? 1 : (k->cp & AM_KV_ARROWS) ? 0 : (k->t == AM_KT_CC || k->t == AM_KT_CWMIDI));
+    o->pos = apt.kpos[i & 7u];
     o->col = k->col ? am_tt_rgb(k->col - 1u) : BK_COL[i & 3u];
     am_pp_title(apt.page, AM_PP_PADS + i, t);
     a[0] = b[0] = 0;
@@ -1259,6 +1261,32 @@ static void am_draw_pp_pads(uint32_t r, const am_ppshow_t *v)
     }
     cv_blit(0, (uint32_t)(AM_PPP_Y + AM_PPP_H * (int32_t)r));
 }
+/* a dial of radius r at (cx, cy): a 270 degree ring from the lower left, clockwise; v 0..127 lights it up to there,
+ * or (endless) a short stretch round the needle; the needle and a cap. Drawn in 3 degree steps (a rotation in Q14,
+ * no tables) */
+static void am_pp_dial(int32_t cx, int32_t cy, int32_t r, uint32_t v, int endless, uint16_t col)
+{
+    const int32_t C = 16362, S = 857;                   /* cos, sin 3 degrees (Q14) */
+    int32_t x = -11585, y = -11585, i, lit = (int32_t)(v > 127u ? 127u : v) * 90 / 127, px = 0, py = 0, nx = 0, ny = 0;
+    int32_t cr = r * 45 / 100;
+    for (i = 0; i <= 90; i++) {                         /* from 225 degrees (the lower left), clockwise */
+        int32_t sx = cx + x * r / 16384, sy = cy - y * r / 16384, d = i > lit ? i - lit : lit - i, t;
+        if (i)
+            cv_line_t(px, py, sx, sy, (endless ? d <= 6 : i <= lit) ? col : RGB(70, 70, 76), 8);
+        if (i == lit) {
+            nx = x;
+            ny = y;
+        }
+        px = sx;
+        py = sy;
+        t = (x * C + y * S) >> 14;                      /* turned 3 degrees clockwise (on the screen) */
+        y = (y * C - x * S) >> 14;
+        x = t;
+    }
+    cv_rrect(cx - cr, cy - cr, 2 * cr, 2 * cr, -cr, RGB(40, 40, 44), T_SURF);
+    cv_line_t(cx + nx * (cr + 1) / 16384, cy - ny * (cr + 1) / 16384, cx + nx * (r - 3) / 16384, cy - ny * (r - 3) / 16384,
+              RGB(250, 250, 250), 4);
+}
 static const am_ppov_t *am_ppo;
 static void am_pp_ov_paint(void)                        /* the big knob view, 240 x AM_PPO_H (cv_oy: which half) */
 {
@@ -1275,16 +1303,21 @@ static void am_pp_ov_paint(void)                        /* the big knob view, 24
         text_fit(t, sizeof t, o->act, &AF_S, 180);
         cv_text_r(226, 14 - AF_S_CAP_Y, &AF_S, t, T_MID, T_SURF);
     }
-    am_big_text(12, 216, 50, 44, o->big, 3, o->t ? o->col : T_DIM, T_SURF);
-    if (o->t == AM_KT_CC) {                             /* a CC: its value, a bar */
+    if (o->t && o->enc) {                               /* an encoder: the title over a dial */
         char n[6];
-        int32_t fw = (int32_t)o->v * 196 / 127;
-        cv_rect(22, 106, 196, 10, T_LINE);
-        if (fw > 0)
-            cv_rect(22, 106, fw, 10, o->col);
-        fmt_int(n, o->v);
-        cv_text_in(0, 124 - AF_M_CAP_Y, 240, &AF_M, n, RGB(250, 250, 250), T_SURF);
-    } else if (o->t) {                                  /* the side turned: CCW on the left, CW on the right */
+        am_big_text(12, 216, 30, 26, o->big, 2, o->col, T_SURF);
+        am_pp_dial(120, 102, 40, o->t == AM_KT_CC ? o->v : o->pos, o->t != AM_KT_CC, o->col);
+        if (o->t == AM_KT_CC)
+            fmt_int(n, o->v);
+        else
+            str_cpy(n, o->dir == 1u ? "CW" : "CCW", sizeof n);
+        cv_text_in(102, 102 - (o->t == AM_KT_CC ? AF_M_CAP_H : AF_S_CAP_H) / 2 -
+                           (o->t == AM_KT_CC ? AF_M_CAP_Y : AF_S_CAP_Y), 36,
+                   o->t == AM_KT_CC ? &AF_M : &AF_S, n, RGB(250, 250, 250), RGB(40, 40, 44));
+        return;
+    }
+    am_big_text(12, 216, 50, 44, o->big, 3, o->t ? o->col : T_DIM, T_SURF);
+    if (o->t) {                                         /* the side turned: CCW on the left, CW on the right */
         uint16_t lb = o->dir == 2u ? o->col : T_BG, rb = o->dir == 1u ? o->col : T_BG;
         uint16_t lt = o->dir == 2u ? RGB(0, 0, 0) : T_MID, rt = o->dir == 1u ? RGB(0, 0, 0) : T_MID;
         cv_rrect(22, 104, 94, 32, -6, lb, T_SURF);
