@@ -235,8 +235,12 @@ window) are one window to it, so a WINDOW pad follows the DAW window, not the pl
 
 ## FX pages (stage 2g, MIDI CTRL)
 
-- FX tapped (from the knob or fader page, or Mouse Mode) opens the FX pages; FX tapped again, KNOB BANK, FADER BANK
-  or PARA leaves them (the FX LED is lit while they show). In FM1 REMOTE, FX stays the FM-1's FX.
+- FX tapped (from the knob or fader page, Mouse Mode or a PATCH page) opens the FX pages; FX tapped again goes back
+  to where they were opened from, KNOB BANK / FADER BANK to those pages, PARA to the knob side last shown (knobs,
+  faders or Mouse Mode) and PATCH to the PATCH pages (the FX LED is lit while they show). In FM1 REMOTE, FX stays
+  the FM-1's FX.
+- PATCH, PARA and FX each lead to their own pages from the others: PATCH the PATCH pages, FX the FX pages, PARA the
+  knob side (the knob grid, the faders or Mouse Mode, whichever was shown last; there PARA toggles knobs <-> Mouse).
 - 16 pages, one per pad: a pad picks its page ("FX PAGE 5"); the pads play no notes here, the keys still do. Pad
   LEDs: the page shown bright white, pages with a saved knob in their colour, empty pages dark.
 - Each page has 8 knob slots (K1..K8). A slot holds a saved pointer position and a behaviour: DRAG SNAP UP DN (the
@@ -482,11 +486,13 @@ page; KNOB / FADER BANK leave. DAW MODE keeps its own meaning for these buttons.
 
 - MIDI CTRL gains 16 PATCH pages, each with 16 pads and 8 knobs. The keys, wheels and faders still play on them.
 - The PATCH button:
-  - Tapped on the knob, fader, Mouse Mode or KEYS pages: opens the PATCH page shown last.
+  - Tapped on the knob, fader, Mouse Mode, FX or KEYS pages: opens the PATCH page shown last.
   - Tapped on a PATCH page: goes to the next page that has something on it.
   - Held: the pads show the page map (the current page white, pages with something in their colour).
   - Held + a pad: opens that page. Held + < >: the page before or after.
-- On a PATCH page: < > go to the page before or after; KNOB BANK and FADER BANK go back to those pages.
+- On a PATCH page: < > go to the page before or after; KNOB BANK and FADER BANK go back to those pages; PARA goes
+  back to the knob side last shown (the knob grid, the faders or Mouse Mode); FX opens the FX pages (FX tapped there:
+  back to this PATCH page).
 - What a pad can do:
   - MIDI CC (pressed and let-go values) or MIDI NOTE, each with a port, a channel and an optional TOGGLE.
   - MOUSE MOVE to a point.
@@ -615,7 +621,7 @@ other tabs keep the SMK CTRL Deck layout.
 - The record lives in 0xF2000..0xF3FFF, the top two sectors of the SMK map's free window. ARBI MPE uses only
   0xEB000..0xECFFF of that window, so both firmwares keep their own settings. Four records fit a sector; the two
   sectors take turns, with one erase per 4 saves.
-- Host test: `firmware/arbi_midi/test/run.sh`, run after `./build-arbi-midi.sh`. It covers 1093 checks and writes the screens
+- Host test: `firmware/arbi_midi/test/run.sh`, run after `./build-arbi-midi.sh`. It covers 1107 checks and writes the screens
   to `build/arbi-midi/screens/`.
 ## Files
 

@@ -149,6 +149,8 @@ static struct {
     uint8_t mret;                                       /* the page Mouse Mode returns to (PARA) */
     uint8_t fxret;                                      /* the page the FX pages return to (FX tapped) */
     uint8_t pret;                                       /* (stage 2p) the page the PATCH pages came from */
+    uint8_t kmret;                                      /* the knob side last shown (KNOBS, FADERS, MOUSE): PARA from
+                                                         * the PATCH and FX pages goes back there */
     uint8_t fx_dn, fx_used;                             /* FX pressed on the FX pages; a knob / < > used while held */
     uint32_t fx_ms;
     uint8_t para_dn;                                    /* PARA pressed in Mouse Mode (a tap leaves, held: pads) */
@@ -1455,6 +1457,8 @@ static void am_page_to(uint32_t pg)
         am.gchanged = 0;
     }
     am.page = (uint8_t)pg;
+    if (pg <= AM_PG_FADERS || pg == AM_PG_MOUSE)
+        am.kmret = (uint8_t)pg;                         /* (PARA from PATCH / FX comes back here) */
     am.gcurve = 0;
     am.fstrip_ms = 0;
     am.prog_ms = 0;
@@ -2070,13 +2074,13 @@ static int am_ctrl_event(const am_ev_t *e)
             }
             if (e->id == AM_B_KNOB_BANK || e->id == AM_B_FADER_BANK || e->id == AM_B_PARA) {
                 if (e->val)
-                    am_page_to(e->id == AM_B_KNOB_BANK ? AM_PG_KNOBS : e->id == AM_B_FADER_BANK ? AM_PG_FADERS : am.fxret);
-                return 1;
+                    am_page_to(e->id == AM_B_KNOB_BANK ? AM_PG_KNOBS : e->id == AM_B_FADER_BANK ? AM_PG_FADERS : am.kmret);
+                return 1;                               /* (PARA: the knob side; PATCH: am_pp_event) */
             }
             if (e->id == AM_B_SEQ_REC)
                 return 1;                               /* (FX held + SEQ REC held + a knob: clear; no learn here) */
-        } else if (e->id == AM_B_FX) {                  /* FX: the FX pages (from the knob grid, the faders, Mouse) */
-            if (e->val && (am.page <= AM_PG_FADERS || am.page == AM_PG_MOUSE) && !am.learn) {
+        } else if (e->id == AM_B_FX) {                  /* FX: the FX pages (from the knobs, faders, Mouse, PATCH) */
+            if (e->val && (am.page <= AM_PG_FADERS || am.page == AM_PG_MOUSE || am.page == AM_PG_PATCH) && !am.learn) {
                 am.fxret = am.page;
                 am.fx_dn = 0;                           /* (this press opens; its release does nothing) */
                 am.wstrip_ms = 0;
@@ -2120,6 +2124,8 @@ static int am_ctrl_event(const am_ev_t *e)
                 am.wstrip_ms = 0;
                 am.msg_ms = 0;
                 am_page_to(AM_PG_MOUSE);
+            } else if (e->val && am.page == AM_PG_PATCH) {   /* the PATCH pages: back to the knob side last shown */
+                am_page_to(am.kmret);
             }
             return 1;
         }
@@ -2185,6 +2191,7 @@ static int am_ctrl_event(const am_ev_t *e)
                     }
                     am.page = AM_PG_FADERS;
                 }
+                am.kmret = am.page;                     /* (PARA from PATCH / FX comes back here) */
                 am.fstrip_ms = 0;
                 am.dirty |= AM_D_HEAD | AM_D_BODY | AM_D_CARDS | AM_D_STRIP | AM_D_FOOT;
                 am_save_later(AM_SAVE_NAV_MS);

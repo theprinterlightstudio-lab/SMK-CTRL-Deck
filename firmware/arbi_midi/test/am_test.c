@@ -4292,6 +4292,40 @@ int main(int argc, char **argv)
         apt.page = 0;
         redraw();
         dump("patch_named");
+        /* PATCH, PARA and FX: each its own page from the others (PARA: the knob side last shown) */
+        press(AM_B_KNOB_BANK);
+        CHECK(am.page == AM_PG_KNOBS && am.kmret == AM_PG_KNOBS);
+        press(AM_B_PATCH);
+        CHECK(am.page == AM_PG_PATCH && apt.page == 0);
+        press(AM_B_FX);
+        CHECK(am.page == AM_PG_FX && am.fxret == AM_PG_PATCH);
+        press(AM_B_FX);                                 /* FX tapped on the FX pages: back to PATCH */
+        CHECK(am.page == AM_PG_PATCH && apt.page == 0);
+        press(AM_B_FX);
+        press(AM_B_PATCH);                              /* PATCH from the FX pages */
+        CHECK(am.page == AM_PG_PATCH && apt.page == 0);
+        press(AM_B_PARA);                               /* PARA: the knob grid (shown last) */
+        CHECK(am.page == AM_PG_KNOBS);
+        press(AM_B_PARA);
+        CHECK(am.page == AM_PG_MOUSE && am.kmret == AM_PG_MOUSE);
+        press(AM_B_PATCH);
+        CHECK(am.page == AM_PG_PATCH);
+        press(AM_B_PARA);                               /* .. Mouse Mode when that was last */
+        CHECK(am.page == AM_PG_MOUSE);
+        press(AM_B_FX);
+        CHECK(am.page == AM_PG_FX && am.fxret == AM_PG_MOUSE);
+        press(AM_B_PATCH);
+        press(AM_B_FX);
+        press(AM_B_PARA);                               /* the FX pages (from PATCH): PARA the knob side, Mouse */
+        CHECK(am.page == AM_PG_MOUSE);
+        press(AM_B_PARA);                               /* (Mouse Mode: PARA back to the knobs, as before) */
+        CHECK(am.page == AM_PG_KNOBS);
+        press(AM_B_FADER_BANK);
+        press(AM_B_PATCH);
+        press(AM_B_PARA);                               /* (the faders shown last: back to them) */
+        CHECK(am.page == AM_PG_FADERS);
+        press(AM_B_PATCH);
+        CHECK(am.page == AM_PG_PATCH);
         /* the faders play on; SEQ REC does not start learn here */
         nsent = 0;
         ev(AM_EV_FADER, 0, 90);

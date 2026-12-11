@@ -718,7 +718,8 @@ static int am_pp_event(const am_ev_t *e)
     int here = am.page == AM_PG_PATCH;
     if (e->kind == AM_EV_BTN && e->id == AM_B_PATCH) {
         if (e->val) {
-            if (am.learn || !(am.page <= AM_PG_FADERS || am.page == AM_PG_MOUSE || am.page == AM_PG_KEYS || here))
+            if (am.learn ||
+                !(am.page <= AM_PG_FADERS || am.page == AM_PG_MOUSE || am.page == AM_PG_KEYS || am.page == AM_PG_FX || here))
                 return 1;
             apt.dn = 1;
             apt.used = 0;
@@ -785,9 +786,10 @@ static int am_pp_event(const am_ev_t *e)
             if (e->val)
                 am_page_to(e->id == AM_B_KNOB_BANK ? AM_PG_KNOBS : AM_PG_FADERS);
             return 1;
+        case AM_B_PARA:                                 /* PARA: the knob side last shown; FX: the FX pages (FX tapped
+        case AM_B_FX:                                    * there: back here); am_personality.c */
+            return 0;
         case AM_B_SEQ_REC:
-        case AM_B_PARA:
-        case AM_B_FX:
         case AM_B_SEQ:
         case AM_B_SEQ_PLAY:
         case AM_B_BT:
