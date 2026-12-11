@@ -17,6 +17,7 @@ namespace ArbiMouseHelper
     {
         public const byte PADS_UP = 0x39, KNOBS_UP = 0x3A, SEQ_UP = 0x3B, INFO_UP = 0x3C, RUN = 0x3D, STITLES_UP = 0x3E;
         public const byte SPOT_UP = 0x3F, SPOT_AT = 0x95;          // a sequence's window spot: where is it now? / there
+        public const byte KSAVE_UP = 0x43;                         // SEQ REC held + a drag knob: the pointer is its spot
         public const byte PADS = 0x8D, KNOBS = 0x8E, SEQ = 0x8F, GET = 0x93, STITLES = 0x94;
         public const byte TK_PPAGE = 3;                            // TITLES kind: a PATCH page's name
         public const byte SK_PAD = 5, SK_KNOB = 6, SK_PAGE = 7;    // SELECT_UP kinds
@@ -28,8 +29,12 @@ namespace ArbiMouseHelper
                                                      "MIDDLE CLICK", "SHORTCUT", "KEY STRING", "OPEN APP", "MULTI-ACTION",
                                                      "CLICK + DRAG", "SYSEX" };
         // a knob's (AM_KT_*); MOUSE's axis
-        public const int KT_NONE = 0, KT_CC = 1, KT_MOUSE = 2, KT_CWMIDI = 3, KT_CWKEY = 4;
-        public static readonly string[] KT_NAMES = { "NONE", "MIDI CC", "MOUSE MOVE", "CW / CCW MIDI", "CW / CCW HOTKEY" };
+        public const int KT_NONE = 0, KT_CC = 1, KT_MOUSE = 2, KT_CWMIDI = 3, KT_CWKEY = 4, KT_MDRAG = 5, KT_CDRAG = 6,
+                         KT_CSNAP = 7, KT_LAST = 7;
+        public static bool KDrag(int t) { return t == KT_MDRAG || t == KT_CDRAG || t == KT_CSNAP; }
+        public static readonly string[] DAXES = { "L R", "UP DN" };   // a drag knob's axis (CW: right / up)
+        public static readonly string[] KT_NAMES = { "NONE", "MIDI CC", "MOUSE MOVE", "CW / CCW MIDI", "CW / CCW HOTKEY",
+                                                     "MOUSE DRAG", "CLICK DRAG", "CLICK DRAG SNAP" };
         public static readonly string[] AXES = { "POINTER X", "POINTER Y", "WHEEL", "H WHEEL" };
         // a step (AM_SO_*); MOVE and TYPE are the helper's: MOVE = MOVEX + MOVEY, TYPE = one CHAR a character
         public const int SO_END = 0, SO_KEY = 1, SO_DOWN = 2, SO_UP = 3, SO_CHAR = 4, SO_DELAY = 5, SO_CC = 6, SO_NOTE = 7,
@@ -175,6 +180,8 @@ namespace ArbiMouseHelper
     {
         public int DX, DY;
         public string Exe = "", Title = "", Class = "";
+        public bool Screen;                                        // (compiled only: a screen point NX NY, 0..32767)
+        public int NX, NY;
         public PSpot Clone() { return (PSpot)MemberwiseClone(); }
         public PadEntry Entry()
         {
@@ -294,7 +301,11 @@ namespace ArbiMouseHelper
         public int T, Ch, Port, A, B, C, D, Col;
         public int View;                                           // its big view while turned: 0 AUTO, 1 ENCODER, 2 ARROWS
         public string Title = "";
-        public PKnob Clone() { return (PKnob)MemberwiseClone(); }
+        public int X, Y;                                           // a CLICK DRAG's spot on the screen (0..32767)
+        public PSpot W;                                            // .. or in a window
+        public bool WinMode = true;                                // a Ctrl + click / SEQ REC + turn: kept in its window
+        public PKnob Clone() { PKnob k = (PKnob)MemberwiseClone(); k.W = PSpot.Copy(W); return k; }
+        public bool HasSpot { get { return W != null || X != 0 || Y != 0; } }
         public string Describe()
         {
             switch (T) {
@@ -302,6 +313,9 @@ namespace ArbiMouseHelper
             case PP.KT_MOUSE: return PP.AXES[A % 4] + " x" + B;
             case PP.KT_CWMIDI: return "CW CC" + A + "=" + B + " / CCW CC" + C + "=" + D;
             case PP.KT_CWKEY: return "CW " + PP.Combo(A, B) + " / CCW " + PP.Combo(C, D);
+            case PP.KT_MDRAG: case PP.KT_CDRAG: case PP.KT_CSNAP:
+                return PP.KT_NAMES[T] + " " + PP.DAXES[A & 1] + " x" + B +
+                       (T == PP.KT_MDRAG ? "" : HasSpot ? (W != null ? " " + W.Describe() : " at " + X + "," + Y) : " (no spot)");
             }
             return "";
         }
@@ -314,6 +328,9 @@ namespace ArbiMouseHelper
             case PP.KT_MOUSE: return PP.AXES[A % 4] + "\nx" + B;
             case PP.KT_CWMIDI: return "\u25B6 CC" + A + "=" + B + "\n\u25C0 CC" + C + "=" + D;
             case PP.KT_CWKEY: return "\u25B6 " + PP.Combo(A, B) + "\n\u25C0 " + PP.Combo(C, D);
+            case PP.KT_MDRAG: return "DRAG " + PP.DAXES[A & 1] + "\nx" + B;
+            case PP.KT_CDRAG: case PP.KT_CSNAP:
+                return (T == PP.KT_CDRAG ? "CLICK DRAG " : "DRAG SNAP ") + PP.DAXES[A & 1] + "\n" + (HasSpot ? (W != null ? "WINDOW" : "SCREEN") : "NO SPOT");
             }
             return "";
         }
@@ -398,7 +415,8 @@ namespace ArbiMouseHelper
                     if (!k.Used) continue;
                     b.AppendLine("K" + p + "." + i + "=" + string.Join(",", new string[] {
                         k.T.ToString(), k.Ch.ToString(), k.Port.ToString(), k.A.ToString(), k.B.ToString(), k.C.ToString(),
-                        k.D.ToString(), k.Col.ToString(), PP.B64(k.Title), k.View.ToString() }));
+                        k.D.ToString(), k.Col.ToString(), PP.B64(k.Title), k.View.ToString(), k.X.ToString(), k.Y.ToString(),
+                        PSpot.Ser(k.W), k.WinMode ? "1" : "0" }));
                 }
             }
             return b.ToString();
@@ -457,6 +475,12 @@ namespace ArbiMouseHelper
                     q.T = n[0]; q.Ch = n[1]; q.Port = n[2]; q.A = n[3]; q.B = n[4]; q.C = n[5]; q.D = n[6]; q.Col = n[7];
                     q.Title = PP.CleanTitle(PP.Un64(f[8]));
                     if (f.Length >= 10) int.TryParse(f[9], out q.View);   // (older files: AUTO)
+                    if (f.Length >= 14) {                          // (a drag knob's spot: older files have none)
+                        int.TryParse(f[10], out q.X);
+                        int.TryParse(f[11], out q.Y);
+                        q.W = f[12].Length > 0 ? PSpot.De(f[12]) : null;
+                        q.WinMode = f[13] != "0";
+                    }
                     Knob[p, i] = q;
                 }
             }
@@ -679,7 +703,7 @@ namespace ArbiMouseHelper
                 for (int i = 0; i < PP.KNOBS_N; i++) {
                     PKnob k = Knob[p, i];
                     byte[] o = new byte[7];
-                    o[0] = (byte)Clamp(k.T, 0, 4);
+                    o[0] = (byte)Clamp(k.T, 0, PP.KT_LAST);
                     o[1] = Cp(k.Ch, k.Port, k.View == 1, k.View == 2);    // (bit 6 ENCODER, bit 7 ARROWS: AM_KV_*)
                     o[6] = (byte)Clamp(k.Col, 0, 16);
                     if (k.T == PP.KT_CC) o[2] = (byte)Clamp(k.A, 0, 127);
@@ -689,6 +713,17 @@ namespace ArbiMouseHelper
                         o[4] = (byte)Clamp(k.C, 0, 127); o[5] = (byte)Clamp(k.D, 0, 127);
                     } else if (k.T == PP.KT_CWKEY) {
                         o[2] = (byte)k.A; o[3] = (byte)k.B; o[4] = (byte)k.C; o[5] = (byte)k.D;
+                    } else if (PP.KDrag(k.T)) {                    // axis, speed, the spot (0xFF none), the button
+                        o[2] = (byte)(k.A & 1); o[3] = (byte)Clamp(k.B, 1, 16);
+                        int d = k.D & 7;
+                        o[5] = (byte)(d == 2 || d == 4 ? d : 1);
+                        o[4] = 0xFF;
+                        if (k.T != PP.KT_MDRAG && k.HasSpot) {
+                            PSpot sp = k.W;
+                            if (sp == null) { sp = new PSpot(); sp.Screen = true; sp.NX = Clamp(k.X, 0, 32767); sp.NY = Clamp(k.Y, 0, 32767); }
+                            byte[] st = Spot(c, sp, 0);
+                            if (st[0] == PP.SO_SPOT) o[4] = st[1];
+                        }
                     }
                     Array.Copy(o, 0, c.Knobs[p], 7 * i, 7);
                     Put(c.Titles, p * PP.SLOTS + 16 + i, k.Title);
@@ -749,7 +784,7 @@ namespace ArbiMouseHelper
                 for (int i = 0; i < PP.KNOBS_N; i++) {
                     PKnob k = new PKnob();
                     int o = 7 * i;
-                    k.T = knobs[p][o] <= 4 ? knobs[p][o] : 0;
+                    k.T = knobs[p][o] <= PP.KT_LAST ? knobs[p][o] : 0;
                     k.Ch = knobs[p][o + 1] & 15; k.Port = Math.Min(2, (knobs[p][o + 1] >> 4) & 3);
                     k.A = knobs[p][o + 2]; k.B = knobs[p][o + 3]; k.C = knobs[p][o + 4]; k.D = knobs[p][o + 5];
                     k.Col = knobs[p][o + 6];
@@ -966,6 +1001,9 @@ namespace ArbiMouseHelper
             case PP.SPOT_UP:
                 AnswerSpot(m[2], m[3]);
                 return;
+            case PP.KSAVE_UP:
+                KnobSave(m[2], m[3]);
+                return;
             default:
                 return;
             }
@@ -1014,7 +1052,11 @@ namespace ArbiMouseHelper
             int x = 0, y = 0, px, py;
             bool ok = false;
             PSpot sp = id < stepSpots.Count ? stepSpots[id] : null;
-            if (sp != null) {
+            if (sp != null && sp.Screen) {
+                x = sp.NX;
+                y = sp.NY;
+                ok = true;
+            } else if (sp != null) {
                 PadEntry e = sp.Entry();
                 WinInfo w = Pick.Find(e, Win.All(), Win.Foreground());
                 if (w != null && !w.Minimized && Pick.Target(e, w, out px, out py)) {
@@ -1023,6 +1065,29 @@ namespace ArbiMouseHelper
                 }
             }
             Send(Proto.Msg(PP.SPOT_AT, seq++, (byte)run, (byte)(ok ? 1 : 0), (byte)x, (byte)(x >> 8), (byte)y, (byte)(y >> 8)));
+        }
+        public Action<int, int, PKnob> KnobSaved;                  // (the editor: its staged copy too)
+        // a knob's spot from where the pointer is now: in its window (WINDOW mode), else a screen point
+        public static void KnobPoint(PKnob k, int px, int py, IWindows win)
+        {
+            k.W = null;
+            if (k.WinMode) {
+                WinInfo w = Pick.SaveWindow(win.Foreground(), win.AtPoint(px, py));
+                if (w != null) k.W = PSpot.In(w, px, py);
+            }
+            PP.Norm(px, py, out k.X, out k.Y);
+        }
+        void KnobSave(int page, int knob)
+        {
+            if (page >= PP.PAGES || knob >= PP.KNOBS_N) return;
+            int px, py;
+            Ptr.Get(out px, out py);
+            PKnob k = PB.Knob[page, knob];
+            KnobPoint(k, px, py, Win);
+            PB.Save();
+            PushPatch(false);                                      // (its spot's number to the SMK)
+            if (KnobSaved != null) KnobSaved(page, knob, k.Clone());
+            if (PatchChanged != null) PatchChanged();
         }
         public bool NoLaunch;                                      // (the tests)
         public void SpotsForTests(PatchBook b) { lock (this) stepSpots = b.Compile().Spots; }

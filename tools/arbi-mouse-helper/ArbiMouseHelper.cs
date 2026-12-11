@@ -2344,6 +2344,7 @@ namespace ArbiMouseHelper
             case PP.RUN:
             case PP.STITLES_UP:
             case PP.SPOT_UP:
+            case PP.KSAVE_UP:
                 PatchIn(m);
                 break;
             case Proto.HELLO:
@@ -6343,6 +6344,43 @@ namespace ArbiMouseHelper
                             rh.FeedForTests(Proto.Msg(PP.SPOT_UP, 1, 1, 2));
                             byte[] sn = rs.Count > 0 ? rs[rs.Count - 1] : new byte[8];
                             Check(spotOk && sn[0] == PP.SPOT_AT && sn[3] == 0, "PATCH: the SMK asks where a window spot is: there now, or not found");
+                            // drag knobs: MOUSE DRAG (no spot), CLICK DRAG at a screen point, CLICK DRAG SNAP in a window
+                            PatchBook kb = new PatchBook(null);
+                            PKnob km = kb.Knob[0, 0]; km.T = PP.KT_MDRAG; km.A = 1; km.B = 6; km.D = 2;
+                            PKnob kc2 = kb.Knob[0, 1]; kc2.T = PP.KT_CDRAG; kc2.B = 3; kc2.D = 1; kc2.X = 1000; kc2.Y = 2000; kc2.WinMode = false;
+                            PKnob ks = kb.Knob[0, 2]; ks.T = PP.KT_CSNAP; ks.B = 2; ks.D = 4; ks.W = PSpot.In(srm, 640, 380);
+                            PKnob kn = kb.Knob[0, 3]; kn.T = PP.KT_CDRAG; kn.B = 2; kn.D = 1;
+                            PatchBook.Compiled kcmp = kb.Compile();
+                            byte[] kby = kcmp.Knobs[0];
+                            Check(kby[0] == PP.KT_MDRAG && kby[2] == 1 && kby[3] == 6 && kby[4] == 0xFF && kby[5] == 2 &&
+                                  kby[7] == PP.KT_CDRAG && kby[11] == 0 && kby[12] == 1 && kby[14] == PP.KT_CSNAP && kby[18] == 1 && kby[19] == 4 &&
+                                  kby[21] == PP.KT_CDRAG && kby[25] == 0xFF && kcmp.Spots.Count == 2 && kcmp.Spots[0].Screen &&
+                                  kcmp.Spots[0].NX == 1000 && kcmp.Spots[1].Title == "Serum (Inst 1)",
+                                  "PATCH: drag knobs compiled (axis, speed, spot, button; no spot: 0xFF)");
+                            spw.L.Add(srm);
+                            spw.Fg = srm;
+                            rh.SpotsForTests(kb);
+                            rs.Clear();
+                            rh.FeedForTests(Proto.Msg(PP.SPOT_UP, 1, 0, 0x81));   // (knob 2's screen spot)
+                            byte[] ka = rs.Count > 0 ? rs[rs.Count - 1] : new byte[8];
+                            Check(ka[0] == PP.SPOT_AT && ka[2] == 0x81 && ka[3] == 1 && (ka[4] | ka[5] << 8) == 1000 && (ka[6] | ka[7] << 8) == 2000,
+                                  "PATCH: a drag knob's screen spot answered as it is");
+                            // SEQ REC + K4 on the SMK: the pointer (in Serum) saved as K4's spot, kept, sent
+                            rh.ForceOnline = false;                        // (offline: the save is kept, nothing pushed)
+                            FakePointer kp = new FakePointer();
+                            IPointer op = rh.Ptr;
+                            PatchBook opb = rh.PB;
+                            rh.Ptr = kp;
+                            kp.X = 700; kp.Y = 500;
+                            rh.PB = kb;
+                            int kSaved = -1;
+                            rh.KnobSaved = delegate(int pg, int kn2, PKnob kc3) { kSaved = pg * 8 + kn2; };
+                            rh.FeedForTests(Proto.Msg(PP.KSAVE_UP, 1, 0, 3));
+                            Check(kSaved == 3 && kb.Knob[0, 3].W != null && kb.Knob[0, 3].W.DX == 200 && kb.Knob[0, 3].W.DY == 200 &&
+                                  kb.Knob[0, 3].HasSpot, "PATCH: SEQ REC + a drag knob on the SMK: the pointer saved as its spot (in its window)");
+                            rh.KnobSaved = null;
+                            rh.PB = opb;
+                            rh.Ptr = op;
                             rh.Win = ow;
                             rh.ForceOnline = oo;
                         }

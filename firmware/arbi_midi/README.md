@@ -518,7 +518,16 @@ page; KNOB / FADER BANK leave. DAW MODE keeps its own meaning for these buttons.
     moves to the target in 4 steps and lets go there. The helper writes it as a sequence: MOVE, BTNDN, the moves,
     BTNUP (`AM_SO_BTNDN` / `AM_SO_BTNUP`: the absolute pointer's buttons where it is, so the moves after drag).
 - What a knob can do: MIDI CC (0..127), MOUSE MOVE (pointer X or Y, wheel or horizontal wheel, speed 1..16),
-  CW / CCW MIDI, or CW / CCW HOTKEY.
+  CW / CCW MIDI, CW / CCW HOTKEY, or a drag (an AXIS L R / UP DN, CW right / up; SPEED 1..16; a BUTTON):
+  - MOUSE DRAG: the button down where the pointer is, each detent moves it (the relative mouse).
+  - CLICK DRAG: the pointer to the knob's spot first (the helper says where it is now: `AM_VH_PP_SPOT_UP`, the knob's
+    id | 0x80), the button down there, each detent moves it (absolute, about a pixel a step x SPEED).
+  - CLICK DRAG SNAP: CLICK DRAG, and after the button goes up the pointer back on the spot.
+  - The button goes up GLOBAL MOUSE RELEASE ms after the last detent; another drag knob ends the one before; leaving
+    the page lets go. No spot: "K3 NOT SET"; no helper: "NO HELPER".
+  - The spot: SEQ REC held + the knob turned on the SMK (the helper takes the pointer: `AM_VH_PP_KSAVE_UP`, "K3
+    SAVED", once a hold), or Pick + Ctrl+click in the Deck; POSITION OF ITS SPOT WINDOW (follows the window) or
+    SCREEN.
 - The Deck's PATCH tab:
   - Right-click a pad or knob: Copy, Paste, Clear (Ctrl+C, Ctrl+V, Del). A pad pastes onto a pad and a knob onto
     a knob, on this page or another; everything is copied (action, title, colour, steps). ITS OWN colour becomes the
@@ -638,7 +647,7 @@ other tabs keep the SMK CTRL Deck layout.
 - The record lives in 0xF2000..0xF3FFF, the top two sectors of the SMK map's free window. ARBI MPE uses only
   0xEB000..0xECFFF of that window, so both firmwares keep their own settings. Four records fit a sector; the two
   sectors take turns, with one erase per 4 saves.
-- Host test: `firmware/arbi_midi/test/run.sh`, run after `./build-arbi-midi.sh`. It covers 1127 checks and writes the screens
+- Host test: `firmware/arbi_midi/test/run.sh`, run after `./build-arbi-midi.sh`. It covers 1136 checks and writes the screens
   to `build/arbi-midi/screens/`.
 ## Files
 

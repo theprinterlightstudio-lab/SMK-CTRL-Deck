@@ -1205,6 +1205,13 @@ static void am_pp_ov(uint32_t i, am_ppov_t *o)          /* what the big view of 
         str_cpy(o->act + str_len(o->act), "  /  ", sizeof o->act - str_len(o->act));
         str_cpy(o->act + str_len(o->act), b, sizeof o->act - str_len(o->act));
         break;
+    case AM_KT_MDRAG:
+    case AM_KT_CDRAG:
+    case AM_KT_CSNAP:
+        str_cpy(a, k->t == AM_KT_MDRAG ? "DRAG" : k->t == AM_KT_CDRAG ? "CLICK DRAG" : "DRAG SNAP", sizeof a);
+        str_cpy(o->act, a, sizeof o->act);
+        str_cpy(o->act + str_len(o->act), k->a ? "  UP DN" : "  L R", sizeof o->act - str_len(o->act));
+        break;
     default:
         str_cpy(a, "NOT SET", sizeof a);
         break;

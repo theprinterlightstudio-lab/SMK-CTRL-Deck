@@ -4573,6 +4573,57 @@ int main(int argc, char **argv)
             }
             apt.pg[0].pad[10].t = 0;
         }
+        /* the drag knobs: MOUSE DRAG (the relative mouse: the button down, moved, up MOUSE RELEASE ms after the last
+         * detent), CLICK DRAG (to its spot first: the helper says where; absolute), CLICK DRAG SNAP (back on the spot after
+         * the button goes up); SEQ REC held + a drag knob: its spot saved by the helper; no spot: NOT SET */
+        {
+            am_pknob_t md = {AM_KT_MDRAG, 0, 0, 4, 0xFF, 1, 0}, cd = {AM_KT_CDRAG, 0, 1, 2, 3, 1, 0}, bad = md;
+            uint8_t at[8] = {AM_VH_PP_SPOT_AT, 0, 0x86, 1, 0xE8, 0x03, 0xD0, 0x07};     /* knob 7's spot: 1000, 2000 */
+            uint32_t rel = am_mouse_rel_ms();
+            bad.d = 3;
+            CHECK(am_pp_knob_ok(&md) && am_pp_knob_ok(&cd) && !am_pp_knob_ok(&bad));
+            am_page_to(AM_PG_PATCH);
+            apt.page = 0;
+            apt.pg[0].knob[5] = md;
+            apt.pg[0].knob[6] = cd;
+            amm.linked = 1;
+            am_hq_r = am_hq_w;
+            turn(5, 2, 10);                             /* K6 MOUSE DRAG L R, speed 4: down, +4, +4 */
+            CHECK(HQN() == 3 && HQ(0)[0] == 1 && HQ(0)[1] == 1 && HQ(0)[2] == 0 && HQ(1)[1] == 1 && (int8_t)HQ(1)[2] == 4 &&
+                  (int8_t)HQ(2)[2] == 4 && apt.kd.on);
+            run_ms(rel + 10u);
+            CHECK(HQN() == 4 && HQ(3)[0] == 1 && HQ(3)[1] == 0 && !apt.kd.on);
+#define ABS(i, b, x, y) (HQ(i)[0] == 4 && HQ(i)[1] == (b) && (HQ(i)[2] | HQ(i)[3] << 8) == (x) && (HQ(i)[4] | HQ(i)[5] << 8) == (y))
+            am_hq_r = am_hq_w;
+            am_vq_r = am_vq_w;
+            turn(6, 1, 10);                             /* K7 CLICK DRAG UP DN, speed 2: its spot asked */
+            CHECK(VQN() == 1 && VQ(0)[0] == AM_VH_PP_SPOT_UP && VQ(0)[2] == 3 && VQ(0)[3] == 0x86 && HQN() == 0 && apt.kd.wait);
+            turn(6, 1, 10);                             /* (one more while waiting: kept) */
+            am_pp_vh_in(at);
+            CHECK(ABS(0, 0, 1000, 2000) && ABS(1, 1, 1000, 2000) && ABS(2, 1, 1000, 2000 - 68) && !apt.kd.wait);
+            run_ms(rel + 10u);
+            CHECK(HQN() == 4 && ABS(3, 0, 1000, 2000 - 68) && !apt.kd.on);
+            apt.pg[0].knob[6].t = AM_KT_CSNAP;          /* CLICK DRAG SNAP: then back on the spot */
+            am_hq_r = am_hq_w;
+            turn(6, -1, 10);
+            am_pp_vh_in(at);
+            run_ms(rel + 10u);
+            CHECK(HQN() == 5 && ABS(2, 1, 1000, 2000 + 34) && ABS(3, 0, 1000, 2000 + 34) && ABS(4, 0, 1000, 2000));
+            /* SEQ REC held + K7: saved (once a hold); a CLICK DRAG with no spot: NOT SET */
+            am_vq_r = am_vq_w;
+            ev(AM_EV_BTN, AM_B_SEQ_REC, 1);
+            turn(6, 1, 10);
+            turn(6, 1, 10);
+            ev(AM_EV_BTN, AM_B_SEQ_REC, 0);
+            CHECK(VQN() == 1 && VQ(0)[0] == AM_VH_PP_KSAVE_UP && VQ(0)[2] == 0 && VQ(0)[3] == 6 && strcmp(am.msg, "K7 SAVED") == 0 &&
+                  !apt.kd.on && !am.learn);
+            apt.pg[0].knob[6].c = 0xFF;
+            turn(6, 1, 10);
+            CHECK(strcmp(am.msg, "K7 NOT SET") == 0 && !apt.kd.on);
+#undef ABS
+            apt.pg[0].knob[5].t = apt.pg[0].knob[6].t = 0;
+            apt.kshow = 0;
+        }
         /* a pad's app: the helper asked to open it; without the helper: said */
         apt.pg[0].pad[5].t = AM_PK_APP;
         am_page_to(AM_PG_PATCH);

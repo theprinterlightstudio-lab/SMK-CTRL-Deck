@@ -60,7 +60,12 @@ typedef struct { uint8_t t, cp, a, b, c, col, x[2], y[2], res[2]; } am_ppad_t;
  * neither: by its kind, MIDI an encoder), a b c d, col */
 #define AM_KV_ENC 0x40u
 #define AM_KV_ARROWS 0x80u
-enum { AM_KT_NONE, AM_KT_CC, AM_KT_MOUSE, AM_KT_CWMIDI, AM_KT_CWKEY, AM_KT_N };
+enum { AM_KT_NONE, AM_KT_CC, AM_KT_MOUSE, AM_KT_CWMIDI, AM_KT_CWKEY, AM_KT_MDRAG, AM_KT_CDRAG, AM_KT_CSNAP, AM_KT_N };
+/* the drags: a the axis (0 L R, 1 UP DN), b the speed 1..16, c (CDRAG, CSNAP) the spot (the helper's list; 0xFF not
+ * set), d the button (1 LEFT, 2 RIGHT, 4 MIDDLE). MDRAG: the button down where the pointer is, each detent moves it
+ * (the relative mouse); CDRAG: the pointer to the spot first (the helper says where), then the same (absolute);
+ * CSNAP: CDRAG, and after the button goes up the pointer back on the spot. The button goes up MOUSE RELEASE ms
+ * after the last detent. SEQ REC held + a drag knob turned: the helper saves the pointer as its spot */
 enum { AM_KA_X, AM_KA_Y, AM_KA_WHEEL, AM_KA_HWHEEL, AM_KA_N };   /* AM_KT_MOUSE's a; b the speed 1..16 */
 typedef struct { uint8_t t, cp, a, b, c, d, col; } am_pknob_t;
 typedef struct { am_ppad_t pad[AM_PP_PADS]; am_pknob_t knob[AM_PP_KNOBS]; } am_ppage_t;
@@ -127,6 +132,13 @@ static struct {
     uint32_t kshow_ms;                                  /* .. since (fm1_ms | 1): gone AM_PP_SHOW_MS after the last turn */
     int8_t kdir[AM_PP_KNOBS];                           /* each knob's last turn: +1 CW, -1 CCW */
     uint8_t kpos[AM_PP_KNOBS];                          /* an endless knob's needle in its big view (0..127, wraps) */
+    struct {                                            /* a drag knob (AM_KT_*DRAG, CSNAP) being turned */
+        uint8_t on, k, btn, wait;                       /* on; the knob; its button; waiting for its spot (CDRAG) */
+        int32_t pend;                                   /* detents turned while waiting */
+        uint16_t x0, y0, x, y;                          /* the spot, where the pointer is (absolute) */
+        uint32_t ms;                                    /* the last detent (fm1_ms | 1) */
+    } kd;
+    uint8_t rec_dn, ksaved;                             /* SEQ REC held; drag knobs saved during this hold (bits) */
     uint32_t dn_ms;
     uint8_t kv[AM_PP_PAGES][AM_PP_KNOBS];               /* AM_KT_CC knobs' values */
     uint16_t latch[AM_PP_PAGES];                        /* TOGGLE pads on */
@@ -146,6 +158,7 @@ static struct {
     uint8_t up_info;
     uint32_t sets, refused, runs_app;
 } apt;
+static void am_pp_kd_end(void);
 static union {
     am_pprec_t r;
     am_psrec_t s;
@@ -196,6 +209,9 @@ static int am_pp_knob_ok(const am_pknob_t *k)
     if (k->t == AM_KT_MOUSE && (k->a >= AM_KA_N || k->b < 1u || k->b > 16u))
         return 0;
     if (k->t == AM_KT_CWMIDI && (k->a > 127u || k->b > 127u || k->c > 127u || k->d > 127u))
+        return 0;
+    if ((k->t == AM_KT_MDRAG || k->t == AM_KT_CDRAG || k->t == AM_KT_CSNAP) &&
+        (k->a > 1u || k->b < 1u || k->b > 16u || (k->d != 1u && k->d != 2u && k->d != 4u)))
         return 0;
     return 1;
 }
@@ -655,6 +671,7 @@ static void am_pp_goto(uint32_t pg)
     am_pp_key_up(0xFFu, 0);                             /* (nothing left held across pages: keys, buttons) */
     if (apt.abtn)
         am_pp_abs(0, apt.ax, apt.ay);
+    am_pp_kd_end();                                     /* (a drag knob: let go on the page it started on) */
     apt.page = (uint8_t)(pg % AM_PP_PAGES);
     apt.last_ms = 0;
     apt.lastp = 0;
@@ -691,6 +708,8 @@ static void am_pp_leave(void)                           /* (am_page_to: off the 
     am_hid_push(0, 0, 0, 0, 0);                         /* (a relative click held: up) */
     apt.dn = 0;
     apt.kshow = 0;
+    am_pp_kd_end();
+    apt.rec_dn = 0;
 }
 static void am_pp_fired(uint32_t p, const am_ppad_t *q)   /* the footer: "P5 COPY  CTRL+C" */
 {
@@ -789,6 +808,101 @@ static void am_pp_pad(uint32_t p, uint32_t vel)
         am_pp_fired(p, q);
     am.dirty |= AM_D_PADS | AM_D_CARDS;                 /* (the screen's pad cards too, am_ui.c am_draw_patch) */
 }
+/* ---- the drag knobs ---- */
+static void am_pp_ksay(uint32_t i, const char *what)   /* "K3 SAVED" */
+{
+    char b[16];
+    b[0] = 'K';
+    b[1] = (char)('1' + (i & 7u));
+    b[2] = 0;
+    str_cpy(b + 2, what, sizeof b - 2);
+    am_say(b, 0);
+}
+static void am_pp_kd_end(void)                          /* the button up (CSNAP: the pointer back on the spot) */
+{
+    const am_pknob_t *k;
+    if (!apt.kd.on)
+        return;
+    k = &apt.pg[apt.page].knob[apt.kd.k];
+    if (k->t == AM_KT_MDRAG) {
+        am_hid_push(0, 0, 0, 0, 0);
+    } else if (!apt.kd.wait) {
+        am_pp_abs(apt.abtn & ~apt.kd.btn, apt.kd.x, apt.kd.y);
+        if (k->t == AM_KT_CSNAP)
+            am_pp_abs(apt.abtn, apt.kd.x0, apt.kd.y0);
+    }
+    apt.kd.on = 0;
+}
+static void am_pp_kd_move(int32_t d)                   /* d detents on the drag knob being turned */
+{
+    const am_pknob_t *k = &apt.pg[apt.page].knob[apt.kd.k];
+    int32_t px = d * (int32_t)k->b * (k->a ? -1 : 1);  /* (UP DN: CW up) */
+    if (k->t == AM_KT_MDRAG) {
+        int32_t m = px > 127 ? 127 : px < -127 ? -127 : px;
+        am_hid_push(apt.kd.btn, k->a ? 0 : m, k->a ? m : 0, 0, 0);
+    } else {
+        int32_t x = (int32_t)apt.kd.x + (k->a ? 0 : px * 17), y = (int32_t)apt.kd.y + (k->a ? px * 17 : 0);
+        apt.kd.x = (uint16_t)(x < 0 ? 0 : x > 32767 ? 32767 : x);   /* (17: about a pixel on a 1920 wide screen) */
+        apt.kd.y = (uint16_t)(y < 0 ? 0 : y > 32767 ? 32767 : y);
+        am_pp_abs(apt.abtn | apt.kd.btn, apt.kd.x, apt.kd.y);
+    }
+}
+static void am_pp_kdrag(uint32_t i, const am_pknob_t *k, int32_t d)
+{
+    if (apt.kd.on && apt.kd.k != i)
+        am_pp_kd_end();                                 /* (another knob: that one ends first) */
+    apt.kd.ms = fm1_ms | 1u;
+    if (apt.kd.on) {
+        if (apt.kd.wait)
+            apt.kd.pend += d;
+        else
+            am_pp_kd_move(d);
+        return;
+    }
+    apt.kd.k = (uint8_t)i;
+    apt.kd.btn = k->d;
+    apt.kd.pend = 0;
+    apt.kd.wait = 0;
+    if (k->t == AM_KT_MDRAG) {                          /* the button down where the pointer is, then the move */
+        apt.kd.on = 1;
+        am_hid_push(apt.kd.btn, 0, 0, 0, 0);
+        am_pp_kd_move(d);
+        return;
+    }
+    if (k->c == 0xFFu) {
+        am_pp_ksay(i, " NOT SET");
+        return;
+    }
+    {
+        uint8_t a[2];
+        a[0] = k->c;
+        a[1] = (uint8_t)(0x80u | i);                    /* (0x80: a knob's, not a run's) */
+        if (!amm.linked || !am_vh_send(AM_VH_PP_SPOT_UP, a, 2)) {
+            am_say("NO HELPER", 0);
+            return;
+        }
+    }
+    apt.kd.on = 1;
+    apt.kd.wait = 1;
+    apt.kd.pend = d;
+}
+static void am_pp_kd_at(uint32_t ok, uint32_t x, uint32_t y)   /* its spot's answer: there, the button down, the moves */
+{
+    if (!apt.kd.on || !apt.kd.wait)
+        return;
+    apt.kd.wait = 0;
+    if (!ok || x > 32767u || y > 32767u) {
+        apt.kd.on = 0;
+        am_say("WINDOW NOT FOUND", 0);
+        return;
+    }
+    apt.kd.x0 = apt.kd.x = (uint16_t)x;
+    apt.kd.y0 = apt.kd.y = (uint16_t)y;
+    am_pp_abs(apt.abtn, x, y);
+    am_pp_abs(apt.abtn | apt.kd.btn, x, y);
+    am_pp_kd_move(apt.kd.pend);
+    apt.kd.pend = 0;
+}
 static void am_pp_knob(uint32_t i, int32_t d)
 {
     am_pknob_t *k = &apt.pg[apt.page].knob[i & 7u];
@@ -820,6 +934,24 @@ static void am_pp_knob(uint32_t i, int32_t d)
     case AM_KT_CWKEY:
         for (j = 0; j < (c > 8 ? 8 : c) && am_hq_w - am_hq_r <= AM_HQ - 4u; j++)
             am_pp_tap(d > 0 ? k->a : k->c, d > 0 ? k->b : k->d);
+        break;
+    case AM_KT_MDRAG:
+    case AM_KT_CDRAG:
+    case AM_KT_CSNAP:
+        if (apt.rec_dn) {                               /* SEQ REC held: its spot saved (once a hold) */
+            if (!((apt.ksaved >> (i & 7u)) & 1u)) {
+                uint8_t a[2];
+                a[0] = apt.page;
+                a[1] = (uint8_t)(i & 7u);
+                apt.ksaved |= (uint8_t)(1u << (i & 7u));
+                if (amm.linked && am_vh_send(AM_VH_PP_KSAVE_UP, a, 2))
+                    am_pp_ksay(i, " SAVED");
+                else
+                    am_say("NO HELPER", 0);
+            }
+            break;
+        }
+        am_pp_kdrag(i & 7u, k, d);
         break;
     default:
         break;
@@ -909,7 +1041,10 @@ static int am_pp_event(const am_ev_t *e)
         case AM_B_PARA:                                 /* PARA: the knob side last shown; FX: the FX pages (FX tapped
         case AM_B_FX:                                    * there: back here); am_personality.c */
             return 0;
-        case AM_B_SEQ_REC:
+        case AM_B_SEQ_REC:                              /* held + a drag knob turned: its spot saved */
+            apt.rec_dn = e->val != 0;
+            apt.ksaved = 0;
+            return 1;
         case AM_B_SEQ:
         case AM_B_SEQ_PLAY:
         case AM_B_BT:
@@ -931,6 +1066,11 @@ static void am_pp_spot_at(const uint8_t *m)
 {
     uint32_t i = m[2], x = (uint32_t)m[4] | (uint32_t)m[5] << 8, y = (uint32_t)m[6] | (uint32_t)m[7] << 8;
     am_prun_t *r;
+    if (i & 0x80u) {                                    /* a drag knob's spot */
+        if ((i & 7u) == apt.kd.k)
+            am_pp_kd_at(m[3], x, y);
+        return;
+    }
     if (i >= AM_PP_RUNS || !apt.run[i].on || !apt.run[i].spot)
         return;
     r = &apt.run[i];
@@ -1124,6 +1264,11 @@ static void am_pp_poll(void)
         apt.last_ms = 0;
         am.dirty |= AM_D_STRIP | AM_D_FOOT;
     }
+    if (apt.kd.on && fm1_ms - apt.kd.ms >= (apt.kd.wait ? AM_PP_SPOT_MS : am_mouse_rel_ms())) {
+        if (apt.kd.wait)
+            am_say("NO WINDOW ANSWER", 0);
+        am_pp_kd_end();                                 /* (the release time after the last detent) */
+    }
     if (apt.kshow && fm1_ms - apt.kshow_ms >= AM_PP_SHOW_MS) {   /* the big knob view: back to the pads */
         apt.kshow = 0;
         am.dirty |= AM_D_CARDS;
@@ -1156,6 +1301,12 @@ static void am_pp_cards(am_card_t *out)
         case AM_KT_CWKEY:
             am_pp_key_name(k->a, k->b, v, sizeof v);
             str_cpy(u, "CW", sizeof u);
+            break;
+        case AM_KT_MDRAG:
+        case AM_KT_CDRAG:
+        case AM_KT_CSNAP:
+            str_cpy(v, k->t == AM_KT_MDRAG ? "DRAG" : k->t == AM_KT_CDRAG ? "CLK DRAG" : "SNAP", sizeof v);
+            str_cpy(u, k->a ? "UP DN" : "L R", sizeof u);
             break;
         default:
             str_cpy(v, "-", sizeof v);

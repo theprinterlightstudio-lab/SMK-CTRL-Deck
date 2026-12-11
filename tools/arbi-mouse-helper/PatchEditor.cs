@@ -40,6 +40,9 @@ namespace ArbiMouseHelper
         int pickWhat;                                              // 0 the pad's point (a drag's start), 1 a step's, 2 a drag's target
         bool picking;                                              // Pick pressed: the next Ctrl + click (away from here) is it
         ComboBox pwin, pswin;                                      // POSITION: WINDOW / SCREEN (the pad's, the step's)
+        ComboBox pkaxis, pkbtn, pkwin;                             // a drag knob's axis, button, position mode
+        Label lkaxis, lkbtn, lkwin;
+        Button pkpick;
         Label lpwin, lswin;
         CheckBox penter, psenter;                                  // ENTER after a key string / a TYPE TEXT step
         ComboBox pdbtn, pview;
@@ -150,7 +153,7 @@ namespace ArbiMouseHelper
                 PSet(delegate(PPad d) { d.A = (int)pa.Value; d.B = (int)pb.Value; d.C = (int)pc.Value; },
                      delegate(PKnob k) {
                          if (k.T == PP.KT_CC) k.A = (int)pa.Value;
-                         else if (k.T == PP.KT_MOUSE) k.B = (int)pb.Value;
+                         else if (k.T == PP.KT_MOUSE || PP.KDrag(k.T)) k.B = (int)pb.Value;
                          else if (k.T == PP.KT_CWMIDI) { k.A = (int)pa.Value; k.B = (int)pb.Value; k.C = (int)pc.Value; k.D = (int)pd.Value; }
                      });
             };
@@ -164,6 +167,23 @@ namespace ArbiMouseHelper
             paxis = C(pinsp, 0, 0, 140);
             paxis.Items.AddRange(PP.AXES);
             paxis.SelectedIndexChanged += delegate { if (!loading) PSet(null, delegate(PKnob k) { k.A = paxis.SelectedIndex; }); };
+            lkaxis = L(pinsp, "AXIS  (CW: right / up)", 0, 0, 140, DIM, 8.5f, false);
+            pkaxis = C(pinsp, 0, 0, 110);
+            pkaxis.Items.AddRange(PP.DAXES);
+            pkaxis.SelectedIndexChanged += delegate { if (!loading) PSet(null, delegate(PKnob k) { k.A = Math.Max(0, pkaxis.SelectedIndex); }); };
+            lkbtn = L(pinsp, "BUTTON", 0, 0, 100, DIM, 8.5f, false);
+            pkbtn = C(pinsp, 0, 0, 110);
+            pkbtn.Items.AddRange(PP.BUTTONS);
+            pkbtn.SelectedIndexChanged += delegate { if (!loading) PSet(null, delegate(PKnob k) { k.D = 1 << Math.Max(0, pkbtn.SelectedIndex); }); };
+            lkwin = L(pinsp, "POSITION OF ITS SPOT", 0, 0, 240, DIM, 8.5f, false);
+            pkwin = C(pinsp, 0, 0, 240);
+            pkwin.Items.AddRange(PP.POSMODES);
+            pkwin.SelectedIndexChanged += delegate {
+                if (loading) return;
+                PSet(null, delegate(PKnob k) { k.WinMode = pkwin.SelectedIndex == 0; if (!k.WinMode) k.W = null; });
+                PRefillInsp();
+            };
+            pkpick = B(pinsp, "Pick its spot: Ctrl+click", 0, 0, 200, 28, delegate { StartPick(3); });
             plx = L(pinsp, "X  (0..32767)", 0, 0, 100, DIM, 8.5f, false); px = N(pinsp, 0, 0, 90);
             ply = L(pinsp, "Y  (0..32767)", 0, 0, 100, DIM, 8.5f, false); py = N(pinsp, 0, 0, 90);
             px.Minimum = py.Minimum = 0;
@@ -310,7 +330,21 @@ namespace ArbiMouseHelper
                 } catch (Exception) {
                 }
             };
-            FormClosed += delegate { h.PatchChanged = null; picking = false; };
+            h.KnobSaved = delegate(int pg, int kn, PKnob kc) {    // SEQ REC + a drag knob on the SMK: the staged copy too
+                try {
+                    if (!IsHandleCreated) return;
+                    BeginInvoke((MethodInvoker)delegate {
+                        if (ppWork != null) {
+                            PKnob w = ppWork.Knob[pg, kn];
+                            w.X = kc.X; w.Y = kc.Y; w.W = PSpot.Copy(kc.W);
+                        }
+                        if (Tab == TAB_PATCH) RefillPatch();
+                        status.Text = "PATCH " + (pg + 1) + " K" + (kn + 1) + ": its spot saved from the SMK";
+                    });
+                } catch (Exception) {
+                }
+            };
+            FormClosed += delegate { h.PatchChanged = null; h.KnobSaved = null; picking = false; };
         }
         static CheckBox Chk(Control parent, string s)
         {
@@ -439,6 +473,7 @@ namespace ArbiMouseHelper
             k.C = t == PP.KT_CWMIDI ? 20 : 0;
             k.D = t == PP.KT_CWMIDI ? 127 : 0;
             if (t == PP.KT_CWKEY) { k.B = 0x4F; k.D = 0x50; }   // (RIGHT / LEFT)
+            if (PP.KDrag(t)) { k.A = 0; k.B = 4; k.C = 0; k.D = 1; }   // (L R, speed 4, LEFT)
         }
         string PDoes()
         {
@@ -566,6 +601,29 @@ namespace ArbiMouseHelper
                 Num(pb, 1, 16, Math.Max(1, k.B));
                 Place(lb, pb, 180, y);
                 y += 52;
+            } else if (!pad && PP.KDrag(t)) {                     // axis, speed, button; CLICK DRAGs: the spot
+                Place(lkaxis, pkaxis, 14, y);
+                pkaxis.SelectedIndex = k.A & 1;
+                lb.Text = "SPEED  (1..16)";
+                Num(pb, 1, 16, Math.Max(1, k.B));
+                Place(lb, pb, 160, y);
+                Place(lkbtn, pkbtn, 270, y);
+                pkbtn.SelectedIndex = (k.D & 2) != 0 ? 1 : (k.D & 4) != 0 ? 2 : 0;
+                y += 52;
+                if (t != PP.KT_MDRAG) {
+                    Place(lkwin, pkwin, 14, y);
+                    pkwin.SelectedIndex = k.WinMode ? 0 : 1;
+                    y += 52;
+                    pkpick.SetBounds(14, y, 200, 28);
+                    pkpick.Visible = true;
+                    y += 34;
+                    lpick.SetBounds(14, y, 390, 36);
+                    lpick.Visible = true;
+                    if (!picking)
+                        lpick.Text = (k.HasSpot ? "SPOT " + PointText(k.W, k.X, k.Y) : "NO SPOT YET") +
+                                     "\nor on the SMK: SEQ REC held + turn this knob";
+                    y += 40;
+                }
             } else if (!pad && t == PP.KT_CWKEY) {
                 lkey.Text = "CW SHORTCUT  (a detent: tapped)";
                 lkey.SetBounds(14, y, 300, 20);
@@ -879,7 +937,7 @@ namespace ArbiMouseHelper
             }
             picking = true;
             pickWhat = what;
-            lpick.Text = "Now Ctrl+click the " + (what == 2 ? "target" : "point") + " (Pick again: cancel)";
+            lpick.Text = "Now Ctrl+click the " + (what == 2 ? "target" : what == 3 ? "spot" : "point") + " (Pick again: cancel)";
             status.Text = lpick.Text;
         }
         // the Ctrl + click (ClickHook, x y in pixels): a screen point (0..32767), and in WINDOW mode its window and offset
@@ -889,6 +947,12 @@ namespace ArbiMouseHelper
             picking = false;
             PP.Norm(x, y, out nx, out ny);
             PStep st = SelStep();
+            if (pickWhat == 3) {                                   // a drag knob's spot
+                PSet(null, delegate(PKnob k) { Helper.KnobPoint(k, x, y, h.Win); });
+                PRefillInsp();
+                status.Text = "Picked " + x + ", " + y + " for its spot";
+                return;
+            }
             bool win = pickWhat == 1 ? st != null && st.WinMode : PSelIdx >= 0 && PSelKind == 0 && PW().Pad[PPage, PSelIdx].WinMode;
             PSpot sp = null;
             string where = "on the screen";
