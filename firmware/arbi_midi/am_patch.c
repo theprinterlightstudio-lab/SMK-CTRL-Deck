@@ -54,6 +54,7 @@ enum { AM_PK_NONE, AM_PK_CC, AM_PK_NOTE, AM_PK_MOVE, AM_PK_CLICK, AM_PK_RIGHT, A
                                                          * BTNUP); SYSEX: a SysEx message, its sequence of SX steps */
 #define AM_PC_TOGGLE 0x40u
 #define AM_PC_POINT 0x80u
+#define AM_PC_WIN 0x40u                                 /* MOVE / CLICK: its point in a window: sequence a (SPOT ..) */
 typedef struct { uint8_t t, cp, a, b, c, col, x[2], y[2], res[2]; } am_ppad_t;
 /* a knob: t (AM_KT_*), cp (channel, port; its big view while turned: AM_KV_ENC an encoder, AM_KV_ARROWS the sides,
  * neither: by its kind, MIDI an encoder), a b c d, col */
@@ -65,9 +66,14 @@ typedef struct { uint8_t t, cp, a, b, c, d, col; } am_pknob_t;
 typedef struct { am_ppad_t pad[AM_PP_PADS]; am_pknob_t knob[AM_PP_KNOBS]; } am_ppage_t;
 /* a step of a sequence (a key string, a multi-action) */
 enum { AM_SO_END, AM_SO_KEY, AM_SO_DOWN, AM_SO_UP, AM_SO_CHAR, AM_SO_DELAY, AM_SO_CC, AM_SO_NOTE, AM_SO_CLICK,
-       AM_SO_MOVEX, AM_SO_MOVEY, AM_SO_WHEEL, AM_SO_APP, AM_SO_NEXT, AM_SO_BTNDN, AM_SO_BTNUP, AM_SO_SX, AM_SO_N };
+       AM_SO_MOVEX, AM_SO_MOVEY, AM_SO_WHEEL, AM_SO_APP, AM_SO_NEXT, AM_SO_BTNDN, AM_SO_BTNUP, AM_SO_SX, AM_SO_SPOT,
+       AM_SO_N };
 /* (BTNDN / BTNUP: a the buttons, down / up on the absolute pointer where it is: the MOVEs after a BTNDN drag.
- *  SX: a, then b (0xFF: none), into the run's SysEx; at its F7 sent on the run's port(s)) */
+ *  SX: a, then b (0xFF: none), into the run's SysEx; at its F7 sent on the run's port(s).
+ *  SPOT: a window's spot a (the helper's list): the helper asked where it is now (AM_VH_PP_SPOT_UP), the run waits
+ *  for its answer (AM_VH_PP_SPOT_AT, AM_PP_SPOT_MS at most); the pointer there (b 1: glided there in 4 steps, a drag),
+ *  the buttons held as they are) */
+#define AM_PP_SPOT_MS 400u
 #define AM_PP_SXN 48u                                   /* a SysEx message: at most so many bytes (F0 .. F7) */
 typedef struct { uint8_t op, a, b; } am_pstep_t;
 _Static_assert(sizeof(am_ppad_t) == 12u && sizeof(am_pknob_t) == 7u && sizeof(am_pstep_t) == 3u, "the compact slots");
@@ -103,6 +109,8 @@ typedef struct {
     uint32_t wait_ms;                                   /* (fm1_ms) the next step not before */
     uint16_t x;                                         /* AM_SO_MOVEX's, for AM_SO_MOVEY */
     uint8_t sxn, sx[AM_PP_SXN];                         /* the SysEx being put together (AM_SO_SX) */
+    uint8_t spot, gk;                                   /* AM_SO_SPOT asked (1, |2 glide); glide steps left */
+    uint16_t gx0, gy0, gx, gy;                          /* the glide: from, to */
 } am_prun_t;
 static struct {
     am_ppage_t pg[AM_PP_PAGES];
@@ -173,7 +181,9 @@ static int am_pp_pad_ok(const am_ppad_t *p)
         return 0;
     if ((p->t == AM_PK_CC || p->t == AM_PK_NOTE) && (p->a > 127u || p->b > 127u || p->c > 127u))
         return 0;
-    if ((p->t == AM_PK_TEXT || p->t == AM_PK_MULTI || p->t == AM_PK_DRAG || p->t == AM_PK_SYSEX) && p->a >= AM_PP_SEQS)
+    if ((p->t == AM_PK_TEXT || p->t == AM_PK_MULTI || p->t == AM_PK_DRAG || p->t == AM_PK_SYSEX ||
+         ((p->t == AM_PK_MOVE || p->t == AM_PK_CLICK || p->t == AM_PK_RIGHT || p->t == AM_PK_MIDDLE) &&
+          (p->cp & AM_PC_WIN))) && p->a >= AM_PP_SEQS)
         return 0;
     return 1;
 }
@@ -198,6 +208,8 @@ static int am_pp_step_ok(const am_pstep_t *s)
     if ((s->op == AM_SO_CC || s->op == AM_SO_NOTE) && (s->a > 127u || s->b > 127u))
         return 0;
     if ((s->op == AM_SO_MOVEX || s->op == AM_SO_MOVEY) && (s->a | s->b << 8) > 32767u)
+        return 0;
+    if (s->op == AM_SO_SPOT && s->b > 1u)
         return 0;
     if (s->op == AM_SO_SX && ((s->a > 0x7Fu && s->a != 0xF0u && s->a != 0xF7u) ||
                               (s->b > 0x7Fu && s->b != 0xF0u && s->b != 0xF7u && s->b != 0xFFu)))
@@ -530,6 +542,18 @@ static int am_pp_step(am_prun_t *r)
         if (s->b != 0xFFu)
             am_pp_sx_byte(r, s->b);
         break;
+    case AM_SO_SPOT: {                                  /* a window's spot: where the helper says it is now */
+        uint8_t a[2];
+        a[0] = s->a;
+        a[1] = (uint8_t)(r - apt.run);
+        if (!amm.linked || !am_vh_send(AM_VH_PP_SPOT_UP, a, 2)) {
+            am_say("NO HELPER", 0);
+            break;
+        }
+        r->spot = (uint8_t)(1u | (s->b & 1u) << 1);
+        r->wait_ms = fm1_ms + AM_PP_SPOT_MS;           /* (its answer: at once, am_pp_spot_at) */
+        break;
+    }
     case AM_SO_BTNDN:
         am_pp_abs(apt.abtn | (s->a & 7u), apt.ax, apt.ay);
         break;
@@ -557,9 +581,21 @@ static void am_pp_run_poll(void)
     uint32_t i, k;
     for (i = 0; i < AM_PP_RUNS; i++) {
         am_prun_t *r = &apt.run[i];
-        for (k = 0; k < 8u && r->on && (int32_t)(fm1_ms - r->wait_ms) >= 0; k++)
+        for (k = 0; k < 8u && r->on && (int32_t)(fm1_ms - r->wait_ms) >= 0; k++) {
+            if (r->spot) {                              /* no answer in time: on without it */
+                r->spot = 0;
+                am_say("NO WINDOW ANSWER", 0);
+            }
+            if (r->gk) {                                /* a glide to a spot: 4 moves, 25 ms apart */
+                int32_t n = 5 - (int32_t)r->gk--;
+                am_pp_abs(apt.abtn, (uint32_t)(r->gx0 + ((int32_t)r->gx - (int32_t)r->gx0) * n / 4),
+                          (uint32_t)(r->gy0 + ((int32_t)r->gy - (int32_t)r->gy0) * n / 4));
+                r->wait_ms = fm1_ms + 25u;
+                continue;
+            }
             if (!am_pp_step(r))
                 break;
+        }
     }
 }
 
@@ -706,13 +742,25 @@ static void am_pp_pad(uint32_t p, uint32_t vel)
             am_pp_midi(q->cp, on ? AM_M_NOTE_ON : AM_M_NOTE_OFF, q->a, on ? (q->b ? q->b : vel) : 0u);
         break;
     case AM_PK_MOVE:
-        if (vel)
+        if (vel && (q->cp & AM_PC_WIN))
+            am_pp_run(q->a, q->cp);                     /* (its point in a window: SPOT) */
+        else if (vel)
             am_pp_abs(apt.abtn, am_pp_u16(q->x), am_pp_u16(q->y));
         break;
     case AM_PK_CLICK:
     case AM_PK_RIGHT:
     case AM_PK_MIDDLE:                                  /* down while held (a drag works), at its point or where it is */
-        if (q->cp & AM_PC_POINT)
+        if (q->cp & AM_PC_WIN) {                        /* its point in a window: SPOT, BTNDN; let go: up */
+            if (vel) {
+                am_pp_run(q->a, q->cp);
+            } else {
+                uint32_t k;
+                for (k = 0; k < AM_PP_RUNS; k++)
+                    if (apt.run[k].on && apt.run[k].seq == q->a)
+                        apt.run[k].on = 0;              /* (let go before it got there: not pressed late) */
+                am_pp_abs(apt.abtn & ~btn, apt.ax, apt.ay);
+            }
+        } else if (q->cp & AM_PC_POINT)
             am_pp_abs(vel ? apt.abtn | btn : apt.abtn & ~btn, vel ? am_pp_u16(q->x) : apt.ax, vel ? am_pp_u16(q->y) : apt.ay);
         else
             am_hid_push(vel ? btn : 0u, 0, 0, 0, 0);
@@ -878,10 +926,35 @@ static void am_pp_link_up(void)                         /* the link came up: wha
 {
     apt.up_info = 1;
 }
+/* AM_VH_PP_SPOT_AT run ok x y (16-bit, 0..32767): the run waiting on AM_SO_SPOT goes on, the pointer there */
+static void am_pp_spot_at(const uint8_t *m)
+{
+    uint32_t i = m[2], x = (uint32_t)m[4] | (uint32_t)m[5] << 8, y = (uint32_t)m[6] | (uint32_t)m[7] << 8;
+    am_prun_t *r;
+    if (i >= AM_PP_RUNS || !apt.run[i].on || !apt.run[i].spot)
+        return;
+    r = &apt.run[i];
+    if (!m[3] || x > 32767u || y > 32767u) {
+        am_say("WINDOW NOT FOUND", 0);
+    } else if (r->spot & 2u) {
+        r->gx0 = apt.ax;
+        r->gy0 = apt.ay;
+        r->gx = (uint16_t)x;
+        r->gy = (uint16_t)y;
+        r->gk = 4;
+    } else {
+        am_pp_abs(apt.abtn, x, y);
+    }
+    r->spot = 0;
+    r->wait_ms = fm1_ms;
+}
 static void am_pp_vh_in(const uint8_t *m)
 {
     uint32_t pg = m[2] % AM_PP_PAGES, i, n, ok;
     switch (m[0]) {
+    case AM_VH_PP_SPOT_AT:
+        am_pp_spot_at(m);
+        return;
     case AM_VH_PP_GET:
         if (m[2] & 1u) {
             apt.up_pads = ~(uint64_t)0;

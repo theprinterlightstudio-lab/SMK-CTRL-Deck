@@ -499,10 +499,21 @@ page; KNOB / FADER BANK leave. DAW MODE keeps its own meaning for these buttons.
   - CLICK, RIGHT CLICK or MIDDLE CLICK, either where the pointer is or at a set point. The button stays down while
     the pad is held, so a drag works.
   - SHORTCUT: the keys stay down while the pad is held.
-  - KEY STRING: typed with the US layout, optionally with ENTER pressed at the end.
+  - KEY STRING: typed with the US layout, optionally with ENTER pressed at the end. Typed as a hand would: each
+    character (and each shortcut tap of a multi-action) waits 20 ms before the next step (`AM_PP_TYPE_MS`), so no
+    letter is lost.
   - OPEN APP: the helper opens it.
-  - MULTI-ACTION: a list of steps. A step is a shortcut tap, keys down, all keys up, typed text, a delay, a CC, a
-    note, a click (click, down or up), a pointer move, the wheel or an app.
+  - MULTI-ACTION: a list of steps, on the pad's PORT. A step is a shortcut tap, keys down, all keys up, typed text
+    (optionally ENTER after it), a delay, a CC, a note, a click (click, down or up), a pointer move, the wheel, an
+    app or a SysEx.
+  - SYSEX (AM_PK_SYSEX): a SysEx message typed in hex (F0 / F7 added when missing, 48 bytes at most) sent on the
+    pad's port (ARBI MIDI, ARBI KEYS or both). Kept as `AM_SO_SX` steps, two bytes each; the run sends it at its F7.
+  - Window points: a point (MOVE, CLICK at a point, a drag's start or target, a MOVE step) picked in WINDOW mode is
+    kept by the helper as the window (program, title, class) and the offset from its top-left. The SMK's sequence
+    has a SPOT step (`AM_SO_SPOT`): it asks the helper where that spot is now (`AM_VH_PP_SPOT_UP`), waits for the
+    answer (`AM_VH_PP_SPOT_AT`, 400 ms at most: "NO WINDOW ANSWER"; "WINDOW NOT FOUND"), and puts the pointer there
+    (a drag's target: glided in 4 steps, the button held). A MOVE / CLICK pad with a window point runs such a sequence
+    (`AM_PC_WIN`); a CLICK's button still goes up with the pad. SCREEN mode keeps a fixed point as before.
   - CLICK + DRAG (AM_PK_DRAG): a press moves the pointer to the start, holds the button (LEFT, RIGHT or MIDDLE),
     moves to the target in 4 steps and lets go there. The helper writes it as a sequence: MOVE, BTNDN, the moves,
     BTNUP (`AM_SO_BTNDN` / `AM_SO_BTNUP`: the absolute pointer's buttons where it is, so the moves after drag).
@@ -513,7 +524,11 @@ page; KNOB / FADER BANK leave. DAW MODE keeps its own meaning for these buttons.
     a knob, on this page or another; everything is copied (action, title, colour, steps). ITS OWN colour becomes the
     colour it showed, so it looks the same where it lands.
   - Drag a pad onto another: the two swap; Ctrl-drag copies. The same for knobs.
-  - "Pick the point" (and a drag's start and target) takes the pointer 5 s after the button.
+  - Pick (a point, a drag's start or target, a MOVE step's point): press it, then Ctrl+click the spot anywhere
+    outside the Deck (that click is not passed on). POSITION OF A CTRL+CLICK: WINDOW (the default: kept in the window
+    under the pointer and found again wherever it has moved) or SCREEN (a fixed point). Typed X / Y: a screen point.
+  - A knob's BIG VIEW ON THE SMK WHILE TURNED: AUTO (MIDI knobs an encoder, the others the CCW / CW arrows), ENCODER
+    or ARROWS.
   - Every shortcut has a box under it: click it and press the combination on the PC's keyboard (CTRL, SHIFT, ALT,
     WIN + a key). Windows keeps some WIN combinations for itself; set those with the boxes above.
 - The screen:
@@ -623,7 +638,7 @@ other tabs keep the SMK CTRL Deck layout.
 - The record lives in 0xF2000..0xF3FFF, the top two sectors of the SMK map's free window. ARBI MPE uses only
   0xEB000..0xECFFF of that window, so both firmwares keep their own settings. Four records fit a sector; the two
   sectors take turns, with one erase per 4 saves.
-- Host test: `firmware/arbi_midi/test/run.sh`, run after `./build-arbi-midi.sh`. It covers 1120 checks and writes the screens
+- Host test: `firmware/arbi_midi/test/run.sh`, run after `./build-arbi-midi.sh`. It covers 1127 checks and writes the screens
   to `build/arbi-midi/screens/`.
 ## Files
 

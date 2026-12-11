@@ -4526,6 +4526,53 @@ int main(int argc, char **argv)
             }
             apt.pg[0].pad[9].t = 0;
         }
+        /* window spots (a DRAG whose start and target are in windows): SPOT asks the helper, the run waits for its answer;
+         * the pointer there, LEFT down, the target glided to (4 moves, 25 ms apart), up; no answer in 400 ms: on without */
+        {
+            am_ppad_t dw = {AM_PK_DRAG, 0, 7, 0, 0, 0, {0, 0}, {0, 0}, {0, 0}};
+            uint8_t at[8] = {AM_VH_PP_SPOT_AT, 0, 0, 1, 0xE8, 0x03, 0xD0, 0x07};     /* run 0: 1000, 2000 */
+            apt.pg[0].pad[10] = dw;
+            memset(apt.pool[7], 0, sizeof apt.pool[7]);
+            apt.pool[7][0] = (am_pstep_t){AM_SO_SPOT, 3, 0};
+            apt.pool[7][1] = (am_pstep_t){AM_SO_BTNDN, 1, 0};
+            apt.pool[7][2] = (am_pstep_t){AM_SO_SPOT, 4, 1};
+            apt.pool[7][3] = (am_pstep_t){AM_SO_BTNUP, 1, 0};
+            amm.linked = 1;
+            am_vq_r = am_vq_w;
+            am_hq_r = am_hq_w;
+            ev(AM_EV_PAD, 10, 100);
+            ev(AM_EV_PAD, 10, 0);
+            fm1_ms += 1; am_pers_poll();
+            CHECK(VQN() == 1 && VQ(0)[0] == AM_VH_PP_SPOT_UP && VQ(0)[2] == 3 && VQ(0)[3] == 0 && HQN() == 0 &&
+                  apt.run[0].spot == 1);
+            run_ms(50);
+            CHECK(HQN() == 0);                          /* (waiting for the answer) */
+            am_pp_vh_in(at);
+            fm1_ms += 1; am_pers_poll();
+#define ABS(i, b, x, y) (HQ(i)[0] == 4 && HQ(i)[1] == (b) && (HQ(i)[2] | HQ(i)[3] << 8) == (x) && (HQ(i)[4] | HQ(i)[5] << 8) == (y))
+            CHECK(ABS(0, 0, 1000, 2000) && ABS(1, 1, 1000, 2000) && VQN() == 2 && VQ(1)[2] == 4 && apt.run[0].spot == 3);
+            at[4] = 0x28; at[5] = 0x23; at[6] = 0x70; at[7] = 0x17;            /* 9000, 6000 */
+            am_pp_vh_in(at);
+            run_ms(120);
+            CHECK(HQN() == 7 && ABS(2, 1, 3000, 3000) && ABS(5, 1, 9000, 6000) && ABS(6, 0, 9000, 6000) && !apt.abtn &&
+                  !apt.run[0].on);
+#undef ABS
+            /* no answer: on without it after 400 ms (the button let go all the same) */
+            am_vq_r = am_vq_w;
+            am_hq_r = am_hq_w;
+            ev(AM_EV_PAD, 10, 100);
+            ev(AM_EV_PAD, 10, 0);
+            run_ms(1000);
+            CHECK(!apt.run[0].on && strcmp(am.msg, "NO WINDOW ANSWER") == 0 && !apt.abtn);
+            /* a CLICK pad tied to a window: its sequence (SPOT, BTNDN); let go: up, the run stopped */
+            {
+                am_ppad_t cw = {AM_PK_CLICK, AM_PC_WIN, 7, 0, 0, 0, {0, 0}, {0, 0}, {0, 0}};
+                CHECK(am_pp_pad_ok(&cw));
+                cw.a = AM_PP_SEQS;
+                CHECK(!am_pp_pad_ok(&cw));
+            }
+            apt.pg[0].pad[10].t = 0;
+        }
         /* a pad's app: the helper asked to open it; without the helper: said */
         apt.pg[0].pad[5].t = AM_PK_APP;
         am_page_to(AM_PG_PATCH);

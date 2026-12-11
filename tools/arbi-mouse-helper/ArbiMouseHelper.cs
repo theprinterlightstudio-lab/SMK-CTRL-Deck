@@ -2343,6 +2343,7 @@ namespace ArbiMouseHelper
             case PP.INFO_UP:
             case PP.RUN:
             case PP.STITLES_UP:
+            case PP.SPOT_UP:
                 PatchIn(m);
                 break;
             case Proto.HELLO:
@@ -3062,8 +3063,9 @@ namespace ArbiMouseHelper
             save.BackColor = Color.FromArgb(150, 20, 26);
 
             hook.Armed = delegate {
-                return Visible && WindowState != FormWindowState.Minimized && SelIndex >= 0 &&
-                       (SelKind == Proto.TK_FX || SelKind == Proto.TK_PAD);
+                return Visible && WindowState != FormWindowState.Minimized &&
+                       ((SelIndex >= 0 && (SelKind == Proto.TK_FX || SelKind == Proto.TK_PAD)) ||
+                        (picking && Tab == TAB_PATCH));             // (a PATCH point being picked: PatchEditor.cs)
             };
             hook.OverSelf = delegate(int x, int y) {
                 foreach (Form f in Application.OpenForms)
@@ -4134,6 +4136,10 @@ namespace ArbiMouseHelper
         // Ctrl + left click away from the editor: the spot for the selected key (or its window: Pick window)
         void Captured(int x, int y)
         {
+            if (picking && Tab == TAB_PATCH) {                     // (a PATCH point: PatchEditor.cs PPicked)
+                PPicked(x, y);
+                return;
+            }
             if (SelIndex < 0 || SelKind == Proto.TK_PAGE) return;
             if (pickingWindow) {
                 WinInfo w = h.Win.AtPoint(x, y);
@@ -6292,6 +6298,53 @@ namespace ArbiMouseHelper
                                   xa.Pad[1, 3].Steps.Count == 2 && xa.Pad[1, 3].Steps[0].Op == PP.SO_SYSEX &&
                                   xa.Pad[1, 3].Steps[0].S == "F0 43 10 4C 00 00 7E 00 F7" && xa.Pad[1, 3].Steps[1].A == 50,
                                   "PATCH: SYSEX pads and steps adopted from the SMK's bytes");
+                            // window points: a MOVE pad, a CLICK at a point, a drag (start and target), a step's MOVE
+                            FakeWindows spw = new FakeWindows();
+                            WinInfo srm = FakeWindows.W(41, "Serum.exe", "Serum (Inst 1)", "VSTGUI", 200, 150, 900, 650);
+                            spw.L.Add(srm);
+                            spw.Fg = srm;
+                            PatchBook wb = new PatchBook(null);
+                            PSpot sp1 = PSpot.In(srm, 320, 190), sp2 = PSpot.In(srm, 600, 400);
+                            PPad wm = wb.Pad[2, 0]; wm.T = PP.PK_MOVE; wm.W = sp1;
+                            PPad wc = wb.Pad[2, 1]; wc.T = PP.PK_RIGHT; wc.AtPoint = true; wc.W = sp2;
+                            PPad wd = wb.Pad[2, 2]; wd.T = PP.PK_DRAG; wd.A = 1; wd.W = sp1; wd.W2 = sp2;
+                            PPad wx = wb.Pad[2, 3]; wx.T = PP.PK_MULTI;
+                            PStep wst = new PStep(); wst.Op = PP.SO_MOVE; wst.W = sp2; wx.Steps.Add(wst);
+                            PatchBook.Compiled wcmp = wb.Compile();
+                            int q0 = wcmp.Pads[2][2], q1 = wcmp.Pads[2][14], q2 = wcmp.Pads[2][26], q3 = wcmp.Pads[2][38];
+                            Check(wcmp.Error == null && wcmp.Spots.Count == 5 && (wcmp.Pads[2][1] & 0x40) != 0 &&
+                                  wcmp.Pool[q0][0] == PP.SO_SPOT && wcmp.Pool[q0][1] == 0 && wcmp.Pool[q0][3] == PP.SO_END &&
+                                  (wcmp.Pads[2][13] & 0x40) != 0 && wcmp.Pool[q1][3] == PP.SO_BTNDN && wcmp.Pool[q1][4] == 2 &&
+                                  wcmp.Pool[q2][0] == PP.SO_SPOT && wcmp.Pool[q2][9] == PP.SO_DELAY && wcmp.Pool[q2][12] == PP.SO_SPOT &&
+                                  wcmp.Pool[q2][14] == 1 && wcmp.Pool[q3][0] == PP.SO_SPOT && wcmp.Pool[q3][1] == 4,
+                                  "PATCH: window points compiled as SPOT steps (a drag's target glided)");
+                            PatchBook wr = new PatchBook(null);
+                            wr.Deser(wb.Ser().Split('\n'));
+                            Check(wr.Pad[2, 0].W != null && wr.Pad[2, 0].W.DX == 120 && wr.Pad[2, 0].W.DY == 40 &&
+                                  wr.Pad[2, 0].W.Title == "Serum (Inst 1)" && wr.Pad[2, 2].W2.DX == 400 &&
+                                  wr.Pad[2, 3].Steps[0].W.Exe == "Serum.exe" && wr.Ser() == wb.Ser(),
+                                  "PATCH: window points kept in patch.ini");
+                            // the SMK asks where spot 1 is (run 2): Serum moved to 500, 300: the point moved with it
+                            IWindows ow = rh.Win;
+                            bool oo = rh.ForceOnline;
+                            rh.Win = spw;
+                            rh.ForceOnline = true;
+                            rh.SpotsForTests(wb);
+                            srm.L = 500; srm.T = 300; srm.R = 1200; srm.B = 800;
+                            rs.Clear();
+                            rh.FeedForTests(Proto.Msg(PP.SPOT_UP, 1, 1, 2));
+                            int ex, ey;
+                            PP.Norm(500 + 400, 300 + 250, out ex, out ey);
+                            byte[] sa = rs.Count > 0 ? rs[rs.Count - 1] : new byte[8];
+                            bool spotOk = sa[0] == PP.SPOT_AT && sa[2] == 2 && sa[3] == 1 && (sa[4] | sa[5] << 8) == ex && (sa[6] | sa[7] << 8) == ey;
+                            spw.L.Clear();
+                            spw.Fg = null;
+                            rs.Clear();
+                            rh.FeedForTests(Proto.Msg(PP.SPOT_UP, 1, 1, 2));
+                            byte[] sn = rs.Count > 0 ? rs[rs.Count - 1] : new byte[8];
+                            Check(spotOk && sn[0] == PP.SPOT_AT && sn[3] == 0, "PATCH: the SMK asks where a window spot is: there now, or not found");
+                            rh.Win = ow;
+                            rh.ForceOnline = oo;
                         }
                         // the link: the SMK's (empty) pages come up; the master copy goes down, only what differs
                         rh.PB = pb;

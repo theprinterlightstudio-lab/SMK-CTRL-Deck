@@ -36,10 +36,11 @@ namespace ArbiMouseHelper
         Label ltitle, la, lb, lc, ld, plx, ply, lkey, lkey2, lsA, lsB, lpick, lsteps, lport, lch, laxis, lapp, ltext, lcol, lact;
         Button ppick, pbrowse, psadd, psdel, psup, psdn, pspick, psbrowse;
         ListBox psteps;
-        System.Windows.Forms.Timer pickTimer = new System.Windows.Forms.Timer();
-        int pickLeft, stepY;
+        int stepY;
         int pickWhat;                                              // 0 the pad's point (a drag's start), 1 a step's, 2 a drag's target
-        public const int PICK_S = 5;                               // the pointer is taken this many seconds after the button
+        bool picking;                                              // Pick pressed: the next Ctrl + click (away from here) is it
+        ComboBox pwin, pswin;                                      // POSITION: WINDOW / SCREEN (the pad's, the step's)
+        Label lpwin, lswin;
         CheckBox penter, psenter;                                  // ENTER after a key string / a TYPE TEXT step
         ComboBox pdbtn, pview;
         Label lview, lsx, psxinfo;
@@ -167,18 +168,26 @@ namespace ArbiMouseHelper
             ply = L(pinsp, "Y  (0..32767)", 0, 0, 100, DIM, 8.5f, false); py = N(pinsp, 0, 0, 90);
             px.Minimum = py.Minimum = 0;
             px.Maximum = py.Maximum = 32767;
-            EventHandler xy = delegate { if (!loading) PSet(delegate(PPad d) { d.X = (int)px.Value; d.Y = (int)py.Value; }, null); };
+            EventHandler xy = delegate { if (!loading) PSet(delegate(PPad d) { d.X = (int)px.Value; d.Y = (int)py.Value; d.W = null; }, null); };
             px.ValueChanged += xy;
             py.ValueChanged += xy;
-            ppick = B(pinsp, "Pick the point (" + PICK_S + " s)", 0, 0, 170, 28, delegate { StartPick(0); });
+            ppick = B(pinsp, "Pick: Ctrl+click it", 0, 0, 170, 28, delegate { StartPick(0); });
+            lpwin = L(pinsp, "POSITION OF A CTRL+CLICK", 0, 0, 390, DIM, 8.5f, false);
+            pwin = C(pinsp, 0, 0, 240);
+            pwin.Items.AddRange(PP.POSMODES);
+            pwin.SelectedIndexChanged += delegate {
+                if (loading) return;
+                PSet(delegate(PPad d) { d.WinMode = pwin.SelectedIndex == 0; if (!d.WinMode) { d.W = null; d.W2 = null; } }, null);
+                PRefillInsp();
+            };
             plx2 = L(pinsp, "TARGET X", 0, 0, 100, DIM, 8.5f, false); px2 = N(pinsp, 0, 0, 90);
             ply2 = L(pinsp, "TARGET Y", 0, 0, 100, DIM, 8.5f, false); py2 = N(pinsp, 0, 0, 90);
             px2.Minimum = py2.Minimum = 0;
             px2.Maximum = py2.Maximum = 32767;
-            EventHandler xy2 = delegate { if (!loading) PSet(delegate(PPad d) { d.X2 = (int)px2.Value; d.Y2 = (int)py2.Value; }, null); };
+            EventHandler xy2 = delegate { if (!loading) PSet(delegate(PPad d) { d.X2 = (int)px2.Value; d.Y2 = (int)py2.Value; d.W2 = null; }, null); };
             px2.ValueChanged += xy2;
             py2.ValueChanged += xy2;
-            ppick2 = B(pinsp, "Pick the target (" + PICK_S + " s)", 0, 0, 170, 28, delegate { StartPick(2); });
+            ppick2 = B(pinsp, "Pick target: Ctrl+click", 0, 0, 170, 28, delegate { StartPick(2); });
             ldbtn = L(pinsp, "BUTTON", 0, 0, 100, DIM, 8.5f, false);
             pdbtn = C(pinsp, 0, 0, 110);
             pdbtn.Items.AddRange(PP.BUTTONS);
@@ -249,7 +258,9 @@ namespace ArbiMouseHelper
             };
             lsA = L(pinsp, "", 0, 0, 120, DIM, 8.5f, false); psA = N(pinsp, 0, 0, 90);
             lsB = L(pinsp, "", 0, 0, 140, DIM, 8.5f, false); psB = N(pinsp, 0, 0, 90);
-            EventHandler sab = delegate { if (!loading) StepSet(delegate(PStep s) { s.A = (int)psA.Value; s.B = (int)psB.Value; }); };
+            EventHandler sab = delegate {
+                if (!loading) StepSet(delegate(PStep s) { s.A = (int)psA.Value; s.B = (int)psB.Value; if (s.Op == PP.SO_MOVE) s.W = null; });
+            };
             psA.ValueChanged += sab;
             psB.ValueChanged += sab;
             pskey = KeyCombo(pinsp, psmods);
@@ -283,17 +294,23 @@ namespace ArbiMouseHelper
             };
             psenter = Chk(pinsp, "PRESS ENTER AFTER IT");
             psenter.CheckedChanged += delegate { if (!loading) StepSet(delegate(PStep s) { if (s.Op == PP.SO_TYPE) s.B = psenter.Checked ? 1 : 0; }); };
-            pspick = B(pinsp, "Pick the point (" + PICK_S + " s)", 0, 0, 170, 26, delegate { StartPick(1); });
+            pspick = B(pinsp, "Pick: Ctrl+click it", 0, 0, 170, 26, delegate { StartPick(1); });
+            lswin = L(pinsp, "POSITION OF A CTRL+CLICK", 0, 0, 240, DIM, 8.5f, false);
+            pswin = C(pinsp, 0, 0, 240);
+            pswin.Items.AddRange(PP.POSMODES);
+            pswin.SelectedIndexChanged += delegate {
+                if (loading) return;
+                StepSet(delegate(PStep st) { st.WinMode = pswin.SelectedIndex == 0; if (!st.WinMode) st.W = null; });
+                PRefillStep();
+            };
             psbrowse = B(pinsp, "Browse", 0, 0, 80, 26, delegate { Browse(psS); });
-            pickTimer.Interval = 1000;
-            pickTimer.Tick += delegate { PickTick(); };
             h.PatchChanged = delegate {
                 try {
                     if (IsHandleCreated) BeginInvoke((MethodInvoker)delegate { if (Tab == TAB_PATCH) PSmkText(); });
                 } catch (Exception) {
                 }
             };
-            FormClosed += delegate { h.PatchChanged = null; pickTimer.Stop(); };
+            FormClosed += delegate { h.PatchChanged = null; picking = false; };
         }
         static CheckBox Chk(Control parent, string s)
         {
@@ -575,9 +592,12 @@ namespace ArbiMouseHelper
                     y += 30;
                 }
                 if (t == PP.PK_MOVE || d.AtPoint) {
+                    Place(lpwin, pwin, 14, y);
+                    pwin.SelectedIndex = d.WinMode ? 0 : 1;
+                    y += 52;
                     plx.Text = "X  (0..32767)";                   // (CLICK + DRAG names them START)
                     ply.Text = "Y  (0..32767)";
-                    ppick.Text = "Pick the point (" + PICK_S + " s)";
+                    ppick.Text = "Pick: Ctrl+click it";
                     Place(plx, px, 14, y);
                     Place(ply, py, 120, y);
                     px.Value = Math.Min(32767, Math.Max(0, d.X));
@@ -587,6 +607,7 @@ namespace ArbiMouseHelper
                     y += 52;
                     lpick.SetBounds(14, y, 380, 20);
                     lpick.Visible = true;
+                    if (!picking) lpick.Text = PointText(d.W, d.X, d.Y);
                     y += 24;
                 }
             }
@@ -614,13 +635,16 @@ namespace ArbiMouseHelper
                 Place(ldbtn, pdbtn, 14, y);
                 pdbtn.SelectedIndex = (d.A & 2) != 0 ? 1 : (d.A & 4) != 0 ? 2 : 0;
                 y += 52;
+                Place(lpwin, pwin, 14, y);
+                pwin.SelectedIndex = d.WinMode ? 0 : 1;
+                y += 52;
                 plx.Text = "START X";
                 ply.Text = "START Y";
                 Place(plx, px, 14, y);
                 Place(ply, py, 120, y);
                 px.Value = Math.Min(32767, Math.Max(0, d.X));
                 py.Value = Math.Min(32767, Math.Max(0, d.Y));
-                ppick.Text = "Pick the start (" + PICK_S + " s)";
+                ppick.Text = "Pick start: Ctrl+click";
                 ppick.SetBounds(226, y + 18, 170, 28);
                 ppick.Visible = true;
                 y += 52;
@@ -631,9 +655,10 @@ namespace ArbiMouseHelper
                 ppick2.SetBounds(226, y + 18, 170, 28);
                 ppick2.Visible = true;
                 y += 52;
-                lpick.SetBounds(14, y, 380, 20);
+                lpick.SetBounds(14, y, 380, 36);
                 lpick.Visible = true;
-                y += 24;
+                if (!picking) lpick.Text = "START " + PointText(d.W, d.X, d.Y) + "\nTARGET " + PointText(d.W2, d.X2, d.Y2);
+                y += 40;
             }
             if (pad && t == PP.PK_SYSEX) {                        // the port, the hex, what it makes of it
                 Place(lport, pport, 14, y);
@@ -753,7 +778,7 @@ namespace ArbiMouseHelper
             bool was = loading;
             loading = true;
             foreach (Control c in new Control[] { psop, lsA, psA, lsB, psB, pskey, catchers[pskey], psbtn, psmode, psS, pspick,
-                                                  psbrowse, lpick, psenter })
+                                                  psbrowse, lpick, psenter, pswin, lswin })
                 c.Visible = false;
             foreach (CheckBox cb in psmods) cb.Visible = false;
             PStep s = SelStep();
@@ -815,6 +840,9 @@ namespace ArbiMouseHelper
                 psmode.SelectedIndex = s.B % 3;
                 break;
             case PP.SO_MOVE:
+                Place(lswin, pswin, 14, y);
+                pswin.SelectedIndex = s.WinMode ? 0 : 1;
+                y += 52;
                 lsA.Text = "X  (0..32767)";
                 lsB.Text = "Y  (0..32767)";
                 Num(psA, 0, 32767, s.A);
@@ -825,6 +853,7 @@ namespace ArbiMouseHelper
                 pspick.Visible = true;
                 lpick.SetBounds(14, y + 50, 380, 20);
                 lpick.Visible = true;
+                if (!picking) lpick.Text = PointText(s.W, s.A, s.B);
                 break;
             case PP.SO_WHEEL:
                 lsA.Text = "UP + / DOWN -";
@@ -837,35 +866,51 @@ namespace ArbiMouseHelper
             }
             loading = was;
         }
-        // the point: where the pointer is PICK_S s after the button (0..32767 across the main screen); what: 0 the pad's
-        // point (a drag's start), 1 the step's, 2 a drag's target
+        // a point in words: WINDOW in "Serum" +120,+44, or SCREEN 16384, 8192
+        static string PointText(PSpot w, int x, int y) { return w != null ? "WINDOW " + w.Describe() : "SCREEN " + x + ", " + y; }
+        // Pick pressed: the next Ctrl + left click away from this window is the point (what: 0 the pad's point / a drag's
+        // start, 1 the step's, 2 a drag's target); Pick again: cancelled
         void StartPick(int what)
         {
+            if (picking && pickWhat == what) {
+                picking = false;
+                lpick.Text = "Pick cancelled.";
+                return;
+            }
+            picking = true;
             pickWhat = what;
-            pickLeft = PICK_S;
-            lpick.Text = "Put the pointer on the " + (what == 2 ? "target" : "point") + ": " + PICK_S;
-            pickTimer.Start();
+            lpick.Text = "Now Ctrl+click the " + (what == 2 ? "target" : "point") + " (Pick again: cancel)";
+            status.Text = lpick.Text;
         }
-        void PickTick()
+        // the Ctrl + click (ClickHook, x y in pixels): a screen point (0..32767), and in WINDOW mode its window and offset
+        void PPicked(int x, int y)
         {
-            if (--pickLeft > 0) { lpick.Text = "Put the pointer on the " + (pickWhat == 2 ? "target" : "point") + ": " + pickLeft; return; }
-            pickTimer.Stop();
-            Rectangle r = Screen.PrimaryScreen.Bounds;
-            Point c = Cursor.Position;
-            int x = Math.Max(0, Math.Min(32767, (int)((long)(c.X - r.Left) * 32767 / Math.Max(1, r.Width - 1))));
-            int y = Math.Max(0, Math.Min(32767, (int)((long)(c.Y - r.Top) * 32767 / Math.Max(1, r.Height - 1))));
+            int nx, ny;
+            picking = false;
+            PP.Norm(x, y, out nx, out ny);
+            PStep st = SelStep();
+            bool win = pickWhat == 1 ? st != null && st.WinMode : PSelIdx >= 0 && PSelKind == 0 && PW().Pad[PPage, PSelIdx].WinMode;
+            PSpot sp = null;
+            string where = "on the screen";
+            if (win) {
+                WinInfo w = Pick.SaveWindow(h.Win.Foreground(), h.Win.AtPoint(x, y));
+                if (w != null) {
+                    sp = PSpot.In(w, x, y);
+                    where = "in " + w.Title;
+                } else
+                    where = "on the screen (no window there)";
+            }
             if (pickWhat == 1) {
-                StepSet(delegate(PStep s) { s.A = x; s.B = y; });
+                StepSet(delegate(PStep s) { s.A = nx; s.B = ny; s.W = sp; });
                 PRefillStep();
             } else if (pickWhat == 2) {
-                PSet(delegate(PPad d) { d.X2 = x; d.Y2 = y; }, null);
+                PSet(delegate(PPad d) { d.X2 = nx; d.Y2 = ny; d.W2 = sp; }, null);
                 PRefillInsp();
             } else {
-                PSet(delegate(PPad d) { d.X = x; d.Y = y; }, null);
+                PSet(delegate(PPad d) { d.X = nx; d.Y = ny; d.W = sp; }, null);
                 PRefillInsp();
             }
-            lpick.Text = "Picked " + c.X + ", " + c.Y + " on the main screen.";
-            lpick.Visible = true;
+            status.Text = "Picked " + x + ", " + y + " " + where;
         }
         // ---- copy and paste, a drag (PatchGrid): a pad onto a pad, a knob onto a knob, on this page or another ----
         static string SxInfo(string hex)                           // "6 bytes: F0 7E 7F 06 01 F7", or why not

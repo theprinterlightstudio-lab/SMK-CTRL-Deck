@@ -16,6 +16,7 @@ namespace ArbiMouseHelper
     static class PP
     {
         public const byte PADS_UP = 0x39, KNOBS_UP = 0x3A, SEQ_UP = 0x3B, INFO_UP = 0x3C, RUN = 0x3D, STITLES_UP = 0x3E;
+        public const byte SPOT_UP = 0x3F, SPOT_AT = 0x95;          // a sequence's window spot: where is it now? / there
         public const byte PADS = 0x8D, KNOBS = 0x8E, SEQ = 0x8F, GET = 0x93, STITLES = 0x94;
         public const byte TK_PPAGE = 3;                            // TITLES kind: a PATCH page's name
         public const byte SK_PAD = 5, SK_KNOB = 6, SK_PAGE = 7;    // SELECT_UP kinds
@@ -34,7 +35,8 @@ namespace ArbiMouseHelper
         public const int SO_END = 0, SO_KEY = 1, SO_DOWN = 2, SO_UP = 3, SO_CHAR = 4, SO_DELAY = 5, SO_CC = 6, SO_NOTE = 7,
                          SO_CLICK = 8, SO_MOVEX = 9, SO_MOVEY = 10, SO_WHEEL = 11, SO_APP = 12, SO_NEXT = 13,
                          SO_BTNDN = 14, SO_BTNUP = 15,                 // (the absolute pointer's buttons: CLICK + DRAG)
-                         SO_SX = 16;                                   // (a SysEx byte or two: SYSEX)
+                         SO_SX = 16,                                   // (a SysEx byte or two: SYSEX)
+                         SO_SPOT = 17;                                 // (a window spot: the helper says where; b 1 glide)
         public const int SO_MOVE = 100, SO_TYPE = 101, SO_SYSEX = 102;   // (SYSEX: SX steps, S the hex)
         public static readonly int[] STEP_OPS = { SO_KEY, SO_DOWN, SO_UP, SO_TYPE, SO_DELAY, SO_CC, SO_NOTE, SO_CLICK, SO_MOVE,
                                                   SO_WHEEL, SO_APP, SO_SYSEX };
@@ -93,6 +95,14 @@ namespace ArbiMouseHelper
             0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0xAF, 0xB1, 0xB0, 0xB5 };
         public static bool Typable(char c) { return c == '\n' || c == '\t' || (c >= 32 && c <= 126); }
         public const int SX_MAX = 48;                              // a SysEx message: at most (am_patch.c AM_PP_SXN)
+        public static readonly string[] POSMODES = { "WINDOW  (follows the window)", "SCREEN  (a fixed point)" };
+        // a screen point (pixels) as the SMK's absolute pointer has it: 0..32767 across the main screen
+        public static void Norm(int px, int py, out int x, out int y)
+        {
+            System.Drawing.Rectangle r = Screen.PrimaryScreen.Bounds;
+            x = Math.Max(0, Math.Min(32767, (int)((long)(px - r.Left) * 32767 / Math.Max(1, r.Width - 1))));
+            y = Math.Max(0, Math.Min(32767, (int)((long)(py - r.Top) * 32767 / Math.Max(1, r.Height - 1))));
+        }
         // a SysEx typed in hex ("F0 7E 7F 06 01 F7", "f07e7f060101f7", commas too): its bytes, F0 put in front and F7 at
         // the end when missing; null and why: not hex, a data byte past 7F, too long
         public static List<byte> SysEx(string hex, out string why)
@@ -159,11 +169,47 @@ namespace ArbiMouseHelper
         }
     }
 
+    // a point inside a window (Ctrl + click in WINDOW mode): the window found again as the mouse pads find theirs
+    // (Pick.Find: exe, title, class), the point its top-left + DX DY
+    class PSpot
+    {
+        public int DX, DY;
+        public string Exe = "", Title = "", Class = "";
+        public PSpot Clone() { return (PSpot)MemberwiseClone(); }
+        public PadEntry Entry()
+        {
+            PadEntry e = new PadEntry();
+            e.Set = true; e.Window = true; e.DX = DX; e.DY = DY; e.Exe = Exe; e.Title = Title; e.Class = Class;
+            return e;
+        }
+        public static PSpot In(WinInfo w, int x, int y)          // the point x y (pixels) in window w
+        {
+            PSpot s = new PSpot();
+            s.DX = x - w.L; s.DY = y - w.T; s.Exe = w.Exe; s.Title = w.Title; s.Class = w.Class;
+            return s;
+        }
+        public string Describe() { return "in \"" + (Title.Length > 28 ? Title.Substring(0, 28) + "..." : Title) + "\" +" + DX + ",+" + DY; }
+        public static string Ser(PSpot s) { return s == null ? "" : PP.B64(s.DX + "|" + s.DY + "|" + s.Exe + "|" + s.Title + "|" + s.Class); }
+        public static PSpot De(string t)
+        {
+            string[] f = PP.Un64(t ?? "").Split('|');
+            if (f.Length < 5) return null;
+            PSpot s = new PSpot();
+            int.TryParse(f[0], out s.DX);
+            int.TryParse(f[1], out s.DY);
+            s.Exe = f[2]; s.Title = f[3]; s.Class = f[4];
+            return s;
+        }
+        public static PSpot Copy(PSpot s) { return s == null ? null : s.Clone(); }
+    }
+
     class PStep
     {
         public int Op = PP.SO_KEY, A, B;
         public string S = "";                                      // TYPE: the text; APP: the path
-        public PStep Clone() { PStep s = (PStep)MemberwiseClone(); return s; }
+        public bool WinMode = true;                                // MOVE: a Ctrl + click is kept in its window (else the screen)
+        public PSpot W;                                            // MOVE: the point in a window (null: A B on the screen)
+        public PStep Clone() { PStep s = (PStep)MemberwiseClone(); s.W = PSpot.Copy(W); return s; }
         public string Describe()
         {
             switch (Op) {
@@ -176,7 +222,7 @@ namespace ArbiMouseHelper
             case PP.SO_CC: return "CC " + A + " = " + B;
             case PP.SO_NOTE: return B > 0 ? "NOTE " + A + " ON " + B : "NOTE " + A + " OFF";
             case PP.SO_CLICK: return PP.BUTTONS[Bit(A)] + " " + PP.CLICK_MODES[B % 3];
-            case PP.SO_MOVE: return "MOVE TO " + A + ", " + B;
+            case PP.SO_MOVE: return W != null ? "MOVE TO " + W.Describe() : "MOVE TO " + A + ", " + B;
             case PP.SO_WHEEL: return "WHEEL " + (A != 0 ? "V " + A : "") + (B != 0 ? " H " + B : "");
             case PP.SO_APP: return "OPEN " + Path.GetFileName(S);
             case PP.SO_SYSEX: return "SYSEX " + (S.Length > 30 ? S.Substring(0, 30) + "..." : S);
@@ -184,7 +230,7 @@ namespace ArbiMouseHelper
             return "?";
         }
         static int Bit(int a) { return (a & 2) != 0 ? 1 : (a & 4) != 0 ? 2 : 0; }
-        public string Ser() { return Op + ":" + A + ":" + B + ":" + PP.B64(S); }
+        public string Ser() { return Op + ":" + A + ":" + B + ":" + PP.B64(S) + ":" + PSpot.Ser(W) + ":" + (WinMode ? 1 : 0); }
         public static PStep De(string t)
         {
             string[] f = t.Split(':');
@@ -194,6 +240,10 @@ namespace ArbiMouseHelper
             int.TryParse(f[1], out s.A);
             int.TryParse(f[2], out s.B);
             s.S = PP.Un64(f[3]);
+            if (f.Length >= 6) {                                   // (the window spot: older files have none)
+                s.W = f[4].Length > 0 ? PSpot.De(f[4]) : null;
+                s.WinMode = f[5] != "0";
+            }
             return s;
         }
     }
@@ -204,11 +254,16 @@ namespace ArbiMouseHelper
         public int X2, Y2;                                         // CLICK + DRAG: the target (X Y: the start; A: the button)
         public bool Toggle, AtPoint;
         public bool Enter;                                         // KEY STRING: ENTER pressed after the text
+        public bool WinMode = true;                                // a Ctrl + click is kept in its window (else the screen)
+        public PSpot W, W2;                                        // the point / a drag's start, its target in a window (null:
+                                                                   // X Y / X2 Y2 on the screen)
         public string Title = "", Text = "", App = "";
         public List<PStep> Steps = new List<PStep>();
         public PPad Clone()
         {
             PPad p = (PPad)MemberwiseClone();
+            p.W = PSpot.Copy(W);
+            p.W2 = PSpot.Copy(W2);
             p.Steps = new List<PStep>();
             foreach (PStep s in Steps) p.Steps.Add(s.Clone());
             return p;
@@ -335,7 +390,8 @@ namespace ArbiMouseHelper
                         d.T.ToString(), d.Ch.ToString(), d.Port.ToString(), d.A.ToString(), d.B.ToString(), d.C.ToString(),
                         d.Col.ToString(), d.X.ToString(), d.Y.ToString(), d.Toggle ? "1" : "0", d.AtPoint ? "1" : "0",
                         PP.B64(d.Title), PP.B64(d.Text), PP.B64(d.App), string.Join(";", st.ToArray()),
-                        d.Enter ? "1" : "0", d.X2.ToString(), d.Y2.ToString() }));
+                        d.Enter ? "1" : "0", d.X2.ToString(), d.Y2.ToString(), PSpot.Ser(d.W), PSpot.Ser(d.W2),
+                        d.WinMode ? "1" : "0" }));
                 }
                 for (int i = 0; i < PP.KNOBS_N; i++) {
                     PKnob k = Knob[p, i];
@@ -390,6 +446,11 @@ namespace ArbiMouseHelper
                         int.TryParse(f[16], out d.X2);
                         int.TryParse(f[17], out d.Y2);
                     }
+                    if (f.Length >= 21) {                          // (the window spots: older files have none)
+                        d.W = f[18].Length > 0 ? PSpot.De(f[18]) : null;
+                        d.W2 = f[19].Length > 0 ? PSpot.De(f[19]) : null;
+                        d.WinMode = f[20] != "0";
+                    }
                     Pad[p, i] = d;
                 } else if (k[0] == 'K' && i < PP.KNOBS_N && f.Length >= 9) {
                     PKnob q = new PKnob();
@@ -418,6 +479,8 @@ namespace ArbiMouseHelper
             public byte[][] Pool = new byte[PP.SEQS][];            // 16 x 3
             public byte[] Titles = new byte[PP.PAGES * PP.SLOTS * PP.TN];
             public List<string> StepApps = new List<string>();     // a step's app (index: its a)
+            public List<PSpot> Spots = new List<PSpot>();          // the window spots (a SPOT's a): the helper answers
+                                                                   // the SMK's AM_VH_PP_SPOT_UP with them
             public int SeqsUsed;
             public string Error;
         }
@@ -425,6 +488,16 @@ namespace ArbiMouseHelper
         static byte Cp(int ch, int port, bool toggle, bool point)
         {
             return (byte)((ch & 15) | (Clamp(port, 0, 2) << 4) | (toggle ? 0x40 : 0) | (point ? 0x80 : 0));
+        }
+        // a window spot's step (b 1: glided to); its number in the compiled list (256 at most)
+        static byte[] Spot(Compiled c, PSpot w, int glide)
+        {
+            if (c.Spots.Count >= 256) {
+                c.Error = "Too many window points (256 at most).";
+                return new byte[] { PP.SO_DELAY, 0, 0 };
+            }
+            c.Spots.Add(w);
+            return new byte[] { PP.SO_SPOT, (byte)(c.Spots.Count - 1), (byte)glide };
         }
         // a pad's steps as the SMK runs them (3 B each, no END)
         static List<byte[]> Raw(PPad d, Compiled c)
@@ -445,11 +518,24 @@ namespace ArbiMouseHelper
             if (d.T == PP.PK_DRAG) {                                   // to the start, the button down, 4 moves, up
                 int btn = (d.A & 7) != 0 ? d.A & 7 : 1;
                 int x0 = Clamp(d.X, 0, 32767), y0 = Clamp(d.Y, 0, 32767), x1 = Clamp(d.X2, 0, 32767), y1 = Clamp(d.Y2, 0, 32767);
-                r.Add(new byte[] { PP.SO_MOVEX, (byte)x0, (byte)(x0 >> 8) });
-                r.Add(new byte[] { PP.SO_MOVEY, (byte)y0, (byte)(y0 >> 8) });
+                if (d.W != null) r.Add(Spot(c, d.W, 0));               // (in a window: where the helper says it is now)
+                else {
+                    r.Add(new byte[] { PP.SO_MOVEX, (byte)x0, (byte)(x0 >> 8) });
+                    r.Add(new byte[] { PP.SO_MOVEY, (byte)y0, (byte)(y0 >> 8) });
+                }
                 r.Add(new byte[] { PP.SO_DELAY, 50, 0 });
                 r.Add(new byte[] { PP.SO_BTNDN, (byte)btn, 0 });
                 r.Add(new byte[] { PP.SO_DELAY, 80, 0 });
+                if (d.W2 != null || d.W != null) {                     // a window's point: glided to it, or jumped
+                    if (d.W2 != null) r.Add(Spot(c, d.W2, 1));
+                    else {
+                        r.Add(new byte[] { PP.SO_MOVEX, (byte)x1, (byte)(x1 >> 8) });
+                        r.Add(new byte[] { PP.SO_MOVEY, (byte)y1, (byte)(y1 >> 8) });
+                    }
+                    r.Add(new byte[] { PP.SO_DELAY, 80, 0 });
+                    r.Add(new byte[] { PP.SO_BTNUP, (byte)btn, 0 });
+                    return r;
+                }
                 for (int k = 1; k <= 4; k++) {                         // (in steps: some programs need to see it move)
                     int x = x0 + (x1 - x0) * k / 4, y = y0 + (y1 - y0) * k / 4;
                     r.Add(new byte[] { PP.SO_MOVEX, (byte)x, (byte)(x >> 8) });
@@ -467,6 +553,7 @@ namespace ArbiMouseHelper
                     if (s.B == 1) r.Add(new byte[] { PP.SO_KEY, 0, 0x28 });   // (ENTER after the text)
                     break;
                 case PP.SO_MOVE: {
+                    if (s.W != null) { r.Add(Spot(c, s.W, 0)); break; }   // (in a window: where the helper says)
                     int x = Clamp(s.A, 0, 32767), y = Clamp(s.B, 0, 32767);
                     r.Add(new byte[] { PP.SO_MOVEX, (byte)x, (byte)(x >> 8) });
                     r.Add(new byte[] { PP.SO_MOVEY, (byte)y, (byte)(y >> 8) });
@@ -554,6 +641,25 @@ namespace ArbiMouseHelper
                     case PP.PK_KEY:
                         o[2] = (byte)(d.A & 0xFF); o[3] = (byte)(d.B & 0xFF);
                         break;
+                    case PP.PK_MOVE:
+                    case PP.PK_CLICK:
+                    case PP.PK_RIGHT:
+                    case PP.PK_MIDDLE: {                           // a point in a window: SPOT (CLICK: the button down)
+                        if (d.W == null || (d.T != PP.PK_MOVE && !d.AtPoint)) break;
+                        List<byte[]> r = new List<byte[]>();
+                        r.Add(Spot(c, d.W, 0));
+                        if (d.T != PP.PK_MOVE)
+                            r.Add(new byte[] { PP.SO_BTNDN, (byte)(d.T == PP.PK_RIGHT ? 2 : d.T == PP.PK_MIDDLE ? 4 : 1), 0 });
+                        int s = Place(r, c);
+                        if (s < 0) {
+                            c.Error = "Too many steps: the SMK keeps 64 x 16 (page " + (p + 1) + " pad " + (i + 1) + " left out).";
+                            o[0] = 0;
+                        } else {
+                            o[1] |= 0x40;                          // (am_patch.c AM_PC_WIN)
+                            o[2] = (byte)s;
+                        }
+                        break;
+                    }
                     case PP.PK_TEXT:
                     case PP.PK_MULTI:
                     case PP.PK_DRAG:
@@ -691,6 +797,7 @@ namespace ArbiMouseHelper
                 else if (op == PP.SO_DELAY) { s.A = a | b << 8; s.B = 0; }
                 else if (op == PP.SO_WHEEL) { s.A = (sbyte)a; s.B = (sbyte)b; }
                 else if (op == PP.SO_APP) { s.S = ""; }
+                else if (op == PP.SO_SPOT) { s.Op = PP.SO_MOVE; s.A = s.B = 0; }   // (the window: the helper's, not the SMK's)
                 else if (op == PP.SO_SX) {
                     PStep last = l.Count > 0 ? l[l.Count - 1] : null;
                     string add = a.ToString("X2") + (b != 0xFF ? " " + b.ToString("X2") : "");
@@ -717,6 +824,7 @@ namespace ArbiMouseHelper
         byte[] smkTitles = new byte[PP.PAGES * PP.SLOTS * PP.TN];
         bool pushed;                                               // this link: the master copy compared and sent
         List<string> stepApps = new List<string>();
+        List<PSpot> stepSpots = new List<PSpot>();
         public List<string> PPRefused = new List<string>();
         public int PPSent;                                         // (the tests) reports sent by the last push
         void PatchInit()
@@ -724,7 +832,9 @@ namespace ArbiMouseHelper
             PB = new PatchBook(P.Path == null ? null : Path.Combine(Path.GetDirectoryName(P.Path), "patch.ini"));
             for (int p = 0; p < PP.PAGES; p++) { smkPads[p] = new byte[16 * 12]; smkKnobs[p] = new byte[56]; }
             for (int s = 0; s < PP.SEQS; s++) smkPool[s] = new byte[48];
-            stepApps = PB.Compile().StepApps;
+            PatchBook.Compiled c0 = PB.Compile();
+            stepApps = c0.StepApps;
+            stepSpots = c0.Spots;
         }
         void PatchLinkUp()
         {
@@ -749,6 +859,7 @@ namespace ArbiMouseHelper
                 if (!Online) return -1;
                 PatchBook.Compiled c = PB.Compile();
                 stepApps = c.StepApps;
+                stepSpots = c.Spots;
                 int n = 0;
                 for (int p = 0; p < PP.PAGES; p++) {
                     for (int b = 0; b < 4; b++) {
@@ -852,6 +963,9 @@ namespace ArbiMouseHelper
             case PP.RUN:
                 RunApp(m[2], m[3], m[4]);
                 break;
+            case PP.SPOT_UP:
+                AnswerSpot(m[2], m[3]);
+                return;
             default:
                 return;
             }
@@ -894,7 +1008,24 @@ namespace ArbiMouseHelper
                 Program.Log("PATCH: could not open " + app + ": " + e.Message);
             }
         }
+        // AM_VH_PP_SPOT_UP spot run: where that window spot is now (0..32767 on the main screen), or not found
+        void AnswerSpot(int id, int run)
+        {
+            int x = 0, y = 0, px, py;
+            bool ok = false;
+            PSpot sp = id < stepSpots.Count ? stepSpots[id] : null;
+            if (sp != null) {
+                PadEntry e = sp.Entry();
+                WinInfo w = Pick.Find(e, Win.All(), Win.Foreground());
+                if (w != null && !w.Minimized && Pick.Target(e, w, out px, out py)) {
+                    PP.Norm(px, py, out x, out y);
+                    ok = true;
+                }
+            }
+            Send(Proto.Msg(PP.SPOT_AT, seq++, (byte)run, (byte)(ok ? 1 : 0), (byte)x, (byte)(x >> 8), (byte)y, (byte)(y >> 8)));
+        }
         public bool NoLaunch;                                      // (the tests)
+        public void SpotsForTests(PatchBook b) { lock (this) stepSpots = b.Compile().Spots; }
         public bool SmkHasPatch { get { return PPSeen; } }
         public void FeedForTests(byte[] m) { lock (this) PatchIn(m); }
     }

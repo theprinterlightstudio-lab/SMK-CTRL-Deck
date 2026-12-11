@@ -313,6 +313,8 @@ static void am_hid_reset(void);
  *                                             link-up, after titles): the helper sends its titles again when the CRC
  *                                             differs; AM_VH_PP_RUN page pad app: open the app (pad 255: a step's app)
  *                  AM_VH_SELECT_UP kind 5 page * 16 + pad, 6 page * 8 + knob, 7 the page: used on the SMK
+ *                  AM_VH_PP_SPOT_UP spot run: a sequence's SPOT: where is that window spot now?
+ * PC -> SMK (OUT): AM_VH_PP_SPOT_AT run ok x y (16-bit LE, 0..32767 on the main screen; ok 0: window not found)
  * A pad's action byte: AM_PA_* in bits 0..1, bit 7 its mode (AM_PA_WIN: WINDOW, else ABSOLUTE). */
 enum {
     AM_VH_SNAP_BEGIN = 0x10, AM_VH_MOVE = 0x11, AM_VH_SNAP_END = 0x12, AM_VH_WHEEL = 0x13,
@@ -322,12 +324,13 @@ enum {
     AM_VH_CTRL_UP = 0x34, AM_VH_GLOBAL_UP = 0x35, AM_VH_KEYBED_UP = 0x36, AM_VH_KEYS_UP = 0x37,
     AM_VH_VALUES_UP = 0x38,
     AM_VH_PP_PADS_UP = 0x39, AM_VH_PP_KNOBS_UP = 0x3A, AM_VH_PP_SEQ_UP = 0x3B, AM_VH_PP_INFO_UP = 0x3C,
-    AM_VH_PP_RUN = 0x3D, AM_VH_PP_STITLES_UP = 0x3E,
+    AM_VH_PP_RUN = 0x3D, AM_VH_PP_STITLES_UP = 0x3E, AM_VH_PP_SPOT_UP = 0x3F,
     AM_VH_VOL_SET = 0x40, AM_VH_VOL_GET = 0x42,
     AM_VH_MAP = 0x80, AM_VH_PING = 0x81, AM_VH_VOL = 0x82, AM_VH_FX_MAP = 0x83, AM_VH_RESET = 0x84, AM_VH_TITLES = 0x85,
     AM_VH_FX_BEHS = 0x86, AM_VH_PAD_ACTS = 0x87, AM_VH_SELECT = 0x88, AM_VH_CTRL = 0x89, AM_VH_GLOBAL = 0x8A,
     AM_VH_CTRL_GET = 0x8B, AM_VH_KEYBED = 0x8C,
     AM_VH_PP_PADS = 0x8D, AM_VH_PP_KNOBS = 0x8E, AM_VH_PP_SEQ = 0x8F, AM_VH_PP_GET = 0x93, AM_VH_PP_STITLES = 0x94,
+    AM_VH_PP_SPOT_AT = 0x95,
     AM_VH_SNAP_ACK = 0x90, AM_VH_PAD_RESULT = 0x91, AM_VH_FX_RESULT = 0x92,
 };
 #define AM_VH_EP 3u
