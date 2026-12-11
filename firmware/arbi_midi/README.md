@@ -493,12 +493,23 @@ page; KNOB / FADER BANK leave. DAW MODE keeps its own meaning for these buttons.
   - CLICK, RIGHT CLICK or MIDDLE CLICK, either where the pointer is or at a set point. The button stays down while
     the pad is held, so a drag works.
   - SHORTCUT: the keys stay down while the pad is held.
-  - KEY STRING: typed with the US layout.
+  - KEY STRING: typed with the US layout, optionally with ENTER pressed at the end.
   - OPEN APP: the helper opens it.
   - MULTI-ACTION: a list of steps. A step is a shortcut tap, keys down, all keys up, typed text, a delay, a CC, a
     note, a click (click, down or up), a pointer move, the wheel or an app.
+  - CLICK + DRAG (AM_PK_DRAG): a press moves the pointer to the start, holds the button (LEFT, RIGHT or MIDDLE),
+    moves to the target in 4 steps and lets go there. The helper writes it as a sequence: MOVE, BTNDN, the moves,
+    BTNUP (`AM_SO_BTNDN` / `AM_SO_BTNUP`: the absolute pointer's buttons where it is, so the moves after drag).
 - What a knob can do: MIDI CC (0..127), MOUSE MOVE (pointer X or Y, wheel or horizontal wheel, speed 1..16),
   CW / CCW MIDI, or CW / CCW HOTKEY.
+- The Deck's PATCH tab:
+  - Right-click a pad or knob: Copy, Paste, Clear (Ctrl+C, Ctrl+V, Del). A pad pastes onto a pad and a knob onto
+    a knob, on this page or another; everything is copied (action, title, colour, steps). ITS OWN colour becomes the
+    colour it showed, so it looks the same where it lands.
+  - Drag a pad onto another: the two swap; Ctrl-drag copies. The same for knobs.
+  - "Pick the point" (and a drag's start and target) takes the pointer 5 s after the button.
+  - Every shortcut has a box under it: click it and press the combination on the PC's keyboard (CTRL, SHIFT, ALT,
+    WIN + a key). Windows keeps some WIN combinations for itself; set those with the boxes above.
 - The screen:
   - The header shows "PATCH n", or the page's name in its colour.
   - The 8 knob cards are two thin rows (K1..K4, K5..K8): the label, its value top right (a CC knob's value, CW),
@@ -604,7 +615,7 @@ other tabs keep the SMK CTRL Deck layout.
 - The record lives in 0xF2000..0xF3FFF, the top two sectors of the SMK map's free window. ARBI MPE uses only
   0xEB000..0xECFFF of that window, so both firmwares keep their own settings. Four records fit a sector; the two
   sectors take turns, with one erase per 4 saves.
-- Host test: `firmware/arbi_midi/test/run.sh`, run after `./build-arbi-midi.sh`. It covers 1090 checks and writes the screens
+- Host test: `firmware/arbi_midi/test/run.sh`, run after `./build-arbi-midi.sh`. It covers 1093 checks and writes the screens
   to `build/arbi-midi/screens/`.
 ## Files
 

@@ -22,16 +22,18 @@ namespace ArbiMouseHelper
         public const int PAGES = 16, PADS_N = 16, KNOBS_N = 8, SLOTS = 24, SEQS = 64, STEPS = 16, TN = 8;
         // a pad's action (am_patch.c AM_PK_*)
         public const int PK_NONE = 0, PK_CC = 1, PK_NOTE = 2, PK_MOVE = 3, PK_CLICK = 4, PK_RIGHT = 5, PK_MIDDLE = 6,
-                         PK_KEY = 7, PK_TEXT = 8, PK_APP = 9, PK_MULTI = 10;
+                         PK_KEY = 7, PK_TEXT = 8, PK_APP = 9, PK_MULTI = 10, PK_DRAG = 11, PK_LAST = 11;
         public static readonly string[] PK_NAMES = { "NONE", "MIDI CC", "MIDI NOTE", "MOUSE MOVE", "CLICK", "RIGHT CLICK",
-                                                     "MIDDLE CLICK", "SHORTCUT", "KEY STRING", "OPEN APP", "MULTI-ACTION" };
+                                                     "MIDDLE CLICK", "SHORTCUT", "KEY STRING", "OPEN APP", "MULTI-ACTION",
+                                                     "CLICK + DRAG" };
         // a knob's (AM_KT_*); MOUSE's axis
         public const int KT_NONE = 0, KT_CC = 1, KT_MOUSE = 2, KT_CWMIDI = 3, KT_CWKEY = 4;
         public static readonly string[] KT_NAMES = { "NONE", "MIDI CC", "MOUSE MOVE", "CW / CCW MIDI", "CW / CCW HOTKEY" };
         public static readonly string[] AXES = { "POINTER X", "POINTER Y", "WHEEL", "H WHEEL" };
         // a step (AM_SO_*); MOVE and TYPE are the helper's: MOVE = MOVEX + MOVEY, TYPE = one CHAR a character
         public const int SO_END = 0, SO_KEY = 1, SO_DOWN = 2, SO_UP = 3, SO_CHAR = 4, SO_DELAY = 5, SO_CC = 6, SO_NOTE = 7,
-                         SO_CLICK = 8, SO_MOVEX = 9, SO_MOVEY = 10, SO_WHEEL = 11, SO_APP = 12, SO_NEXT = 13;
+                         SO_CLICK = 8, SO_MOVEX = 9, SO_MOVEY = 10, SO_WHEEL = 11, SO_APP = 12, SO_NEXT = 13,
+                         SO_BTNDN = 14, SO_BTNUP = 15;                 // (the absolute pointer's buttons: CLICK + DRAG)
         public const int SO_MOVE = 100, SO_TYPE = 101;
         public static readonly int[] STEP_OPS = { SO_KEY, SO_DOWN, SO_UP, SO_TYPE, SO_DELAY, SO_CC, SO_NOTE, SO_CLICK, SO_MOVE,
                                                   SO_WHEEL, SO_APP };
@@ -157,7 +159,9 @@ namespace ArbiMouseHelper
     class PPad
     {
         public int T, Ch, Port, A, B = 127, C, Col, X, Y;
+        public int X2, Y2;                                         // CLICK + DRAG: the target (X Y: the start; A: the button)
         public bool Toggle, AtPoint;
+        public bool Enter;                                         // KEY STRING: ENTER pressed after the text
         public string Title = "", Text = "", App = "";
         public List<PStep> Steps = new List<PStep>();
         public PPad Clone()
@@ -176,9 +180,11 @@ namespace ArbiMouseHelper
             case PP.PK_CLICK: case PP.PK_RIGHT: case PP.PK_MIDDLE:
                 return PP.PK_NAMES[T] + (AtPoint ? " AT POINT" : "");
             case PP.PK_KEY: return PP.Combo(A, B);
-            case PP.PK_TEXT: return "\"" + (Text.Length > 12 ? Text.Substring(0, 12) + "..." : Text).Replace("\n", "⏎") + "\"";
+            case PP.PK_TEXT: return "\"" + (Text.Length > 12 ? Text.Substring(0, 12) + "..." : Text).Replace("\n", "⏎") + "\"" +
+                                    (Enter ? " ⏎" : "");
             case PP.PK_APP: return "OPEN " + Path.GetFileNameWithoutExtension(App);
             case PP.PK_MULTI: return Steps.Count + (Steps.Count == 1 ? " STEP" : " STEPS");
+            case PP.PK_DRAG: return (A == 2 ? "RIGHT " : A == 4 ? "MIDDLE " : "") + "DRAG " + X + "," + Y + " → " + X2 + "," + Y2;
             }
             return "";
         }
@@ -256,6 +262,20 @@ namespace ArbiMouseHelper
             return false;
         }
         public bool Any() { for (int p = 0; p < PP.PAGES; p++) if (PageUsed(p)) return true; return false; }
+        // a slot's settings to put on another (copy and paste, a drag): "ITS OWN" colour made the one it shows (a pad's:
+        // its number's; a knob's: its page's), so it looks the same where it lands
+        public static PPad CopyOf(PPad d, int pad)
+        {
+            PPad c = d.Clone();
+            if (c.Col == 0 && c.Used) c.Col = pad % 16 + 1;
+            return c;
+        }
+        public static PKnob CopyOf(PKnob k, int page)
+        {
+            PKnob c = k.Clone();
+            if (c.Col == 0 && c.Used) c.Col = page % 16 + 1;
+            return c;
+        }
         public string Ser()
         {
             StringBuilder b = new StringBuilder();
@@ -270,7 +290,8 @@ namespace ArbiMouseHelper
                     b.AppendLine("P" + p + "." + i + "=" + string.Join(",", new string[] {
                         d.T.ToString(), d.Ch.ToString(), d.Port.ToString(), d.A.ToString(), d.B.ToString(), d.C.ToString(),
                         d.Col.ToString(), d.X.ToString(), d.Y.ToString(), d.Toggle ? "1" : "0", d.AtPoint ? "1" : "0",
-                        PP.B64(d.Title), PP.B64(d.Text), PP.B64(d.App), string.Join(";", st.ToArray()) }));
+                        PP.B64(d.Title), PP.B64(d.Text), PP.B64(d.App), string.Join(";", st.ToArray()),
+                        d.Enter ? "1" : "0", d.X2.ToString(), d.Y2.ToString() }));
                 }
                 for (int i = 0; i < PP.KNOBS_N; i++) {
                     PKnob k = Knob[p, i];
@@ -320,6 +341,11 @@ namespace ArbiMouseHelper
                         PStep st = s.Length > 0 ? PStep.De(s) : null;
                         if (st != null) d.Steps.Add(st);
                     }
+                    if (f.Length >= 18) {                          // (ENTER, the drag's target: older files have none)
+                        d.Enter = f[15] == "1";
+                        int.TryParse(f[16], out d.X2);
+                        int.TryParse(f[17], out d.Y2);
+                    }
                     Pad[p, i] = d;
                 } else if (k[0] == 'K' && i < PP.KNOBS_N && f.Length >= 9) {
                     PKnob q = new PKnob();
@@ -362,6 +388,24 @@ namespace ArbiMouseHelper
             if (d.T == PP.PK_TEXT) {
                 foreach (char ch in d.Text.Replace("\r\n", "\n"))
                     if (PP.Typable(ch)) r.Add(new byte[] { PP.SO_CHAR, (byte)ch, 0 });
+                if (d.Enter) r.Add(new byte[] { PP.SO_KEY, 0, 0x28 });   // (ENTER tapped after the text)
+                return r;
+            }
+            if (d.T == PP.PK_DRAG) {                                   // to the start, the button down, 4 moves, up
+                int btn = (d.A & 7) != 0 ? d.A & 7 : 1;
+                int x0 = Clamp(d.X, 0, 32767), y0 = Clamp(d.Y, 0, 32767), x1 = Clamp(d.X2, 0, 32767), y1 = Clamp(d.Y2, 0, 32767);
+                r.Add(new byte[] { PP.SO_MOVEX, (byte)x0, (byte)(x0 >> 8) });
+                r.Add(new byte[] { PP.SO_MOVEY, (byte)y0, (byte)(y0 >> 8) });
+                r.Add(new byte[] { PP.SO_DELAY, 50, 0 });
+                r.Add(new byte[] { PP.SO_BTNDN, (byte)btn, 0 });
+                r.Add(new byte[] { PP.SO_DELAY, 80, 0 });
+                for (int k = 1; k <= 4; k++) {                         // (in steps: some programs need to see it move)
+                    int x = x0 + (x1 - x0) * k / 4, y = y0 + (y1 - y0) * k / 4;
+                    r.Add(new byte[] { PP.SO_MOVEX, (byte)x, (byte)(x >> 8) });
+                    r.Add(new byte[] { PP.SO_MOVEY, (byte)y, (byte)(y >> 8) });
+                    r.Add(new byte[] { PP.SO_DELAY, (byte)(k < 4 ? 25 : 80), 0 });
+                }
+                r.Add(new byte[] { PP.SO_BTNUP, (byte)btn, 0 });
                 return r;
             }
             foreach (PStep s in d.Steps) {
@@ -439,7 +483,7 @@ namespace ArbiMouseHelper
                 for (int i = 0; i < PP.PADS_N; i++) {
                     PPad d = Pad[p, i];
                     byte[] o = new byte[12];
-                    o[0] = (byte)Clamp(d.T, 0, 10);
+                    o[0] = (byte)Clamp(d.T, 0, PP.PK_LAST);
                     o[1] = Cp(d.Ch, d.Port, d.Toggle && (d.T == PP.PK_CC || d.T == PP.PK_NOTE), d.AtPoint);
                     o[5] = (byte)Clamp(d.Col, 0, 16);
                     int x = Clamp(d.X, 0, 32767), y = Clamp(d.Y, 0, 32767);
@@ -453,7 +497,8 @@ namespace ArbiMouseHelper
                         o[2] = (byte)(d.A & 0xFF); o[3] = (byte)(d.B & 0xFF);
                         break;
                     case PP.PK_TEXT:
-                    case PP.PK_MULTI: {
+                    case PP.PK_MULTI:
+                    case PP.PK_DRAG: {
                         int s = Place(Raw(d, c), c);
                         if (s < 0) {
                             c.Error = "Too many steps: the SMK keeps 64 x 16 (page " + (p + 1) + " pad " + (i + 1) + " left out).";
@@ -503,18 +548,29 @@ namespace ArbiMouseHelper
                     byte[] o = new byte[12];
                     Array.Copy(pads[p], 12 * i, o, 0, 12);
                     PPad d = new PPad();
-                    d.T = o[0] <= 10 ? o[0] : 0;
+                    d.T = o[0] <= PP.PK_LAST ? o[0] : 0;
                     d.Ch = o[1] & 15; d.Port = Math.Min(2, (o[1] >> 4) & 3);
                     d.Toggle = (o[1] & 0x40) != 0; d.AtPoint = (o[1] & 0x80) != 0;
                     d.A = o[2]; d.B = o[3]; d.C = o[4]; d.Col = o[5];
                     d.X = o[6] | o[7] << 8; d.Y = o[8] | o[9] << 8;
-                    if (d.T == PP.PK_TEXT || d.T == PP.PK_MULTI) {
+                    if (d.T == PP.PK_TEXT || d.T == PP.PK_MULTI || d.T == PP.PK_DRAG) {
                         d.Steps = Decode(pool, o[2]);
                         d.A = 0;
                         if (d.T == PP.PK_TEXT) {
                             StringBuilder b = new StringBuilder();
                             foreach (PStep s in d.Steps) if (s.Op == PP.SO_TYPE) b.Append(s.S);
                             d.Text = b.ToString();
+                            PStep last = d.Steps.Count > 0 ? d.Steps[d.Steps.Count - 1] : null;
+                            d.Enter = last != null && last.Op == PP.SO_KEY && last.A == 0 && last.B == 0x28;
+                            d.Steps.Clear();
+                        } else if (d.T == PP.PK_DRAG) {           // the first MOVE the start, the last the target
+                            bool first = true;
+                            foreach (PStep s in d.Steps) {
+                                if (s.Op == PP.SO_MOVE) {
+                                    if (first) { d.X = s.A; d.Y = s.B; first = false; }
+                                    d.X2 = s.A; d.Y2 = s.B;
+                                } else if (s.Op == PP.SO_BTNDN) d.A = s.A & 7;
+                            }
                             d.Steps.Clear();
                         }
                     }

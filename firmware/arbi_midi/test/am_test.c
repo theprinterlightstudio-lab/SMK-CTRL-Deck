@@ -4395,6 +4395,35 @@ int main(int argc, char **argv)
                   HQ(1)[0] == 1 && HQ(1)[1] == 2 && HQ(2)[0] == 1 && HQ(2)[1] == 0 && HQ(3)[1] == 1 && HQ(4)[1] == 0 && !apt.rbtn);
             apt.pg[0].pad[7].t = 0;
         }
+        /* a DRAG pad (the helper's CLICK + DRAG): to the start, LEFT down there, moved with it held, up at the target
+         * (the absolute pointer, report 4: id, buttons, x, y); a step past BTNUP is valid, one past AM_SO_N not */
+        {
+            am_pstep_t bad = {AM_SO_N, 0, 0};
+            am_ppad_t dp = {AM_PK_DRAG, 0, 5, 0, 0, 0, {0, 0}, {0, 0}, {0, 0}};
+            CHECK(am_pp_pad_ok(&dp) && !am_pp_step_ok(&bad));
+            apt.pg[0].pad[8] = dp;
+            memset(apt.pool[5], 0, sizeof apt.pool[5]);
+            apt.pool[5][0] = (am_pstep_t){AM_SO_MOVEX, 0xE8, 0x03};   /* 1000, 2000 */
+            apt.pool[5][1] = (am_pstep_t){AM_SO_MOVEY, 0xD0, 0x07};
+            apt.pool[5][2] = (am_pstep_t){AM_SO_BTNDN, 1, 0};
+            apt.pool[5][3] = (am_pstep_t){AM_SO_MOVEX, 0xB8, 0x0B};   /* 3000, 4000 */
+            apt.pool[5][4] = (am_pstep_t){AM_SO_MOVEY, 0xA0, 0x0F};
+            apt.pool[5][5] = (am_pstep_t){AM_SO_BTNUP, 1, 0};
+            am_hq_r = am_hq_w;
+            ev(AM_EV_PAD, 8, 100);
+            ev(AM_EV_PAD, 8, 0);
+            fm1_ms += 1; am_pers_poll();
+#define ABS(i, b, x, y) (HQ(i)[0] == 4 && HQ(i)[1] == (b) && (HQ(i)[2] | HQ(i)[3] << 8) == (x) && (HQ(i)[4] | HQ(i)[5] << 8) == (y))
+            CHECK(HQN() == 4 && ABS(0, 0, 1000, 2000) && ABS(1, 1, 1000, 2000) && ABS(2, 1, 3000, 4000) &&
+                  ABS(3, 0, 3000, 4000) && !apt.abtn);
+#undef ABS
+            {
+                char t[24];
+                am_pp_pad_does(&dp, t, sizeof t);
+                CHECK(strcmp(t, "DRAG") == 0);
+            }
+            apt.pg[0].pad[8].t = 0;
+        }
         /* a pad's app: the helper asked to open it; without the helper: said */
         apt.pg[0].pad[5].t = AM_PK_APP;
         am_page_to(AM_PG_PATCH);

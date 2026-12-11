@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace ArbiMouseHelper
@@ -37,7 +38,16 @@ namespace ArbiMouseHelper
         ListBox psteps;
         System.Windows.Forms.Timer pickTimer = new System.Windows.Forms.Timer();
         int pickLeft, stepY;
-        bool pickStep;
+        int pickWhat;                                              // 0 the pad's point (a drag's start), 1 a step's, 2 a drag's target
+        public const int PICK_S = 5;                               // the pointer is taken this many seconds after the button
+        CheckBox penter;
+        ComboBox pdbtn;
+        NumericUpDown px2, py2;
+        Label plx2, ply2, ldbtn;
+        Button ppick2;
+        Dictionary<ComboBox, KeyCatch> catchers = new Dictionary<ComboBox, KeyCatch>();
+        PPad clipPad;                                              // copied (CopyOf): pasted onto a pad / a knob
+        PKnob clipKnob;
 
         void BuildPatch()
         {
@@ -158,7 +168,19 @@ namespace ArbiMouseHelper
             EventHandler xy = delegate { if (!loading) PSet(delegate(PPad d) { d.X = (int)px.Value; d.Y = (int)py.Value; }, null); };
             px.ValueChanged += xy;
             py.ValueChanged += xy;
-            ppick = B(pinsp, "Pick the point (3 s)", 0, 0, 170, 28, delegate { StartPick(false); });
+            ppick = B(pinsp, "Pick the point (" + PICK_S + " s)", 0, 0, 170, 28, delegate { StartPick(0); });
+            plx2 = L(pinsp, "TARGET X", 0, 0, 100, DIM, 8.5f, false); px2 = N(pinsp, 0, 0, 90);
+            ply2 = L(pinsp, "TARGET Y", 0, 0, 100, DIM, 8.5f, false); py2 = N(pinsp, 0, 0, 90);
+            px2.Minimum = py2.Minimum = 0;
+            px2.Maximum = py2.Maximum = 32767;
+            EventHandler xy2 = delegate { if (!loading) PSet(delegate(PPad d) { d.X2 = (int)px2.Value; d.Y2 = (int)py2.Value; }, null); };
+            px2.ValueChanged += xy2;
+            py2.ValueChanged += xy2;
+            ppick2 = B(pinsp, "Pick the target (" + PICK_S + " s)", 0, 0, 170, 28, delegate { StartPick(2); });
+            ldbtn = L(pinsp, "BUTTON", 0, 0, 100, DIM, 8.5f, false);
+            pdbtn = C(pinsp, 0, 0, 110);
+            pdbtn.Items.AddRange(PP.BUTTONS);
+            pdbtn.SelectedIndexChanged += delegate { if (!loading) PSet(delegate(PPad d) { d.A = 1 << Math.Max(0, pdbtn.SelectedIndex); }, null); };
             lpick = L(pinsp, "", 0, 0, 380, SEL, 9f, true);
             ppoint = Chk(pinsp, "AT ITS POINT  (else where the pointer is)");
             ppoint.CheckedChanged += delegate { if (!loading) { PSet(delegate(PPad d) { d.AtPoint = ppoint.Checked; }, null); PRefillInsp(); } };
@@ -175,12 +197,16 @@ namespace ArbiMouseHelper
             pkey2.SelectedIndexChanged += keys;
             foreach (CheckBox cb in pmods) cb.CheckedChanged += keys;
             foreach (CheckBox cb in pmods2) cb.CheckedChanged += keys;
+            Catch(pinsp, pkey, pmods, keys);
+            Catch(pinsp, pkey2, pmods2, keys);
             ltext = L(pinsp, "TEXT  (typed with the US layout; Enter: a new line)", 0, 0, 390, DIM, 8.5f, false);
             ptext = T(pinsp, 0, 0, 388);
             ptext.Multiline = true;
             ptext.AcceptsReturn = true;
             ptext.ScrollBars = ScrollBars.Vertical;
             ptext.TextChanged += delegate { if (!loading) PSet(delegate(PPad d) { d.Text = ptext.Text.Replace("\r\n", "\n"); }, null); };
+            penter = Chk(pinsp, "PRESS ENTER AT THE END");
+            penter.CheckedChanged += delegate { if (!loading) PSet(delegate(PPad d) { d.Enter = penter.Checked; }, null); };
             lapp = L(pinsp, "APP, FILE, FOLDER OR WEB ADDRESS", 0, 0, 390, DIM, 8.5f, false);
             papp = T(pinsp, 0, 0, 300);
             papp.TextChanged += delegate { if (!loading) PSet(delegate(PPad d) { d.App = papp.Text.Trim(); }, null); };
@@ -224,6 +250,7 @@ namespace ArbiMouseHelper
             EventHandler skeys = delegate { if (!loading) StepSet(delegate(PStep s) { s.A = Mods(psmods); s.B = KeyOf(pskey); }); };
             pskey.SelectedIndexChanged += skeys;
             foreach (CheckBox cb in psmods) cb.CheckedChanged += skeys;
+            Catch(pinsp, pskey, psmods, skeys);
             psbtn = C(pinsp, 0, 0, 110);
             psbtn.Items.AddRange(PP.BUTTONS);
             psmode = C(pinsp, 0, 0, 90);
@@ -235,7 +262,7 @@ namespace ArbiMouseHelper
             psmode.SelectedIndexChanged += sclick;
             psS = T(pinsp, 0, 0, 300);
             psS.TextChanged += delegate { if (!loading) StepSet(delegate(PStep s) { s.S = psS.Text; }); };
-            pspick = B(pinsp, "Pick the point (3 s)", 0, 0, 170, 26, delegate { StartPick(true); });
+            pspick = B(pinsp, "Pick the point (" + PICK_S + " s)", 0, 0, 170, 26, delegate { StartPick(1); });
             psbrowse = B(pinsp, "Browse", 0, 0, 80, 26, delegate { Browse(psS); });
             pickTimer.Interval = 1000;
             pickTimer.Tick += delegate { PickTick(); };
@@ -269,12 +296,15 @@ namespace ArbiMouseHelper
         }
         static int Mods(CheckBox[] m) { int v = 0; for (int i = 0; i < 4; i++) if (m[i].Checked) v |= 1 << i; return v; }
         static int KeyOf(ComboBox c) { return c.SelectedIndex <= 0 ? 0 : PP.KEYS[c.SelectedIndex - 1].Value; }
-        static void ShowKey(CheckBox[] m, ComboBox c, int mods, int key)
+        void ShowKey(CheckBox[] m, ComboBox c, int mods, int key)
         {
             for (int i = 0; i < 4; i++) m[i].Checked = (((mods | mods >> 4) >> i) & 1) != 0;
             c.SelectedIndex = PP.KeyIndex(key) + 1;
+            KeyCatch k;
+            if (catchers.TryGetValue(c, out k)) k.Show(mods, key);
         }
-        static void PlaceKey(CheckBox[] m, ComboBox c, int x, int y)
+        // the CTRL SHIFT ALT WIN boxes and the key; under them the box that takes the shortcut from the keyboard (28 px)
+        void PlaceKey(CheckBox[] m, ComboBox c, int x, int y)
         {
             for (int i = 0; i < 4; i++) {
                 m[i].SetBounds(x + 64 * i, y, 62, 24);
@@ -282,6 +312,30 @@ namespace ArbiMouseHelper
             }
             c.SetBounds(x + 262, y, 120, 24);
             c.Visible = true;
+            KeyCatch k;
+            if (catchers.TryGetValue(c, out k)) {
+                k.SetBounds(x, y + 28, 382, 24);
+                k.Visible = true;
+            }
+        }
+        // a KeyCatch for a shortcut's controls: a combination pressed there is shown in them, then apply (once)
+        void Catch(Control parent, ComboBox c, CheckBox[] m, EventHandler apply)
+        {
+            KeyCatch k = new KeyCatch();
+            k.BackColor = KEY;
+            k.ForeColor = TXT;
+            k.Font = new Font("Segoe UI", 9f);
+            k.Visible = false;
+            k.Got = delegate(int mods, int key) {
+                bool was = loading;
+                loading = true;
+                for (int i = 0; i < 4; i++) m[i].Checked = ((mods >> i) & 1) != 0;
+                c.SelectedIndex = PP.KeyIndex(key) + 1;
+                loading = was;
+                apply(c, EventArgs.Empty);
+            };
+            parent.Controls.Add(k);
+            catchers[c] = k;
         }
         void Browse(TextBox t)
         {
@@ -322,9 +376,13 @@ namespace ArbiMouseHelper
             d.B = t == PP.PK_CC ? 127 : 0;
             d.C = 0;
             d.Toggle = false;
-            if (t == PP.PK_MOVE || t == PP.PK_CLICK || t == PP.PK_RIGHT || t == PP.PK_MIDDLE) {
+            if (t == PP.PK_MOVE || t == PP.PK_CLICK || t == PP.PK_RIGHT || t == PP.PK_MIDDLE || t == PP.PK_DRAG) {
                 if (d.X == 0) d.X = 16384;
                 if (d.Y == 0) d.Y = 16384;
+            }
+            if (t == PP.PK_DRAG) {                                 // (LEFT; the target a little right of the start)
+                d.A = 1;
+                if (d.X2 == 0 && d.Y2 == 0) { d.X2 = Math.Min(32767, d.X + 4096); d.Y2 = d.Y; }
             }
             if (t == PP.PK_MULTI && d.Steps.Count == 0) {
                 PStep s = new PStep();
@@ -475,12 +533,12 @@ namespace ArbiMouseHelper
                 lkey.Visible = true;
                 PlaceKey(pmods, pkey, 14, y + 20);
                 ShowKey(pmods, pkey, k.A, k.B);
-                y += 52;
+                y += 84;
                 lkey2.SetBounds(14, y, 300, 20);
                 lkey2.Visible = true;
                 PlaceKey(pmods2, pkey2, 14, y + 20);
                 ShowKey(pmods2, pkey2, k.C, k.D);
-                y += 52;
+                y += 84;
             }
             if (pad && (t == PP.PK_MOVE || t == PP.PK_CLICK || t == PP.PK_RIGHT || t == PP.PK_MIDDLE)) {
                 if (t != PP.PK_MOVE) {
@@ -490,6 +548,9 @@ namespace ArbiMouseHelper
                     y += 30;
                 }
                 if (t == PP.PK_MOVE || d.AtPoint) {
+                    plx.Text = "X  (0..32767)";                   // (CLICK + DRAG names them START)
+                    ply.Text = "Y  (0..32767)";
+                    ppick.Text = "Pick the point (" + PICK_S + " s)";
                     Place(plx, px, 14, y);
                     Place(ply, py, 120, y);
                     px.Value = Math.Min(32767, Math.Max(0, d.X));
@@ -508,7 +569,7 @@ namespace ArbiMouseHelper
                 lkey.Visible = true;
                 PlaceKey(pmods, pkey, 14, y + 20);
                 ShowKey(pmods, pkey, d.A, d.B);
-                y += 56;
+                y += 86;
             }
             if (pad && t == PP.PK_TEXT) {
                 ltext.SetBounds(14, y, 390, 20);
@@ -517,6 +578,35 @@ namespace ArbiMouseHelper
                 ptext.Visible = true;
                 ptext.Text = d.Text.Replace("\n", "\r\n");
                 y += 136;
+                penter.SetBounds(14, y, 330, 24);
+                penter.Visible = true;
+                penter.Checked = d.Enter;
+                y += 30;
+            }
+            if (pad && t == PP.PK_DRAG) {                         // the button, the start (X Y), the target (X2 Y2)
+                Place(ldbtn, pdbtn, 14, y);
+                pdbtn.SelectedIndex = (d.A & 2) != 0 ? 1 : (d.A & 4) != 0 ? 2 : 0;
+                y += 52;
+                plx.Text = "START X";
+                ply.Text = "START Y";
+                Place(plx, px, 14, y);
+                Place(ply, py, 120, y);
+                px.Value = Math.Min(32767, Math.Max(0, d.X));
+                py.Value = Math.Min(32767, Math.Max(0, d.Y));
+                ppick.Text = "Pick the start (" + PICK_S + " s)";
+                ppick.SetBounds(226, y + 18, 170, 28);
+                ppick.Visible = true;
+                y += 52;
+                Place(plx2, px2, 14, y);
+                Place(ply2, py2, 120, y);
+                px2.Value = Math.Min(32767, Math.Max(0, d.X2));
+                py2.Value = Math.Min(32767, Math.Max(0, d.Y2));
+                ppick2.SetBounds(226, y + 18, 170, 28);
+                ppick2.Visible = true;
+                y += 52;
+                lpick.SetBounds(14, y, 380, 20);
+                lpick.Visible = true;
+                y += 24;
             }
             if (pad && t == PP.PK_APP) {
                 lapp.SetBounds(14, y, 390, 20);
@@ -618,7 +708,8 @@ namespace ArbiMouseHelper
         {
             bool was = loading;
             loading = true;
-            foreach (Control c in new Control[] { psop, lsA, psA, lsB, psB, pskey, psbtn, psmode, psS, pspick, psbrowse, lpick })
+            foreach (Control c in new Control[] { psop, lsA, psA, lsB, psB, pskey, catchers[pskey], psbtn, psmode, psS, pspick,
+                                                  psbrowse, lpick })
                 c.Visible = false;
             foreach (CheckBox cb in psmods) cb.Visible = false;
             PStep s = SelStep();
@@ -691,25 +782,29 @@ namespace ArbiMouseHelper
             }
             loading = was;
         }
-        // the point: where the pointer is 3 s after the button (0..32767 across the main screen)
-        void StartPick(bool step)
+        // the point: where the pointer is PICK_S s after the button (0..32767 across the main screen); what: 0 the pad's
+        // point (a drag's start), 1 the step's, 2 a drag's target
+        void StartPick(int what)
         {
-            pickStep = step;
-            pickLeft = 3;
-            lpick.Text = "Put the pointer on the point: 3";
+            pickWhat = what;
+            pickLeft = PICK_S;
+            lpick.Text = "Put the pointer on the " + (what == 2 ? "target" : "point") + ": " + PICK_S;
             pickTimer.Start();
         }
         void PickTick()
         {
-            if (--pickLeft > 0) { lpick.Text = "Put the pointer on the point: " + pickLeft; return; }
+            if (--pickLeft > 0) { lpick.Text = "Put the pointer on the " + (pickWhat == 2 ? "target" : "point") + ": " + pickLeft; return; }
             pickTimer.Stop();
             Rectangle r = Screen.PrimaryScreen.Bounds;
             Point c = Cursor.Position;
             int x = Math.Max(0, Math.Min(32767, (int)((long)(c.X - r.Left) * 32767 / Math.Max(1, r.Width - 1))));
             int y = Math.Max(0, Math.Min(32767, (int)((long)(c.Y - r.Top) * 32767 / Math.Max(1, r.Height - 1))));
-            if (pickStep) {
+            if (pickWhat == 1) {
                 StepSet(delegate(PStep s) { s.A = x; s.B = y; });
                 PRefillStep();
+            } else if (pickWhat == 2) {
+                PSet(delegate(PPad d) { d.X2 = x; d.Y2 = y; }, null);
+                PRefillInsp();
             } else {
                 PSet(delegate(PPad d) { d.X = x; d.Y = y; }, null);
                 PRefillInsp();
@@ -717,6 +812,55 @@ namespace ArbiMouseHelper
             lpick.Text = "Picked " + c.X + ", " + c.Y + " on the main screen.";
             lpick.Visible = true;
         }
+        // ---- copy and paste, a drag (PatchGrid): a pad onto a pad, a knob onto a knob, on this page or another ----
+        bool PCanPaste(int kind) { return kind == 0 ? clipPad != null : clipKnob != null; }
+        static string PName(int kind, int i) { return (kind == 0 ? "PAD " : "KNOB ") + (i + 1); }
+        void PCopy(int kind, int i)
+        {
+            if (i < 0) return;
+            if (kind == 0) clipPad = PatchBook.CopyOf(PW().Pad[PPage, i], i);
+            else clipKnob = PatchBook.CopyOf(PW().Knob[PPage, i], PPage);
+            status.Text = "Copied PATCH " + (PPage + 1) + " " + PName(kind, i) + ": right-click another, Paste (Ctrl+V)";
+        }
+        void PPaste(int kind, int i)
+        {
+            if (i < 0 || !PCanPaste(kind)) return;
+            if (kind == 0) PW().Pad[PPage, i] = clipPad.Clone();
+            else PW().Knob[PPage, i] = clipKnob.Clone();
+            PEdited(kind, i, "Pasted onto ");
+        }
+        void PClear(int kind, int i)
+        {
+            if (i < 0) return;
+            if (kind == 0) PW().Pad[PPage, i] = new PPad();
+            else PW().Knob[PPage, i] = new PKnob();
+            PEdited(kind, i, "Cleared ");
+        }
+        // a drag from one slot onto another: copied (Ctrl held) or the two swapped
+        void PDrop(int kind, int from, int to, bool copy)
+        {
+            if (from == to || from < 0 || to < 0) return;
+            PatchBook b = PW();
+            if (kind == 0) {
+                PPad a = PatchBook.CopyOf(b.Pad[PPage, from], from), c = PatchBook.CopyOf(b.Pad[PPage, to], to);
+                b.Pad[PPage, to] = a;
+                if (!copy) b.Pad[PPage, from] = c;
+            } else {
+                PKnob a = PatchBook.CopyOf(b.Knob[PPage, from], PPage), c = PatchBook.CopyOf(b.Knob[PPage, to], PPage);
+                b.Knob[PPage, to] = a;
+                if (!copy) b.Knob[PPage, from] = c;
+            }
+            PEdited(kind, to, copy ? PName(kind, from) + " copied to " : PName(kind, from) + " swapped with ");
+        }
+        void PEdited(int kind, int i, string what)
+        {
+            PSelKind = kind;
+            PSelIdx = i;
+            RefillPatch();
+            PDirty();
+            status.Text = what + PName(kind, i);
+        }
+
         // a PATCH pad / knob / page used on the SMK
         void PatchFromSmk(int kind, int i)
         {
@@ -776,14 +920,81 @@ namespace ArbiMouseHelper
         }
 
         // the SMK's face: 8 knobs over 16 pads (1-8, 9-16), as the PATCH page has them
+        // A click selects; right-click: Copy, Paste, Clear (Ctrl+C, Ctrl+V, Del while the grid has the focus); a drag onto
+        // another of its kind swaps the two, with Ctrl held copies.
         class PatchGrid : Control
         {
             EditorForm f;
+            int downKind = -1, downIdx = -1, dropIdx = -1;         // the left button down on a slot; the slot it is over
+            bool dragging;
             public PatchGrid(EditorForm form)
             {
                 f = form;
                 DoubleBuffered = true;
                 BackColor = BG;
+                SetStyle(ControlStyles.Selectable, true);
+                TabStop = true;
+            }
+            static int Hit(Point p, out int kind)
+            {
+                for (int k = 0; k < 2; k++)
+                    for (int i = 0; i < (k == 0 ? 16 : 8); i++)
+                        if (Cell(k, i).Contains(p)) { kind = k; return i; }
+                kind = -1;
+                return -1;
+            }
+            void Menu(int k, int i, Point at)
+            {
+                PatchBook b = f.PW();
+                bool used = k == 0 ? b.Pad[f.PPage, i].Used : b.Knob[f.PPage, i].Used;
+                string n = PName(k, i);
+                ContextMenuStrip m = new ContextMenuStrip();
+                ToolStripMenuItem c = new ToolStripMenuItem("Copy " + n, null, delegate { f.PCopy(k, i); });
+                c.ShortcutKeyDisplayString = "Ctrl+C";
+                c.Enabled = used;
+                ToolStripMenuItem p = new ToolStripMenuItem("Paste onto " + n, null, delegate { f.PPaste(k, i); });
+                p.ShortcutKeyDisplayString = "Ctrl+V";
+                p.Enabled = f.PCanPaste(k);
+                ToolStripMenuItem x = new ToolStripMenuItem("Clear " + n, null, delegate { f.PClear(k, i); });
+                x.ShortcutKeyDisplayString = "Del";
+                x.Enabled = used;
+                m.Items.AddRange(new ToolStripItem[] { c, p, new ToolStripSeparator(), x });
+                m.Closed += delegate { BeginInvoke((MethodInvoker)delegate { m.Dispose(); }); };
+                m.Show(this, at);
+            }
+            protected override void OnKeyDown(KeyEventArgs e)
+            {
+                if (f.PSelIdx >= 0) {
+                    if (e.Control && e.KeyCode == Keys.C) { f.PCopy(f.PSelKind, f.PSelIdx); e.Handled = true; }
+                    else if (e.Control && e.KeyCode == Keys.V) { f.PPaste(f.PSelKind, f.PSelIdx); e.Handled = true; }
+                    else if (e.KeyCode == Keys.Delete) { f.PClear(f.PSelKind, f.PSelIdx); e.Handled = true; }
+                }
+                base.OnKeyDown(e);
+            }
+            protected override void OnMouseMove(MouseEventArgs e)
+            {
+                if (downIdx < 0 || (e.Button & MouseButtons.Left) == 0) return;
+                int k, i = Hit(e.Location, out k);
+                int over = k == downKind && i != downIdx ? i : -1;
+                if (over >= 0) dragging = true;
+                if (!dragging) return;
+                Cursor = over >= 0 ? Cursors.Hand : Cursors.No;
+                if (over != dropIdx) {
+                    dropIdx = over;
+                    f.status.Text = over < 0 ? "Drop it on another " + (downKind == 0 ? "pad" : "knob") :
+                                    PName(downKind, downIdx) + ((ModifierKeys & Keys.Control) != 0 ? " copied to " : " swapped with ") +
+                                    PName(downKind, over) + "  (Ctrl: copy)";
+                    Invalidate();
+                }
+            }
+            protected override void OnMouseUp(MouseEventArgs e)
+            {
+                if (e.Button == MouseButtons.Left && dragging && dropIdx >= 0)
+                    f.PDrop(downKind, downIdx, dropIdx, (ModifierKeys & Keys.Control) != 0);
+                downKind = downIdx = dropIdx = -1;
+                dragging = false;
+                Cursor = Cursors.Default;
+                Invalidate();
             }
             static Rectangle Cell(int kind, int i)
             {
@@ -793,9 +1004,17 @@ namespace ArbiMouseHelper
             }
             protected override void OnMouseDown(MouseEventArgs e)
             {
-                for (int k = 0; k < 2; k++)
-                    for (int i = 0; i < (k == 0 ? 16 : 8); i++)
-                        if (Cell(k, i).Contains(e.Location)) { f.PSelect(k, i); return; }
+                Focus();
+                int k, i = Hit(e.Location, out k);
+                if (i < 0) return;
+                f.PSelect(k, i);
+                if (e.Button == MouseButtons.Left) {
+                    downKind = k;
+                    downIdx = i;
+                    dropIdx = -1;
+                    dragging = false;
+                } else if (e.Button == MouseButtons.Right)
+                    Menu(k, i, e.Location);
             }
             protected override void OnPaint(PaintEventArgs e)
             {
@@ -834,9 +1053,100 @@ namespace ArbiMouseHelper
                                 TextRenderer.MeasureText(g, does.Split('\n')[0], small).Width > dr.Width) df = tinyF;
                             TextRenderer.DrawText(g, does, df, dr, t != 0 ? TXT : DIM, ff | TextFormatFlags.EndEllipsis);
                             using (Pen p = new Pen(sel ? SEL : LINE, sel ? 3 : 1)) g.DrawRectangle(p, r.X + 1, r.Y + 1, r.Width - 2, r.Height - 2);
+                            if (dragging && k == downKind && i == dropIdx)   // (where a drag would land)
+                                using (Pen p = new Pen(Color.White, 2)) {
+                                    p.DashStyle = DashStyle.Dash;
+                                    g.DrawRectangle(p, r.X + 4, r.Y + 4, r.Width - 8, r.Height - 8);
+                                }
                         }
                 }
             }
+        }
+    }
+
+    // a box that takes a shortcut from the PC's keyboard: click it, press the combination (CTRL SHIFT ALT WIN + a key).
+    // Every key goes to it while it has the focus (Tab, Enter, Esc, Alt + a key too); Got(mods, usage): the editor's bits
+    // (1 CTRL, 2 SHIFT, 4 ALT, 8 WIN) and the HID usage, as PP.KEYS has them. Windows keeps some WIN combinations itself.
+    class KeyCatch : TextBox
+    {
+        public const string HINT = "or click here and press the shortcut";
+        public Action<int, int> Got;
+        [DllImport("user32.dll")]
+        static extern short GetKeyState(int vk);
+        public KeyCatch()
+        {
+            ReadOnly = true;
+            ShortcutsEnabled = false;
+            Cursor = Cursors.Hand;
+            Text = HINT;
+        }
+        public void Show(int mods, int key) { Text = key != 0 ? PP.Combo(mods, key) + "   (click to change)" : HINT; }
+        protected override void OnEnter(EventArgs e) { Text = "press the shortcut now..."; base.OnEnter(e); }
+        protected override void OnLeave(EventArgs e) { if (Text.EndsWith("...")) Text = HINT; base.OnLeave(e); }
+        protected override bool ProcessCmdKey(ref Message m, Keys k)
+        {
+            if (m.Msg != 0x100 && m.Msg != 0x104)                  // (WM_KEYDOWN, WM_SYSKEYDOWN)
+                return base.ProcessCmdKey(ref m, k);
+            int mods = ((k & Keys.Control) != 0 ? 1 : 0) | ((k & Keys.Shift) != 0 ? 2 : 0) | ((k & Keys.Alt) != 0 ? 4 : 0) |
+                       (GetKeyState(0x5B) < 0 || GetKeyState(0x5C) < 0 ? 8 : 0);
+            int u = Usage(k & Keys.KeyCode);
+            if (u == 0) {                                          // a modifier alone (or a key the SMK has not): wait
+                Text = (mods != 0 ? PP.Combo(mods, 0) + " + " : "") + "...";
+                return true;
+            }
+            Text = PP.Combo(mods, u);
+            if (Got != null) Got(mods, u);
+            return true;
+        }
+        // a Windows key code's HID usage (0: none, or a modifier)
+        public static int Usage(Keys c)
+        {
+            if (c >= Keys.A && c <= Keys.Z) return 0x04 + (c - Keys.A);
+            if (c >= Keys.D1 && c <= Keys.D9) return 0x1E + (c - Keys.D1);
+            if (c >= Keys.NumPad1 && c <= Keys.NumPad9) return 0x1E + (c - Keys.NumPad1);   // (as the top row: PP.KEYS has no keypad digits)
+            if (c == Keys.D0 || c == Keys.NumPad0) return 0x27;
+            if (c >= Keys.F1 && c <= Keys.F12) return 0x3A + (c - Keys.F1);
+            if (c >= Keys.F13 && c <= Keys.F24) return 0x68 + (c - Keys.F13);
+            switch (c) {
+            case Keys.Return: return 0x28;
+            case Keys.Escape: return 0x29;
+            case Keys.Back: return 0x2A;
+            case Keys.Tab: return 0x2B;
+            case Keys.Space: return 0x2C;
+            case Keys.OemMinus: return 0x2D;
+            case Keys.Oemplus: return 0x2E;
+            case Keys.OemOpenBrackets: return 0x2F;
+            case Keys.OemCloseBrackets: return 0x30;
+            case Keys.OemPipe: case Keys.OemBackslash: return 0x31;
+            case Keys.OemSemicolon: return 0x33;
+            case Keys.OemQuotes: return 0x34;
+            case Keys.Oemtilde: return 0x35;
+            case Keys.Oemcomma: return 0x36;
+            case Keys.OemPeriod: return 0x37;
+            case Keys.OemQuestion: return 0x38;
+            case Keys.PrintScreen: return 0x46;
+            case Keys.Scroll: return 0x47;
+            case Keys.Pause: return 0x48;
+            case Keys.Insert: return 0x49;
+            case Keys.Home: return 0x4A;
+            case Keys.PageUp: return 0x4B;
+            case Keys.Delete: return 0x4C;
+            case Keys.End: return 0x4D;
+            case Keys.PageDown: return 0x4E;
+            case Keys.Right: return 0x4F;
+            case Keys.Left: return 0x50;
+            case Keys.Down: return 0x51;
+            case Keys.Up: return 0x52;
+            case Keys.Apps: return 0x65;
+            case Keys.Divide: return 0x54;
+            case Keys.Multiply: return 0x55;
+            case Keys.Subtract: return 0x56;
+            case Keys.Add: return 0x57;
+            case Keys.VolumeMute: return 0x7F;
+            case Keys.VolumeUp: return 0x80;
+            case Keys.VolumeDown: return 0x81;
+            }
+            return 0;
         }
     }
 }

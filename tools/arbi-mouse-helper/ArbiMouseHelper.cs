@@ -6213,6 +6213,45 @@ namespace ArbiMouseHelper
                         ad.Adopt(cp.Pads, cp.Knobs, cp.Pool, cp.Titles);
                         Check(ad.Pad[0, 2].Text == "Hello\n" && ad.Pad[0, 0].Title == "VOL UP" && ad.Knob[0, 3].D == 0x50 &&
                               ad.Pad[1, 5].Steps.Count == 5 && ad.Pad[1, 5].Col == 3, "PATCH: adopted from the SMK's bytes");
+                        {   // CLICK + DRAG, ENTER after a key string, copy and paste, the shortcut box (a book of their own)
+                            PatchBook nb = new PatchBook(null);
+                            PPad dg = nb.Pad[3, 0]; dg.T = PP.PK_DRAG; dg.A = 1; dg.X = 1000; dg.Y = 2000; dg.X2 = 9000; dg.Y2 = 6000;
+                            PPad en = nb.Pad[3, 1]; en.T = PP.PK_TEXT; en.Text = "ok"; en.Enter = true;
+                            PatchBook.Compiled cd = nb.Compile();
+                            int dsq = cd.Pads[3][2], esq = cd.Pads[3][12 + 2];
+                            List<PStep> dst = PatchBook.Decode(cd.Pool, dsq);
+                            PStep dl = null;
+                            foreach (PStep s in dst) if (s.Op == PP.SO_MOVE) dl = s;
+                            Check(cd.Error == null && cd.Pads[3][0] == PP.PK_DRAG && cd.Pool[dsq][0] == PP.SO_MOVEX &&
+                                  (cd.Pool[dsq][1] | cd.Pool[dsq][2] << 8) == 1000 && cd.Pool[dsq][9] == PP.SO_BTNDN && cd.Pool[dsq][10] == 1 &&
+                                  dst[dst.Count - 1].Op == PP.SO_BTNUP && dl != null && dl.A == 9000 && dl.B == 6000,
+                                  "PATCH: CLICK + DRAG: to the start, LEFT down, moved, up at the target");
+                            Check(cd.Pool[esq][0] == PP.SO_CHAR && cd.Pool[esq][3] == PP.SO_CHAR && cd.Pool[esq][6] == PP.SO_KEY &&
+                                  cd.Pool[esq][7] == 0 && cd.Pool[esq][8] == 0x28 && cd.Pool[esq][9] == PP.SO_END,
+                                  "PATCH: a key string with ENTER at the end");
+                            PatchBook na = new PatchBook(null);
+                            na.Adopt(cd.Pads, cd.Knobs, cd.Pool, cd.Titles);
+                            PatchBook nr = new PatchBook(null);
+                            nr.Deser(nb.Ser().Split('\n'));
+                            Check(na.Pad[3, 0].T == PP.PK_DRAG && na.Pad[3, 0].X == 1000 && na.Pad[3, 0].Y == 2000 && na.Pad[3, 0].X2 == 9000 &&
+                                  na.Pad[3, 0].Y2 == 6000 && na.Pad[3, 0].A == 1 && na.Pad[3, 1].Enter && na.Pad[3, 1].Text == "ok" &&
+                                  nr.Pad[3, 0].X2 == 9000 && nr.Pad[3, 0].Y2 == 6000 && nr.Pad[3, 1].Enter && nr.Ser() == nb.Ser(),
+                                  "PATCH: the drag and ENTER kept in patch.ini and adopted from the SMK");
+                            PPad cpy = PatchBook.CopyOf(pb.Pad[1, 5], 5);
+                            cpy.Steps.Clear();
+                            PPad own = PatchBook.CopyOf(pb.Pad[0, 0], 0);
+                            PKnob kc = PatchBook.CopyOf(pb.Knob[0, 3], 0);
+                            Check(pb.Pad[1, 5].Steps.Count == 5 && cpy.Col == 3 && own.Col == 1 && own.Title == "VOL UP" && own.A == 20 &&
+                                  kc.Col == 1 && kc.T == PP.KT_CWKEY && kc.D == 0x50 && PatchBook.CopyOf(new PPad(), 4).Col == 0,
+                                  "PATCH: a copy is its own (steps cloned), ITS OWN colour kept as it looks");
+                            bool known = true;
+                            foreach (Keys kk in new Keys[] { Keys.C, Keys.D0, Keys.F5, Keys.F24, Keys.Return, Keys.OemQuestion, Keys.Delete,
+                                                             Keys.Left, Keys.VolumeUp, Keys.Add, Keys.NumPad7 })
+                                known &= PP.KeyIndex(KeyCatch.Usage(kk)) >= 0;
+                            Check(known && KeyCatch.Usage(Keys.C) == 0x06 && KeyCatch.Usage(Keys.F5) == 0x3E && KeyCatch.Usage(Keys.D0) == 0x27 &&
+                                  KeyCatch.Usage(Keys.ControlKey) == 0 && KeyCatch.Usage(Keys.LWin) == 0,
+                                  "PATCH: the shortcut box: the PC's keys as the SMK's (a modifier alone: none)");
+                        }
                         // the link: the SMK's (empty) pages come up; the master copy goes down, only what differs
                         rh.PB = pb;
                         rh.ForceOnline = true;
