@@ -6,8 +6,8 @@ showed and, for MIDI, what a MIDI monitor (MIDI-OX, Protokol) received.
 
 | | |
 | --- | --- |
-| Firmware | `build/arbi-midi-smk37-elite.fwsc`, sha256 `01d7a4b6f0f6dcbbb3b3a87262c2ae4d6b0876b378e1eb01f83dda2ff18bea16` (commit `d77113b`) |
-| Deck | `tools/arbi-mouse-helper/SMKCtrlDeck.exe` = `SMKCtrlDeck-stage2s.exe`, sha256 `ce777a5b7228099d1c987ee62f0719855f9f7bca02f267b143df364d6677e008` |
+| Firmware | `build/arbi-midi-smk37-elite.fwsc`, sha256 `01d7a4b6f0f6dcbbb3b3a87262c2ae4d6b0876b378e1eb01f83dda2ff18bea16` (ARBI-MIDI-CTRL `511bacc`) |
+| Deck | `tools/arbi-mouse-helper/SMKCtrlDeck.exe` built by `build-helper.bat` at `511bacc`: sha256 `bbb1903ef5731415f13701511550ff1737126e66df0f3ce5310ac8b7fbbf1803` (each build stamps its own build time, so a rebuild changes the hash); selftest 159 PASS, 0 FAIL |
 | Host test | 1087 checks, 0 failed |
 
 ## 0. Before you flash
@@ -15,8 +15,9 @@ showed and, for MIDI, what a MIDI monitor (MIDI-OX, Protokol) received.
 - [ ] The stock SMK-37 Elite package and the manufacturer's updater are on this PC (the way back).
 - [ ] Note what the unit runs now (stock, ARBI MPE 1, ...) so you can put it back.
 - [ ] `pip3 install mido python-rtmidi` (for `tools/fm1_install.py`).
-- [ ] Install the stage 2s Deck: `tools/arbi-mouse-helper/install-helper.bat`. The installed deck3 is older than the
-      firmware and drops the ports and channels on some GLOBAL updates.
+- [ ] Install the Deck built here: `tools/arbi-mouse-helper/install-helper.bat`. The installed deck3 is older than the
+      firmware and drops the ports and channels on some GLOBAL updates. (The Start Menu shortcut "SMK CTRL Deck"
+      currently points to a missing folder; the install recreates it.)
 - [ ] A sustain pedal to hand, if you have one (the pedal code has never run on a unit).
 
 ## 1. Install and boot
