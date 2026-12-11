@@ -6271,6 +6271,27 @@ namespace ArbiMouseHelper
                             Check(vc.Pool[vsq][6] == PP.SO_KEY && vc.Pool[vsq][8] == 0x28 && vc.Pool[vsq][9] == PP.SO_CHAR &&
                                   vr.Pad[0, 0].Steps.Count == 2 && vr.Pad[0, 0].Steps[0].B == 1 && vr.Pad[0, 0].Steps[1].B == 0 &&
                                   vd.Pad[0, 0].Steps[0].B == 1, "PATCH: a TYPE TEXT step with ENTER after it");
+                            // SYSEX: the hex (F0 / F7 added), a pad on BOTH ports, a multi-action step; read back
+                            string sw;
+                            List<byte> sx = PP.SysEx("7e 7f 06 01", out sw), sbad = PP.SysEx("F0 7E 80 F7", out sw);
+                            PatchBook xb = new PatchBook(null);
+                            PPad xp = xb.Pad[1, 2]; xp.T = PP.PK_SYSEX; xp.Port = 2; xp.Text = "F0 7E 7F 06 01 F7";
+                            PPad xm = xb.Pad[1, 3]; xm.T = PP.PK_MULTI;
+                            PStep xs = new PStep(); xs.Op = PP.SO_SYSEX; xs.S = "F0 43 10 4C 00 00 7E 00 F7"; xm.Steps.Add(xs);
+                            PStep xd = new PStep(); xd.Op = PP.SO_DELAY; xd.A = 50; xm.Steps.Add(xd);
+                            PatchBook.Compiled xc = xb.Compile();
+                            int xq = xc.Pads[1][24 + 2];
+                            PatchBook xa = new PatchBook(null);
+                            xa.Adopt(xc.Pads, xc.Knobs, xc.Pool, xc.Titles);
+                            Check(sx != null && PP.Hex(sx) == "F0 7E 7F 06 01 F7" && sbad == null && sw.Contains("80") &&
+                                  xc.Pads[1][24] == PP.PK_SYSEX && (xc.Pads[1][25] >> 4) == 2 && xc.Pool[xq][0] == PP.SO_SX &&
+                                  xc.Pool[xq][1] == 0xF0 && xc.Pool[xq][2] == 0x7E && xc.Pool[xq][7] == 0x01 && xc.Pool[xq][8] == 0xF7 &&
+                                  xc.Pool[xq][9] == PP.SO_END,
+                                  "PATCH: a SYSEX pad: its bytes two a step, on its port");
+                            Check(xa.Pad[1, 2].T == PP.PK_SYSEX && xa.Pad[1, 2].Text == "F0 7E 7F 06 01 F7" && xa.Pad[1, 2].Port == 2 &&
+                                  xa.Pad[1, 3].Steps.Count == 2 && xa.Pad[1, 3].Steps[0].Op == PP.SO_SYSEX &&
+                                  xa.Pad[1, 3].Steps[0].S == "F0 43 10 4C 00 00 7E 00 F7" && xa.Pad[1, 3].Steps[1].A == 50,
+                                  "PATCH: SYSEX pads and steps adopted from the SMK's bytes");
                         }
                         // the link: the SMK's (empty) pages come up; the master copy goes down, only what differs
                         rh.PB = pb;

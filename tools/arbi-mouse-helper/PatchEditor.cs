@@ -42,7 +42,8 @@ namespace ArbiMouseHelper
         public const int PICK_S = 5;                               // the pointer is taken this many seconds after the button
         CheckBox penter, psenter;                                  // ENTER after a key string / a TYPE TEXT step
         ComboBox pdbtn, pview;
-        Label lview;
+        Label lview, lsx, psxinfo;
+        TextBox psx;                                               // SYSEX: the hex
         NumericUpDown px2, py2;
         Label plx2, ply2, ldbtn;
         Button ppick2;
@@ -266,7 +267,20 @@ namespace ArbiMouseHelper
             psbtn.SelectedIndexChanged += sclick;
             psmode.SelectedIndexChanged += sclick;
             psS = T(pinsp, 0, 0, 300);
-            psS.TextChanged += delegate { if (!loading) StepSet(delegate(PStep s) { s.S = psS.Text; }); };
+            psS.TextChanged += delegate {
+                if (loading) return;
+                StepSet(delegate(PStep s) { s.S = psS.Text; });
+                PStep cs = SelStep();
+                if (cs != null && cs.Op == PP.SO_SYSEX) lpick.Text = SxInfo(psS.Text);
+            };
+            lsx = L(pinsp, "SYSEX  (hex: F0 .. F7; F0 / F7 added when missing; at most " + PP.SX_MAX + " bytes)", 0, 0, 390, DIM, 8.5f, false);
+            psx = T(pinsp, 0, 0, 388);
+            psxinfo = L(pinsp, "", 0, 0, 388, SEL, 9f, false);
+            psx.TextChanged += delegate {
+                if (loading) return;
+                PSet(delegate(PPad d) { d.Text = psx.Text.Trim(); }, null);
+                psxinfo.Text = SxInfo(psx.Text);
+            };
             psenter = Chk(pinsp, "PRESS ENTER AFTER IT");
             psenter.CheckedChanged += delegate { if (!loading) StepSet(delegate(PStep s) { if (s.Op == PP.SO_TYPE) s.B = psenter.Checked ? 1 : 0; }); };
             pspick = B(pinsp, "Pick the point (" + PICK_S + " s)", 0, 0, 170, 26, delegate { StartPick(1); });
@@ -387,6 +401,7 @@ namespace ArbiMouseHelper
                 if (d.X == 0) d.X = 16384;
                 if (d.Y == 0) d.Y = 16384;
             }
+            if (t == PP.PK_SYSEX && d.Text.Length == 0) d.Text = "F0 7E 7F 06 01 F7";   // (an Identity Request: a start)
             if (t == PP.PK_DRAG) {                                 // (LEFT; the target a little right of the start)
                 d.A = 1;
                 if (d.X2 == 0 && d.Y2 == 0) { d.X2 = Math.Min(32767, d.X + 4096); d.Y2 = d.Y; }
@@ -620,6 +635,20 @@ namespace ArbiMouseHelper
                 lpick.Visible = true;
                 y += 24;
             }
+            if (pad && t == PP.PK_SYSEX) {                        // the port, the hex, what it makes of it
+                Place(lport, pport, 14, y);
+                pport.SelectedIndex = Math.Min(2, d.Port);
+                y += 52;
+                lsx.SetBounds(14, y, 390, 20);
+                lsx.Visible = true;
+                psx.SetBounds(14, y + 20, 388, 24);
+                psx.Visible = true;
+                psx.Text = d.Text;
+                psxinfo.SetBounds(14, y + 50, 388, 20);
+                psxinfo.Visible = true;
+                psxinfo.Text = SxInfo(d.Text);
+                y += 76;
+            }
             if (pad && t == PP.PK_APP) {
                 lapp.SetBounds(14, y, 390, 20);
                 lapp.Visible = true;
@@ -631,6 +660,9 @@ namespace ArbiMouseHelper
                 y += 52;
             }
             if (pad && t == PP.PK_MULTI) {
+                Place(lport, pport, 14, y);                       // (its MIDI steps' port: CC, NOTE, SYSEX)
+                pport.SelectedIndex = Math.Min(2, d.Port);
+                y += 52;
                 lsteps.SetBounds(14, y, 390, 20);
                 lsteps.Visible = true;
                 psteps.SetBounds(14, y + 20, 388, 214);
@@ -745,6 +777,14 @@ namespace ArbiMouseHelper
                 psenter.Visible = true;
                 psenter.Checked = s.B == 1;
                 break;
+            case PP.SO_SYSEX:                                      // (the pad's port)
+                psS.SetBounds(14, y, 388, 24);
+                psS.Visible = true;
+                psS.Text = s.S;
+                lpick.SetBounds(14, y + 30, 380, 20);
+                lpick.Visible = true;
+                lpick.Text = SxInfo(s.S);
+                break;
             case PP.SO_APP:
                 psS.SetBounds(14, y, 300, 24);
                 psS.Visible = true;
@@ -828,6 +868,12 @@ namespace ArbiMouseHelper
             lpick.Visible = true;
         }
         // ---- copy and paste, a drag (PatchGrid): a pad onto a pad, a knob onto a knob, on this page or another ----
+        static string SxInfo(string hex)                           // "6 bytes: F0 7E 7F 06 01 F7", or why not
+        {
+            string why;
+            List<byte> b = PP.SysEx(hex, out why);
+            return b == null ? "Not sent: " + why : b.Count + " bytes: " + PP.Hex(b);
+        }
         bool PCanPaste(int kind) { return kind == 0 ? clipPad != null : clipKnob != null; }
         static string PName(int kind, int i) { return (kind == 0 ? "PAD " : "KNOB ") + (i + 1); }
         void PCopy(int kind, int i)

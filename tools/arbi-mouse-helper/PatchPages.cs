@@ -22,10 +22,10 @@ namespace ArbiMouseHelper
         public const int PAGES = 16, PADS_N = 16, KNOBS_N = 8, SLOTS = 24, SEQS = 64, STEPS = 16, TN = 8;
         // a pad's action (am_patch.c AM_PK_*)
         public const int PK_NONE = 0, PK_CC = 1, PK_NOTE = 2, PK_MOVE = 3, PK_CLICK = 4, PK_RIGHT = 5, PK_MIDDLE = 6,
-                         PK_KEY = 7, PK_TEXT = 8, PK_APP = 9, PK_MULTI = 10, PK_DRAG = 11, PK_LAST = 11;
+                         PK_KEY = 7, PK_TEXT = 8, PK_APP = 9, PK_MULTI = 10, PK_DRAG = 11, PK_SYSEX = 12, PK_LAST = 12;
         public static readonly string[] PK_NAMES = { "NONE", "MIDI CC", "MIDI NOTE", "MOUSE MOVE", "CLICK", "RIGHT CLICK",
                                                      "MIDDLE CLICK", "SHORTCUT", "KEY STRING", "OPEN APP", "MULTI-ACTION",
-                                                     "CLICK + DRAG" };
+                                                     "CLICK + DRAG", "SYSEX" };
         // a knob's (AM_KT_*); MOUSE's axis
         public const int KT_NONE = 0, KT_CC = 1, KT_MOUSE = 2, KT_CWMIDI = 3, KT_CWKEY = 4;
         public static readonly string[] KT_NAMES = { "NONE", "MIDI CC", "MOUSE MOVE", "CW / CCW MIDI", "CW / CCW HOTKEY" };
@@ -33,12 +33,14 @@ namespace ArbiMouseHelper
         // a step (AM_SO_*); MOVE and TYPE are the helper's: MOVE = MOVEX + MOVEY, TYPE = one CHAR a character
         public const int SO_END = 0, SO_KEY = 1, SO_DOWN = 2, SO_UP = 3, SO_CHAR = 4, SO_DELAY = 5, SO_CC = 6, SO_NOTE = 7,
                          SO_CLICK = 8, SO_MOVEX = 9, SO_MOVEY = 10, SO_WHEEL = 11, SO_APP = 12, SO_NEXT = 13,
-                         SO_BTNDN = 14, SO_BTNUP = 15;                 // (the absolute pointer's buttons: CLICK + DRAG)
-        public const int SO_MOVE = 100, SO_TYPE = 101;
+                         SO_BTNDN = 14, SO_BTNUP = 15,                 // (the absolute pointer's buttons: CLICK + DRAG)
+                         SO_SX = 16;                                   // (a SysEx byte or two: SYSEX)
+        public const int SO_MOVE = 100, SO_TYPE = 101, SO_SYSEX = 102;   // (SYSEX: SX steps, S the hex)
         public static readonly int[] STEP_OPS = { SO_KEY, SO_DOWN, SO_UP, SO_TYPE, SO_DELAY, SO_CC, SO_NOTE, SO_CLICK, SO_MOVE,
-                                                  SO_WHEEL, SO_APP };
+                                                  SO_WHEEL, SO_APP, SO_SYSEX };
         public static readonly string[] STEP_NAMES = { "SHORTCUT (tap)", "KEYS DOWN (hold)", "ALL KEYS UP", "TYPE TEXT",
-                                                       "DELAY", "MIDI CC", "MIDI NOTE", "CLICK", "MOVE POINTER", "WHEEL", "OPEN APP" };
+                                                       "DELAY", "MIDI CC", "MIDI NOTE", "CLICK", "MOVE POINTER", "WHEEL", "OPEN APP",
+                                                       "SYSEX" };
         public static readonly string[] PORTS = { "ARBI MIDI", "ARBI KEYS", "BOTH" };
         // a knob's big view on the SMK while it is turned (am_patch.c AM_KV_*): by its kind (MIDI: the encoder), or set
         public static readonly string[] VIEWS = { "AUTO  (MIDI: ENCODER)", "ENCODER", "ARROWS  (CCW / CW)" };
@@ -90,6 +92,42 @@ namespace ArbiMouseHelper
             0x9C, 0x9D, 0x2F, 0x31, 0x30, 0xA3, 0xAD, 0x35, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E,
             0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0xAF, 0xB1, 0xB0, 0xB5 };
         public static bool Typable(char c) { return c == '\n' || c == '\t' || (c >= 32 && c <= 126); }
+        public const int SX_MAX = 48;                              // a SysEx message: at most (am_patch.c AM_PP_SXN)
+        // a SysEx typed in hex ("F0 7E 7F 06 01 F7", "f07e7f060101f7", commas too): its bytes, F0 put in front and F7 at
+        // the end when missing; null and why: not hex, a data byte past 7F, too long
+        public static List<byte> SysEx(string hex, out string why)
+        {
+            List<byte> b = new List<byte>();
+            string h = "";
+            why = null;
+            foreach (char c in (hex ?? "").Replace("0x", " ").Replace("0X", " "))
+                if (Uri.IsHexDigit(c)) h += c;
+                else if (c != ' ' && c != ',' && c != '\t' && c != '\r' && c != '\n' && c != '$') {
+                    why = "not hex: '" + c + "'";
+                    return null;
+                }
+            if (h.Length == 0) { why = "empty"; return null; }
+            if (h.Length % 2 != 0) { why = "an odd number of hex digits"; return null; }
+            for (int i = 0; i < h.Length; i += 2) b.Add(Convert.ToByte(h.Substring(i, 2), 16));
+            if (b[0] != 0xF0) b.Insert(0, 0xF0);
+            if (b[b.Count - 1] != 0xF7) b.Add(0xF7);
+            for (int i = 1; i < b.Count - 1; i++)
+                if (b[i] > 0x7F) { why = "byte " + (i + 1) + " is " + b[i].ToString("X2") + " (data: 00..7F)"; return null; }
+            if (b.Count > SX_MAX) { why = b.Count + " bytes (at most " + SX_MAX + ")"; return null; }
+            return b;
+        }
+        public static string Hex(List<byte> b)
+        {
+            StringBuilder s = new StringBuilder();
+            foreach (byte x in b) s.Append(s.Length > 0 ? " " : "").Append(x.ToString("X2"));
+            return s.ToString();
+        }
+        // a SysEx's steps for the SMK: SX a b (b 0xFF: none)
+        public static void SxSteps(List<byte> b, List<byte[]> r)
+        {
+            for (int i = 0; i < b.Count; i += 2)
+                r.Add(new byte[] { SO_SX, b[i], i + 1 < b.Count ? b[i + 1] : (byte)0xFF });
+        }
         public static int UsKey(char c)
         {
             if (c == '\n') return 0x28;
@@ -141,6 +179,7 @@ namespace ArbiMouseHelper
             case PP.SO_MOVE: return "MOVE TO " + A + ", " + B;
             case PP.SO_WHEEL: return "WHEEL " + (A != 0 ? "V " + A : "") + (B != 0 ? " H " + B : "");
             case PP.SO_APP: return "OPEN " + Path.GetFileName(S);
+            case PP.SO_SYSEX: return "SYSEX " + (S.Length > 30 ? S.Substring(0, 30) + "..." : S);
             }
             return "?";
         }
@@ -188,6 +227,7 @@ namespace ArbiMouseHelper
             case PP.PK_APP: return "OPEN " + Path.GetFileNameWithoutExtension(App);
             case PP.PK_MULTI: return Steps.Count + (Steps.Count == 1 ? " STEP" : " STEPS");
             case PP.PK_DRAG: return (A == 2 ? "RIGHT " : A == 4 ? "MIDDLE " : "") + "DRAG " + X + "," + Y + " → " + X2 + "," + Y2;
+            case PP.PK_SYSEX: return "SYSEX " + (Text.Length > 20 ? Text.Substring(0, 20) + "..." : Text);
             }
             return "";
         }
@@ -396,6 +436,12 @@ namespace ArbiMouseHelper
                 if (d.Enter) r.Add(new byte[] { PP.SO_KEY, 0, 0x28 });   // (ENTER tapped after the text)
                 return r;
             }
+            if (d.T == PP.PK_SYSEX) {                                  // its bytes, two a step
+                string why;
+                List<byte> sx = PP.SysEx(d.Text, out why);
+                if (sx != null) PP.SxSteps(sx, r);
+                return r;
+            }
             if (d.T == PP.PK_DRAG) {                                   // to the start, the button down, 4 moves, up
                 int btn = (d.A & 7) != 0 ? d.A & 7 : 1;
                 int x0 = Clamp(d.X, 0, 32767), y0 = Clamp(d.Y, 0, 32767), x1 = Clamp(d.X2, 0, 32767), y1 = Clamp(d.Y2, 0, 32767);
@@ -445,6 +491,12 @@ namespace ArbiMouseHelper
                 case PP.SO_CLICK:
                     r.Add(new byte[] { PP.SO_CLICK, (byte)(s.A & 7), (byte)Clamp(s.B, 0, 2) });
                     break;
+                case PP.SO_SYSEX: {
+                    string why;
+                    List<byte> sx = PP.SysEx(s.S, out why);
+                    if (sx != null) PP.SxSteps(sx, r);
+                    break;
+                }
                 case PP.SO_WHEEL:
                     r.Add(new byte[] { PP.SO_WHEEL, (byte)(sbyte)Clamp(s.A, -127, 127), (byte)(sbyte)Clamp(s.B, -127, 127) });
                     break;
@@ -504,7 +556,8 @@ namespace ArbiMouseHelper
                         break;
                     case PP.PK_TEXT:
                     case PP.PK_MULTI:
-                    case PP.PK_DRAG: {
+                    case PP.PK_DRAG:
+                    case PP.PK_SYSEX: {
                         int s = Place(Raw(d, c), c);
                         if (s < 0) {
                             c.Error = "Too many steps: the SMK keeps 64 x 16 (page " + (p + 1) + " pad " + (i + 1) + " left out).";
@@ -559,7 +612,7 @@ namespace ArbiMouseHelper
                     d.Toggle = (o[1] & 0x40) != 0; d.AtPoint = (o[1] & 0x80) != 0;
                     d.A = o[2]; d.B = o[3]; d.C = o[4]; d.Col = o[5];
                     d.X = o[6] | o[7] << 8; d.Y = o[8] | o[9] << 8;
-                    if (d.T == PP.PK_TEXT || d.T == PP.PK_MULTI || d.T == PP.PK_DRAG) {
+                    if (d.T == PP.PK_TEXT || d.T == PP.PK_MULTI || d.T == PP.PK_DRAG || d.T == PP.PK_SYSEX) {
                         d.Steps = Decode(pool, o[2]);
                         d.A = 0;
                         if (d.T == PP.PK_TEXT) {
@@ -569,6 +622,9 @@ namespace ArbiMouseHelper
                             PStep last = d.Steps.Count > 0 ? d.Steps[d.Steps.Count - 1] : null;
                             d.Enter = last != null && ((last.Op == PP.SO_KEY && last.A == 0 && last.B == 0x28) ||
                                                        (last.Op == PP.SO_TYPE && last.B == 1));
+                            d.Steps.Clear();
+                        } else if (d.T == PP.PK_SYSEX) {          // its one SYSEX step: the hex
+                            d.Text = d.Steps.Count > 0 && d.Steps[0].Op == PP.SO_SYSEX ? d.Steps[0].S : "";
                             d.Steps.Clear();
                         } else if (d.T == PP.PK_DRAG) {           // the first MOVE the start, the last the target
                             bool first = true;
@@ -635,6 +691,12 @@ namespace ArbiMouseHelper
                 else if (op == PP.SO_DELAY) { s.A = a | b << 8; s.B = 0; }
                 else if (op == PP.SO_WHEEL) { s.A = (sbyte)a; s.B = (sbyte)b; }
                 else if (op == PP.SO_APP) { s.S = ""; }
+                else if (op == PP.SO_SX) {
+                    PStep last = l.Count > 0 ? l[l.Count - 1] : null;
+                    string add = a.ToString("X2") + (b != 0xFF ? " " + b.ToString("X2") : "");
+                    if (last != null && last.Op == PP.SO_SYSEX && !last.S.EndsWith("F7")) { last.S += " " + add; continue; }
+                    s.Op = PP.SO_SYSEX; s.S = add; s.A = s.B = 0;
+                }
                 l.Add(s);
             }
             return l;

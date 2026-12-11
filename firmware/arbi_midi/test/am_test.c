@@ -4499,6 +4499,33 @@ int main(int argc, char **argv)
             }
             apt.pg[0].pad[8].t = 0;
         }
+        /* a SYSEX pad on BOTH ports: F0 7E 7F 06 01 F7 (Identity Request) as 2 packets on ARBI MIDI (CIN 4, CIN 7), then
+         * on ARBI KEYS; a byte with no F0 before it dropped; an SX step with a data byte past 7F refused */
+        {
+            am_ppad_t sp = {AM_PK_SYSEX, 2u << 4, 6, 0, 0, 0, {0, 0}, {0, 0}, {0, 0}};
+            am_pstep_t bad = {AM_SO_SX, 0x90, 0xFF};
+            CHECK(am_pp_pad_ok(&sp) && !am_pp_step_ok(&bad));
+            apt.pg[0].pad[9] = sp;
+            memset(apt.pool[6], 0, sizeof apt.pool[6]);
+            apt.pool[6][0] = (am_pstep_t){AM_SO_SX, 0x05, 0xFF};       /* (before F0: dropped) */
+            apt.pool[6][1] = (am_pstep_t){AM_SO_SX, 0xF0, 0x7E};
+            apt.pool[6][2] = (am_pstep_t){AM_SO_SX, 0x7F, 0x06};
+            apt.pool[6][3] = (am_pstep_t){AM_SO_SX, 0x01, 0xF7};
+            nsent = 0;
+            ev(AM_EV_PAD, 9, 100);
+            ev(AM_EV_PAD, 9, 0);
+            fm1_ms += 1; am_pers_poll();
+            CHECK(nsent == 4 && sent[0] == (0x04u | AM_CBL_MIDI << 4 | 0xF0u << 8 | 0x7Eu << 16 | 0x7Fu << 24) &&
+                  sent[1] == (0x07u | AM_CBL_MIDI << 4 | 0x06u << 8 | 0x01u << 16 | 0xF7u << 24) &&
+                  sent[2] == (0x04u | AM_CBL_KEYS << 4 | 0xF0u << 8 | 0x7Eu << 16 | 0x7Fu << 24) &&
+                  sent[3] == (0x07u | AM_CBL_KEYS << 4 | 0x06u << 8 | 0x01u << 16 | 0xF7u << 24));
+            {
+                char t[24];
+                am_pp_pad_does(&sp, t, sizeof t);
+                CHECK(strcmp(t, "SYSEX") == 0);
+            }
+            apt.pg[0].pad[9].t = 0;
+        }
         /* a pad's app: the helper asked to open it; without the helper: said */
         apt.pg[0].pad[5].t = AM_PK_APP;
         am_page_to(AM_PG_PATCH);

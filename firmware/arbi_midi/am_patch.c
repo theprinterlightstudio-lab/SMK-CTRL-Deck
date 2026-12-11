@@ -49,8 +49,9 @@ enum { AM_PPR_PAGES = 1, AM_PPR_POOL = 2 };
 /* a pad: t (AM_PK_*), cp (channel 0..3, port 4..5 AM_PT_*, 6 TOGGLE, 7 AT ITS POINT), a b c, col (0 the pad's
  * colour, 1..16 pad n's), x y (0..32767, little-endian), 2 spare */
 enum { AM_PK_NONE, AM_PK_CC, AM_PK_NOTE, AM_PK_MOVE, AM_PK_CLICK, AM_PK_RIGHT, AM_PK_MIDDLE, AM_PK_KEY, AM_PK_TEXT,
-       AM_PK_APP, AM_PK_MULTI, AM_PK_DRAG, AM_PK_N };     /* DRAG: a click and drag from a point to another, its
-                                                         * sequence (a) as the helper writes it (BTNDN .. BTNUP) */
+       AM_PK_APP, AM_PK_MULTI, AM_PK_DRAG, AM_PK_SYSEX, AM_PK_N };   /* DRAG: a click and drag from a point to
+                                                         * another, its sequence (a) as the helper writes it (BTNDN ..
+                                                         * BTNUP); SYSEX: a SysEx message, its sequence of SX steps */
 #define AM_PC_TOGGLE 0x40u
 #define AM_PC_POINT 0x80u
 typedef struct { uint8_t t, cp, a, b, c, col, x[2], y[2], res[2]; } am_ppad_t;
@@ -64,8 +65,10 @@ typedef struct { uint8_t t, cp, a, b, c, d, col; } am_pknob_t;
 typedef struct { am_ppad_t pad[AM_PP_PADS]; am_pknob_t knob[AM_PP_KNOBS]; } am_ppage_t;
 /* a step of a sequence (a key string, a multi-action) */
 enum { AM_SO_END, AM_SO_KEY, AM_SO_DOWN, AM_SO_UP, AM_SO_CHAR, AM_SO_DELAY, AM_SO_CC, AM_SO_NOTE, AM_SO_CLICK,
-       AM_SO_MOVEX, AM_SO_MOVEY, AM_SO_WHEEL, AM_SO_APP, AM_SO_NEXT, AM_SO_BTNDN, AM_SO_BTNUP, AM_SO_N };
-/* (BTNDN / BTNUP: a the buttons, down / up on the absolute pointer where it is: the MOVEs after a BTNDN drag) */
+       AM_SO_MOVEX, AM_SO_MOVEY, AM_SO_WHEEL, AM_SO_APP, AM_SO_NEXT, AM_SO_BTNDN, AM_SO_BTNUP, AM_SO_SX, AM_SO_N };
+/* (BTNDN / BTNUP: a the buttons, down / up on the absolute pointer where it is: the MOVEs after a BTNDN drag.
+ *  SX: a, then b (0xFF: none), into the run's SysEx; at its F7 sent on the run's port(s)) */
+#define AM_PP_SXN 48u                                   /* a SysEx message: at most so many bytes (F0 .. F7) */
 typedef struct { uint8_t op, a, b; } am_pstep_t;
 _Static_assert(sizeof(am_ppad_t) == 12u && sizeof(am_pknob_t) == 7u && sizeof(am_pstep_t) == 3u, "the compact slots");
 _Static_assert(sizeof(am_ppage_t) * AM_PP_PAGES == 3968u, "16 pages: 3968 B");
@@ -99,6 +102,7 @@ typedef struct {
     uint8_t seq, step, hops, cp, on;
     uint32_t wait_ms;                                   /* (fm1_ms) the next step not before */
     uint16_t x;                                         /* AM_SO_MOVEX's, for AM_SO_MOVEY */
+    uint8_t sxn, sx[AM_PP_SXN];                         /* the SysEx being put together (AM_SO_SX) */
 } am_prun_t;
 static struct {
     am_ppage_t pg[AM_PP_PAGES];
@@ -169,7 +173,7 @@ static int am_pp_pad_ok(const am_ppad_t *p)
         return 0;
     if ((p->t == AM_PK_CC || p->t == AM_PK_NOTE) && (p->a > 127u || p->b > 127u || p->c > 127u))
         return 0;
-    if ((p->t == AM_PK_TEXT || p->t == AM_PK_MULTI || p->t == AM_PK_DRAG) && p->a >= AM_PP_SEQS)
+    if ((p->t == AM_PK_TEXT || p->t == AM_PK_MULTI || p->t == AM_PK_DRAG || p->t == AM_PK_SYSEX) && p->a >= AM_PP_SEQS)
         return 0;
     return 1;
 }
@@ -194,6 +198,9 @@ static int am_pp_step_ok(const am_pstep_t *s)
     if ((s->op == AM_SO_CC || s->op == AM_SO_NOTE) && (s->a > 127u || s->b > 127u))
         return 0;
     if ((s->op == AM_SO_MOVEX || s->op == AM_SO_MOVEY) && (s->a | s->b << 8) > 32767u)
+        return 0;
+    if (s->op == AM_SO_SX && ((s->a > 0x7Fu && s->a != 0xF0u && s->a != 0xF7u) ||
+                              (s->b > 0x7Fu && s->b != 0xF0u && s->b != 0xF7u && s->b != 0xFFu)))
         return 0;
     return s->op != AM_SO_CHAR || am_pp_char_key(s->a) != 0u;
 }
@@ -385,6 +392,47 @@ static void am_pp_midi(uint32_t cp, uint32_t type, uint32_t d1, uint32_t d2)
     am_tx(am_midi_proto(), type, cp & 15u, d1, d2, 0);
 }
 
+/* a SysEx message (F0 .. F7) on cable c as USB-MIDI packets: CIN 4 per 3 bytes, the end 5 / 6 / 7 */
+static void am_pp_sysex_on(uint32_t c, const uint8_t *b, uint32_t n)
+{
+    uint32_t i = 0;
+    while (i < n) {
+        uint32_t k = n - i, cin;
+        if (k > 3u) {
+            k = 3u;
+            cin = 4u;
+        } else {
+            cin = k == 1u ? 5u : k == 2u ? 6u : 7u;
+        }
+        am_usb_put(cin | c << 4 | (uint32_t)b[i] << 8 | (k > 1u ? (uint32_t)b[i + 1u] << 16 : 0u) |
+                   (k > 2u ? (uint32_t)b[i + 2u] << 24 : 0u));
+        i += k;
+    }
+}
+/* a byte of a run's SysEx: F0 starts it, F7 ends it and sends it on the run's port (both: ARBI MIDI, then ARBI KEYS);
+ * past AM_PP_SXN, or a byte with no F0 before it: dropped */
+static void am_pp_sx_byte(am_prun_t *r, uint32_t v)
+{
+    uint32_t t = (r->cp >> 4) & 3u;
+    if (v == 0xF0u)
+        r->sxn = 0;
+    else if (!r->sxn)
+        return;
+    if (r->sxn >= AM_PP_SXN) {
+        r->sxn = 0;
+        am_say("SYSEX TOO LONG", 0);
+        return;
+    }
+    r->sx[r->sxn++] = (uint8_t)v;
+    if (v != 0xF7u)
+        return;
+    if (t != AM_PT_KEYS)
+        am_pp_sysex_on(AM_CBL_MIDI, r->sx, r->sxn);
+    if (t != AM_PT_MIDI)
+        am_pp_sysex_on(AM_CBL_KEYS, r->sx, r->sxn);
+    r->sxn = 0;
+}
+
 /* ---- sequences ---- */
 static void am_pp_run(uint32_t seq, uint32_t cp)
 {
@@ -477,6 +525,11 @@ static int am_pp_step(am_prun_t *r)
     case AM_SO_WHEEL:
         am_hid_push(0, 0, 0, (int8_t)s->a, (int8_t)s->b);
         break;
+    case AM_SO_SX:                                      /* a SysEx byte or two; its F7: sent */
+        am_pp_sx_byte(r, s->a);
+        if (s->b != 0xFFu)
+            am_pp_sx_byte(r, s->b);
+        break;
     case AM_SO_BTNDN:
         am_pp_abs(apt.abtn | (s->a & 7u), apt.ax, apt.ay);
         break;
@@ -545,7 +598,7 @@ static void am_pp_key_name(uint32_t mods, uint32_t key, char *b, uint32_t n)   /
 static void am_pp_pad_does(const am_ppad_t *p, char *b, uint32_t n)
 {
     static const char *const K[AM_PK_N] = {"-", "CC", "NOTE", "MOVE", "CLICK", "RIGHT", "MIDDLE", "", "TEXT", "APP",
-                                          "MULTI", "DRAG"};
+                                          "MULTI", "DRAG", "SYSEX"};
     str_cpy(b, K[p->t % AM_PK_N], n);
     if (p->t == AM_PK_CC || p->t == AM_PK_NOTE) {
         str_cpy(b + str_len(b), " ", n - str_len(b));
@@ -673,6 +726,7 @@ static void am_pp_pad(uint32_t p, uint32_t vel)
     case AM_PK_TEXT:
     case AM_PK_MULTI:
     case AM_PK_DRAG:
+    case AM_PK_SYSEX:
         if (vel)
             am_pp_run(q->a, q->cp);
         break;
