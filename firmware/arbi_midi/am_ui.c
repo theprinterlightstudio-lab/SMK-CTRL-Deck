@@ -1340,20 +1340,36 @@ static void am_draw_patch(int all)
     am_card_t now[8];
     uint32_t r, i;
     am_pp_cards(now);
-    for (r = 0; r < 2u; r++) {
-        int same = !all && ((am_pp_shown_ok >> r) & 1u);
-        for (i = r * 4u; same && i < r * 4u + 4u; i++)
-            same = am_card_same(&now[i], &am_ppk_shown[i]);
-        if (!same) {
-            am_draw_pp_knobs(r, now);
-            for (i = r * 4u; i < r * 4u + 4u; i++)
-                am_ppk_shown[i] = now[i];
-            am_pp_shown_ok |= (uint8_t)(1u << r);
+    /*
+     * If the takeover view is active, skip the normal knob-card redraw
+     * entirely. The big view will be drawn below; the knob cards remain
+     * from the previous frame and should not be repainted so long as the
+     * takeover is active. This is the primary flicker fix.
+     */
+    if (!apt.kshow) {
+        for (r = 0; r < 2u; r++) {
+            int same = !all && ((am_pp_shown_ok >> r) & 1u);
+            for (i = r * 4u; same && i < r * 4u + 4u; i++)
+                same = am_card_same(&now[i], &am_ppk_shown[i]);
+            if (!same) {
+                am_draw_pp_knobs(r, now);
+                for (i = r * 4u; i < r * 4u + 4u; i++)
+                    am_ppk_shown[i] = now[i];
+                am_pp_shown_ok |= (uint8_t)(1u << r);
+            }
         }
     }
     if (apt.kshow) {                                    /* a knob turned: shown big over the pads */
         am_ppov_t o;
         am_pp_ov(apt.kshow - 1u, &o);
+        /* Redraw the big takeover view only when its content changes:
+         *   - selected knob number
+         *   - parameter label
+         *   - current value
+         *   - needle position
+         *   - knob identifier (K1..K8)
+         * Do not redraw merely because an unrelated dirty flag is set.
+         */
         if (all || !((am_pp_shown_ok >> 6) & 1u) || memcmp(&o, &am_ppo_shown, sizeof o)) {
             am_ppo = &o;
             cv_begin(240, 120, T_BG);
@@ -1366,10 +1382,13 @@ static void am_draw_patch(int all)
             cv_blit(0, AM_PPP_Y + 120);
             cv_oy = 0;
             am_ppo_shown = o;
-            am_pp_shown_ok = (uint8_t)((am_pp_shown_ok & 3u) | 0x40u);   /* (the pads: drawn again after it) */
+            /* Bit 6 persists while takeover is active; it will be cleared
+             * when apt.kshow becomes 0 (below). */
+            am_pp_shown_ok = (uint8_t)((am_pp_shown_ok & 3u) | 0x40u);
         }
         return;
     }
+    /* No takeover active: clear the takeover-pending bit and redraw pads. */
     am_pp_shown_ok &= (uint8_t)~0x40u;
     {
         am_ppshow_t v[16];
