@@ -4317,17 +4317,17 @@ int main(int argc, char **argv)
                 CHECK(am_ppo_full == f0 && am_ppo_live == l0 + 2);
                 memcpy(snap, fb, sizeof snap);
                 dump("patch_knob_show_live");
-                {   /* what reaches the screen while the view shows: one detent only the cards' flag, the knob box and its
-                     * two sides, nothing cleared, no whole view; the DAW's feedback for a CC (MIDI CTRL's K1, CC 20) or a
-                     * pad's LED: nothing drawn at all */
+                {   /* what reaches the screen while the view shows: one detent only the cards' flag, the knob's pointer
+                     * and arc piece and the value (small: a sixth of the knob's box at most), nothing cleared, no whole
+                     * view; the DAW's feedback for a CC (MIDI CTRL's K1, CC 20) or a pad's LED: nothing drawn at all */
                     uint32_t d0, f1 = am_ppo_full, l1 = am_ppo_live;
                     uint8_t cc[3] = {0xB0, 20, 99}, pn[3] = {0x99, 36, 100};
                     turn(0, 1, 30);
                     d0 = am.dirty;
                     lcd_px = lcd_fills = 0;
                     frame();
-                    CHECK(d0 == AM_D_CARDS && lcd_fills == 0 &&
-                          lcd_px == (2u * AM_PPO_KR + 5u) * (2u * AM_PPO_KR + 5u) + 2u * AM_PPO_SW * AM_PPO_SH &&
+                    CHECK(d0 == AM_D_CARDS && lcd_fills == 0 && lcd_px > 0 &&
+                          lcd_px <= (2u * AM_PPO_KR + 5u) * (2u * AM_PPO_KR + 5u) / 6u + AM_PPO_SW * AM_PPO_SH &&
                           am_ppo_full == f1 && am_ppo_live == l1 + 1u);
                     am_pers_rx_cable(cc, AM_CBL_MIDI);
                     am_pers_rx_cable(pn, AM_CBL_MIDI);

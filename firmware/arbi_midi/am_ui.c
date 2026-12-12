@@ -1277,13 +1277,20 @@ static void am_pp_metal(int32_t cx, int32_t cy, int32_t r, int32_t ratio, int en
 {
     const int32_t ro = r * 16, ri = ro * 304 / 400, rm = ro * 288 / 400, rc = ro * 200 / 400;
     int32_t rr = ratio < 0 ? 0 : ratio > 1000 ? 1000 : ratio;
-    int32_t fill = endless ? -1 : rr * 4320 / 1000, pa = 135 + rr * 270 / 1000, pux, puy, x, y;
+    int32_t fill = endless ? -1 : rr * 4320 / 1000, pa = 135 + rr * 270 / 1000, pux, puy, x, y, x0, x1, y0, y1;
     if (fill >= 0 && fill < 64)
         fill = 64;                                      /* (above 0: 4 degrees at least, not a hairline) */
     pux = bk_sin(pa + 90);
     puy = bk_sin(pa);
-    for (y = cy - r - 1; y <= cy + r + 1; y++)
-        for (x = cx - r - 1; x <= cx + r + 1; x++) {
+    {                                                   /* (only what lies in the canvas: a small one, a few pixels) */
+        int32_t ylo = -cv_oy, yhi = -cv_oy + (int32_t)cv_h - 1;
+        y0 = cy - r - 1 > ylo ? cy - r - 1 : ylo;
+        y1 = cy + r + 1 < yhi ? cy + r + 1 : yhi;
+        x0 = cx - r - 1 > 0 ? cx - r - 1 : 0;
+        x1 = cx + r + 1 < (int32_t)cv_w - 1 ? cx + r + 1 : (int32_t)cv_w - 1;
+    }
+    for (y = y0; y <= y1; y++)
+        for (x = x0; x <= x1; x++) {
             int32_t dx = (x - cx) * 16, dy = (y - cy) * 16, d2 = dx * dx + dy * dy, d, a, k, m;
             uint16_t px = bg;
             if (d2 > (ro + 8) * (ro + 8))
@@ -1402,22 +1409,84 @@ static void am_pp_ov_paint(void)                        /* the whole knob view, 
     if (o->t)
         am_pp_ov_arrows(o, 0, 0);
 }
-static void am_pp_ov_live(const am_ppov_t *o)           /* each detent: only the parts that move, each its own canvas */
+/* the part of the knob a turn changes, from was to now: the pointer (both places) and the arc between the two (or
+ * an endless knob's lit stretch, both places), as two rectangles in screen coordinates (x0 y0 x1 y1, inclusive) */
+typedef struct { int32_t x0, y0, x1, y1; } am_rect_t;
+static void am_rect_pt(am_rect_t *q, int32_t x, int32_t y, int32_t pad)
+{
+    if (x - pad < q->x0) q->x0 = x - pad;
+    if (y - pad < q->y0) q->y0 = y - pad;
+    if (x + pad > q->x1) q->x1 = x + pad;
+    if (y + pad > q->y1) q->y1 = y + pad;
+}
+static int32_t am_pp_kang(const am_ppov_t *o)           /* the pointer's angle, degrees (135: the lower left) */
+{
+    int32_t rr = (int32_t)(o->t != AM_KT_CC ? o->pos : o->v) * 1000 / 127;
+    return 135 + (rr > 1000 ? 1000 : rr) * 270 / 1000;
+}
+static void am_pp_kdirty(const am_ppov_t *was, const am_ppov_t *now, am_rect_t *ptr, am_rect_t *arc)
+{
+    const int32_t r = AM_PPO_KR, rm = r * 288 / 400, ri = r * 304 / 400;
+    int32_t a0 = am_pp_kang(was), a1 = am_pp_kang(now), lo, hi, a, k;
+    ptr->x0 = ptr->y0 = arc->x0 = arc->y0 = 1 << 20;
+    ptr->x1 = ptr->y1 = arc->x1 = arc->y1 = -(1 << 20);
+    for (k = 0; k < 2; k++) {                           /* the pointer, from 15 % to 80 % of the knob, where it was and is */
+        int32_t pa = k ? a1 : a0, c = bk_sin(pa + 90), sn = bk_sin(pa);
+        am_rect_pt(ptr, AM_PPO_KX + c * rm * 15 / 102400, AM_PPO_KY + sn * rm * 15 / 102400, 6);
+        am_rect_pt(ptr, AM_PPO_KX + c * rm * 80 / 102400, AM_PPO_KY + sn * rm * 80 / 102400, 6);
+    }
+    lo = a0 < a1 ? a0 : a1;
+    hi = a0 < a1 ? a1 : a0;
+    if (now->t != AM_KT_CC) {                           /* endless: the lit stretch, +-20 degrees round the pointer */
+        lo -= 22;
+        hi += 22;
+    }
+    for (a = lo; ; a += 5) {                            /* the arc's ring between the two, every 5 degrees */
+        int32_t aa = a > hi ? hi : a, c = bk_sin(aa + 90), sn = bk_sin(aa);
+        am_rect_pt(arc, AM_PPO_KX + c * (r + 1) / 1024, AM_PPO_KY + sn * (r + 1) / 1024, 3);
+        am_rect_pt(arc, AM_PPO_KX + c * (ri - 1) / 1024, AM_PPO_KY + sn * (ri - 1) / 1024, 3);
+        if (aa == hi)
+            break;
+    }
+}
+static void am_pp_ov_rect(const am_ppov_t *o, am_rect_t q)   /* that rectangle of the knob, drawn again */
+{
+    const int32_t kx0 = AM_PPO_KX - AM_PPO_KR - 2, ky0 = AM_PPO_KY - AM_PPO_KR - 2, kx1 = kx0 + 2 * AM_PPO_KR + 4,
+                  ky1 = ky0 + 2 * AM_PPO_KR + 4;
+    if (q.x0 < kx0) q.x0 = kx0;
+    if (q.y0 < ky0) q.y0 = ky0;
+    if (q.x1 > kx1) q.x1 = kx1;
+    if (q.y1 > ky1) q.y1 = ky1;
+    if (q.x1 < q.x0 || q.y1 < q.y0)
+        return;
+    cv_begin((uint32_t)(q.x1 - q.x0 + 1), (uint32_t)(q.y1 - q.y0 + 1), T_BG);
+    am_pp_ov_knob(o, q.x0, q.y0);
+    cv_blit((uint32_t)q.x0, (uint32_t)q.y0);
+}
+/* each detent: only what moved, each its own small canvas (the panel is written at 12 MHz with no tearing sync: a big
+ * area takes longer than its 60 Hz refresh and shows half old, half new; a few small rectangles do not): the
+ * knob's pointer and the arc between was and now; a side only when what it shows changed ("CC n" never) */
+static void am_pp_ov_live(const am_ppov_t *o, const am_ppov_t *was)
 {
     cv_oy = 0;
     if (o->t && o->enc) {
-        int32_t kx = AM_PPO_KX - AM_PPO_KR - 2, ky = AM_PPO_KY - AM_PPO_KR - 2, kw = 2 * AM_PPO_KR + 5;
         int32_t sy = AM_PPO_KY - AM_PPO_SH / 2;
-        cv_begin((uint32_t)kw, (uint32_t)kw, T_BG);
-        am_pp_ov_knob(o, kx, ky);
-        cv_blit((uint32_t)kx, (uint32_t)ky);
-        cv_begin(AM_PPO_SW, AM_PPO_SH, T_BG);
-        am_pp_ov_side(o, 0, 2, sy);
-        cv_blit(2, (uint32_t)sy);
-        cv_begin(AM_PPO_SW, AM_PPO_SH, T_BG);
-        am_pp_ov_side(o, 1, 240 - 2 - AM_PPO_SW, sy);
-        cv_blit(240 - 2 - AM_PPO_SW, (uint32_t)sy);
-    } else if (o->t) {
+        int cc = o->t == AM_KT_CC;
+        am_rect_t ptr, arc;
+        am_pp_kdirty(was, o, &ptr, &arc);
+        am_pp_ov_rect(o, ptr);
+        am_pp_ov_rect(o, arc);
+        if (cc ? o->v != was->v : o->dir != was->dir) {
+            cv_begin(AM_PPO_SW, AM_PPO_SH, T_BG);
+            am_pp_ov_side(o, 0, 2, sy);
+            cv_blit(2, (uint32_t)sy);
+        }
+        if (!cc && o->dir != was->dir) {
+            cv_begin(AM_PPO_SW, AM_PPO_SH, T_BG);
+            am_pp_ov_side(o, 1, 240 - 2 - AM_PPO_SW, sy);
+            cv_blit(240 - 2 - AM_PPO_SW, (uint32_t)sy);
+        }
+    } else if (o->t && o->dir != was->dir) {
         cv_begin(204, 42, T_BG);
         am_pp_ov_arrows(o, 18, 149);
         cv_blit(18, 149);
@@ -1443,7 +1512,7 @@ static void am_draw_kview(int all)
         cv_oy = 0;
         am_ppo_full++;
     } else if (memcmp(&o.v, &am_ppo_shown.v, sizeof o - sk)) {
-        am_pp_ov_live(&o);
+        am_pp_ov_live(&o, &am_ppo_shown);
         am_ppo_live++;
     } else {
         return;
