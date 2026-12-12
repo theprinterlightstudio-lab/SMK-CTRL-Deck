@@ -1269,9 +1269,9 @@ static void am_pp_poll(void)
             am_say("NO WINDOW ANSWER", 0);
         am_pp_kd_end();                                 /* (the release time after the last detent) */
     }
-    if (apt.kshow && fm1_ms - apt.kshow_ms >= AM_PP_SHOW_MS) {   /* the big knob view: back to the pads */
+    if (apt.kshow && fm1_ms - apt.kshow_ms >= AM_PP_SHOW_MS) {   /* the knob view: the PATCH page again, whole */
         apt.kshow = 0;
-        am.dirty |= AM_D_CARDS;
+        am.dirty = AM_D_ALL;
     }
     am_pp_upload();
 }

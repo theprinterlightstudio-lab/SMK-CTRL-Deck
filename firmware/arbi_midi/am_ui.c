@@ -3,8 +3,8 @@
  * header black and the footer a dark red band, each with a red rule):
  *    0 ..  21  header: ARBI MIDI, MIDI activity, the page and bank (MIDI CTRL: "KNOBS B") or the personality (yellow)
  *   22 .. 190  the body: the 2 x 4 knob cards (am_knob.c: the BANNER metal knob), K1..K4 on top, K5..K8 below; or
- *              a PATCH page (two short knob rows, the 16 pads under them 4 x 4 down to the footer, a knob
- *              turned big over them: am_draw_patch); or
+ *              a PATCH page (two short knob rows, the 16 pads under them 4 x 4 down to the footer: am_draw_patch;
+ *              a knob turned: the whole screen, am_draw_kview, as the volume view); or
  *              the fader page (4 vertical faders); or the DAW personality's message
  *  192 .. 221  the strip: learn; the program number; the 4 horizontal faders (a fader moved on the knob grid); or the
  *              last note and its velocity (3+ notes held: the chord's name) with a 37-key keyboard, the keys held lit
@@ -1132,7 +1132,6 @@ static void am_draw_padpage(void)
 #define AM_PPP_Y 67                                     /* pad rows: y 67, 105, 143, 181: 38 a row, the card 35 */
 #define AM_PPP_H 38
 #define AM_PPP_CH 35
-#define AM_PPO_H (4 * AM_PPP_H)                         /* the big knob view over the pads: 240 x 152 (two canvases) */
 typedef struct {
     uint8_t rgb[3], sel, act;
     char n[16];                                         /* the title, or (act) what it does; the map: the page's name */
@@ -1149,7 +1148,7 @@ static void am_big_text(int32_t x0, int32_t w, int32_t y, int32_t h, const char 
 static am_card_t am_ppk_shown[8];
 static am_ppshow_t am_ppp_shown[16];
 static am_ppov_t am_ppo_shown;
-static uint8_t am_pp_shown_ok;                          /* bit per row: knob rows 0, 1; pad rows 2..5; the big view 6 */
+static uint8_t am_pp_shown_ok;                          /* bit per row: knob rows 0, 1; pad rows 2..5 */
 static void am_pp_view(uint32_t p, am_ppshow_t *s)
 {
     memset(s, 0, sizeof *s);
@@ -1324,79 +1323,82 @@ static void am_pp_metal(int32_t cx, int32_t cy, int32_t r, int32_t ratio, int en
             cv_pset(x, y, px);
         }
 }
-/* the big view's parts, in its own coordinates (240 x AM_PPO_H over the pads; ox, oy: where the canvas starts in
- * them, so a part can be drawn alone in its own small canvas). Static (once a knob): the frame, K1, what it does,
- * the title. Live (each detent): the knob, the two sides (a CC: its value left, "CC n" right; the others: CCW left,
- * CW right, the side turned lit); the arrows view (ARROWS): the band of the two sides */
+/* ---- a PATCH knob turned: the knob alone on the whole screen (as the System Volume view: am_draw_vol) until
+ * AM_PP_SHOW_MS after the last turn, then the PATCH page again (AM_D_ALL). Its parts in screen coordinates (ox, oy:
+ * where a canvas starts, so a part can be drawn alone in its own small canvas). Static (once a knob): the header band
+ * (the page, the knob), the title in the knob's colour, what it does at the bottom. Live (each detent): the metal knob
+ * and its two sides (a CC: its value left, "CC n" right; the others: CCW left, CW right, the side turned lit); with
+ * ARROWS the band of the two arrows. ---- */
 #define AM_PPO_KX 120                                   /* the metal knob: its centre, the arc's outer radius */
-#define AM_PPO_KY 100
-#define AM_PPO_KR 44
-#define AM_PPO_SW 62                                    /* a side's box: 62 x 44, centred on the knob's height */
-#define AM_PPO_SH 44
+#define AM_PPO_KY 138
+#define AM_PPO_KR 60
+#define AM_PPO_SW 54                                    /* a side's box: 54 x 48, centred on the knob's height */
+#define AM_PPO_SH 48
+static uint8_t am_kv_ok;                                /* the knob view is on the screen (the static parts drawn) */
 static void am_pp_ov_knob(const am_ppov_t *o, int32_t ox, int32_t oy)
 {
     int endless = o->t != AM_KT_CC;
     am_pp_metal(AM_PPO_KX - ox, AM_PPO_KY - oy, AM_PPO_KR, (int32_t)(endless ? o->pos : o->v) * 1000 / 127, endless,
-                o->col, T_SURF);
+                o->col, T_BG);
 }
 static void am_pp_ov_side(const am_ppov_t *o, int right, int32_t ox, int32_t oy)
 {
-    int32_t x0 = (right ? 240 - 8 - AM_PPO_SW : 8) - ox, yc = AM_PPO_KY - oy;
+    int32_t x0 = (right ? 240 - 2 - AM_PPO_SW : 2) - ox, yc = AM_PPO_KY - oy;
     char n[8];
     if (o->t == AM_KT_CC) {
         if (!right) {                                   /* the value, large */
             fmt_int(n, o->v);
-            am_big_text(x0, AM_PPO_SW, yc - 10, 22, n, 2, RGB(250, 250, 250), T_SURF);
+            am_big_text(x0, AM_PPO_SW, yc - 12, 26, n, 2, RGB(250, 250, 250), T_BG);
         } else {                                        /* its CC */
-            cv_text_in(x0, yc - 14 - AF_S_CAP_Y, AM_PPO_SW, &AF_S, "CC", T_MID, T_SURF);
+            cv_text_in(x0, yc - 16 - AF_S_CAP_Y, AM_PPO_SW, &AF_S, "CC", T_MID, T_BG);
             str_cpy(n, o->act + 3, sizeof n);           /* ("CC 30": the number) */
-            cv_text_in(x0, yc + 2 - AF_M_CAP_Y, AM_PPO_SW, &AF_M, n, o->col, T_SURF);
+            cv_text_in(x0, yc + 2 - AF_M_CAP_Y, AM_PPO_SW, &AF_M, n, o->col, T_BG);
         }
         return;
     }
     {                                                   /* the side turned, lit */
         int on = right ? o->dir == 1u : o->dir == 2u;
         uint16_t c = on ? o->col : T_DIM;
-        am_mk_tri(right ? x0 + AM_PPO_SW - 14 : x0 + 6, yc - 8, 16, right, c);
-        cv_text_in(right ? x0 : x0 + 10, yc - AF_M_CAP_H / 2 - AF_M_CAP_Y, AM_PPO_SW - 10, &AF_M, right ? "CW" : "CCW", c,
-                   T_SURF);
+        am_mk_tri(right ? x0 + AM_PPO_SW - 10 : x0 + 2, yc - 20, 16, right, c);
+        cv_text_in(x0, yc + 4 - AF_M_CAP_Y, AM_PPO_SW, &AF_M, right ? "CW" : "CCW", c, T_BG);
     }
 }
-static void am_pp_ov_arrows(const am_ppov_t *o, int32_t ox, int32_t oy)   /* ARROWS: the band, y 104 .. 135 */
+static void am_pp_ov_arrows(const am_ppov_t *o, int32_t ox, int32_t oy)   /* ARROWS: the band, y 150 .. 189 */
 {
-    uint16_t lb = o->dir == 2u ? o->col : T_BG, rb = o->dir == 1u ? o->col : T_BG;
+    uint16_t lb = o->dir == 2u ? o->col : T_SURF, rb = o->dir == 1u ? o->col : T_SURF;
     uint16_t lt = o->dir == 2u ? RGB(0, 0, 0) : T_MID, rt = o->dir == 1u ? RGB(0, 0, 0) : T_MID;
-    cv_rrect(22 - ox, 104 - oy, 94, 32, -6, lb, T_SURF);
-    cv_rrect(124 - ox, 104 - oy, 94, 32, -6, rb, T_SURF);
-    am_mk_tri(32 - ox, 112 - oy, 16, 0, lt);
-    am_mk_tri(200 - ox, 112 - oy, 16, 1, rt);
-    cv_text(48 - ox, 104 - oy + CAP_IN(S, 32), &AF_S, "CCW", lt);
-    cv_text_r(194 - ox, 104 - oy + CAP_IN(S, 32), &AF_S, "CW", rt, rb);
+    cv_rrect(20 - ox, 150 - oy, 96, 40, -8, lb, T_BG);
+    cv_rrect(124 - ox, 150 - oy, 96, 40, -8, rb, T_BG);
+    am_mk_tri(30 - ox, 162 - oy, 16, 0, lt);
+    am_mk_tri(202 - ox, 162 - oy, 16, 1, rt);
+    cv_text(46 - ox, 150 - oy + CAP_IN(M, 40), &AF_M, "CCW", lt);
+    cv_text_r(196 - ox, 150 - oy + CAP_IN(M, 40), &AF_M, "CW", rt, rb);
 }
 static const am_ppov_t *am_ppo;
-static void am_pp_ov_paint(void)                        /* the whole big view, 240 x AM_PPO_H (cv_oy: which half) */
+static void am_pp_ov_paint(void)                        /* the whole knob view, 240 x 240 (cv_oy: which half) */
 {
     const am_ppov_t *o = am_ppo;
-    char l[3];
-    l[0] = 'K';
-    l[1] = (char)('1' + o->k);
-    l[2] = 0;
-    cv_rrect(3, 1, 234, AM_PPO_H - 4, -10, o->col, T_BG);
-    cv_rrect(5, 3, 230, AM_PPO_H - 8, -8, T_SURF, o->col);
-    cv_text(14, 12 - AF_M_CAP_Y, &AF_M, l, o->col);
-    if (o->act[0]) {
+    char h[24];
+    str_cpy(h, "PATCH ", sizeof h);                     /* the header band: "PATCH 3  K5" (as the volume view's) */
+    fmt_int(h + str_len(h), (int32_t)apt.page + 1);
+    str_cpy(h + str_len(h), "   K", sizeof h - str_len(h));
+    fmt_int(h + str_len(h), (int32_t)o->k + 1);
+    cv_rect(0, 0, 240, AM_HEAD_H - 1, UX_HEAD);
+    cv_rect(0, AM_HEAD_H - 1, 240, 1, UX_BANDLN);
+    cv_text_in(0, CAP_IN(S, AM_HEAD_H - 1), 240, &AF_S, h, T_MID, UX_HEAD);
+    if (o->act[0]) {                                    /* what it does, at the bottom */
         char t[28];
-        text_fit(t, sizeof t, o->act, &AF_S, 180);
-        cv_text_r(226, 14 - AF_S_CAP_Y, &AF_S, t, T_MID, T_SURF);
+        text_fit(t, sizeof t, o->act, &AF_S, 228);
+        cv_text_in(0, 214 + CAP_IN(S, 20), 240, &AF_S, t, T_MID, T_BG);
     }
     if (o->t && o->enc) {                               /* an encoder: the title over the metal knob, the sides */
-        am_big_text(12, 216, 26, 22, o->big, 2, o->col, T_SURF);
+        am_big_text(8, 224, 34, 26, o->big, 2, o->col, T_BG);
         am_pp_ov_knob(o, 0, 0);
         am_pp_ov_side(o, 0, 0, 0);
         am_pp_ov_side(o, 1, 0, 0);
         return;
     }
-    am_big_text(12, 216, 50, 44, o->big, 3, o->t ? o->col : T_DIM, T_SURF);
+    am_big_text(8, 224, 64, 60, o->big, 3, o->t ? o->col : T_DIM, T_BG);
     if (o->t)
         am_pp_ov_arrows(o, 0, 0);
 }
@@ -1406,30 +1408,55 @@ static void am_pp_ov_live(const am_ppov_t *o)           /* each detent: only the
     if (o->t && o->enc) {
         int32_t kx = AM_PPO_KX - AM_PPO_KR - 2, ky = AM_PPO_KY - AM_PPO_KR - 2, kw = 2 * AM_PPO_KR + 5;
         int32_t sy = AM_PPO_KY - AM_PPO_SH / 2;
-        cv_begin((uint32_t)kw, (uint32_t)kw, T_SURF);
+        cv_begin((uint32_t)kw, (uint32_t)kw, T_BG);
         am_pp_ov_knob(o, kx, ky);
-        cv_blit((uint32_t)kx, (uint32_t)(AM_PPP_Y + ky));
-        cv_begin(AM_PPO_SW, AM_PPO_SH, T_SURF);
-        am_pp_ov_side(o, 0, 8, sy);
-        cv_blit(8, (uint32_t)(AM_PPP_Y + sy));
-        cv_begin(AM_PPO_SW, AM_PPO_SH, T_SURF);
-        am_pp_ov_side(o, 1, 240 - 8 - AM_PPO_SW, sy);
-        cv_blit(240 - 8 - AM_PPO_SW, (uint32_t)(AM_PPP_Y + sy));
+        cv_blit((uint32_t)kx, (uint32_t)ky);
+        cv_begin(AM_PPO_SW, AM_PPO_SH, T_BG);
+        am_pp_ov_side(o, 0, 2, sy);
+        cv_blit(2, (uint32_t)sy);
+        cv_begin(AM_PPO_SW, AM_PPO_SH, T_BG);
+        am_pp_ov_side(o, 1, 240 - 2 - AM_PPO_SW, sy);
+        cv_blit(240 - 2 - AM_PPO_SW, (uint32_t)sy);
     } else if (o->t) {
-        cv_begin(200, 34, T_SURF);
-        am_pp_ov_arrows(o, 20, 103);
-        cv_blit(20, AM_PPP_Y + 103);
+        cv_begin(204, 42, T_BG);
+        am_pp_ov_arrows(o, 18, 149);
+        cv_blit(18, 149);
     }
+}
+/* the knob view (am_ui_frame, while apt.kshow): another knob (or the first): the whole screen, as two canvases; the
+ * same knob turned: only its live parts; nothing changed: nothing drawn */
+static void am_draw_kview(int all)
+{
+    am_ppov_t o;
+    uint32_t sk = (uint32_t)((const uint8_t *)&o.v - (const uint8_t *)&o);   /* (the static part's size) */
+    am_pp_ov(apt.kshow - 1u, &o);
+    if (all || !am_kv_ok || memcmp(&o, &am_ppo_shown, sk)) {
+        am_ppo = &o;
+        cv_begin(240, 120, T_BG);
+        cv_oy = 0;
+        am_pp_ov_paint();
+        cv_blit(0, 0);
+        cv_begin(240, 120, T_BG);
+        cv_oy = -120;
+        am_pp_ov_paint();
+        cv_blit(0, 120);
+        cv_oy = 0;
+        am_ppo_full++;
+    } else if (memcmp(&o.v, &am_ppo_shown.v, sizeof o - sk)) {
+        am_pp_ov_live(&o);
+        am_ppo_live++;
+    } else {
+        return;
+    }
+    am_ppo_shown = o;
+    am_kv_ok = 1;
 }
 static void am_draw_patch(int all)
 {
     am_card_t now[8];
     uint32_t r, i;
     am_pp_cards(now);
-    /* While a knob's big view shows, the knob cards are not drawn again on each detent (the turned knob's card
-     * changes every time: less on the screen, no flicker); a whole redraw (all, or the cards not on the screen
-     * yet) still draws them, so they are never left blank. When the view goes they catch up (only what changed) */
-    if (!apt.kshow || all || (am_pp_shown_ok & 3u) != 3u) {
+    {
         for (r = 0; r < 2u; r++) {
             int same = !all && ((am_pp_shown_ok >> r) & 1u);
             for (i = r * 4u; same && i < r * 4u + 4u; i++)
@@ -1442,44 +1469,6 @@ static void am_draw_patch(int all)
             }
         }
     }
-    if (apt.kshow) {                                    /* a knob turned: shown big over the pads */
-        am_ppov_t o;
-        am_pp_ov(apt.kshow - 1u, &o);
-        /* Redraw the big takeover view only when its content changes:
-         *   - selected knob number
-         *   - parameter label
-         *   - current value
-         *   - needle position
-         *   - knob identifier (K1..K8)
-         * Do not redraw merely because an unrelated dirty flag is set.
-         */
-        uint32_t sk = (uint32_t)((const uint8_t *)&o.v - (const uint8_t *)&o);   /* (the static part's size) */
-        if (all || !((am_pp_shown_ok >> 6) & 1u) || memcmp(&o, &am_ppo_shown, sk)) {
-            am_ppo = &o;                                /* another knob (or the first): the whole view */
-            cv_begin(240, 120, T_BG);
-            cv_oy = 0;
-            am_pp_ov_paint();
-            cv_blit(0, AM_PPP_Y);
-            cv_begin(240, AM_PPO_H - 120, T_BG);
-            cv_oy = -120;
-            am_pp_ov_paint();
-            cv_blit(0, AM_PPP_Y + 120);
-            cv_oy = 0;
-            am_ppo_full++;
-        } else if (memcmp(&o.v, &am_ppo_shown.v, sizeof o - sk)) {
-            am_pp_ov_live(&o);                          /* the same knob turned: only the knob and its sides */
-            am_ppo_live++;
-        } else {
-            return;
-        }
-        am_ppo_shown = o;
-        /* Bit 6 persists while takeover is active; it will be cleared
-         * when apt.kshow becomes 0 (below). */
-        am_pp_shown_ok = (uint8_t)((am_pp_shown_ok & 3u) | 0x40u);
-        return;
-    }
-    /* No takeover active: clear the takeover-pending bit and redraw pads. */
-    am_pp_shown_ok &= (uint8_t)~0x40u;
     {
         am_ppshow_t v[16];
         for (i = 0; i < 16u; i++)
@@ -1615,6 +1604,16 @@ static void am_ui_frame(void)
         return;
     }
     am_vshown_ok = 0;
+    if (am.pers == AM_P_DUMB && am.page == AM_PG_PATCH && apt.kshow) {
+        am_draw_kview((d & AM_D_BODY) != 0);            /* (a PATCH knob turned: the whole screen, as the volume) */
+        if (d & AM_D_PADS)
+            am_draw_pads();
+        return;
+    }
+    if (am_kv_ok) {                                     /* the knob view gone (its time up, another page): all again */
+        am_kv_ok = 0;
+        d = AM_D_ALL;
+    }
     if ((d & AM_D_HEAD) || act != am_head_act)
         am_draw_head();
     if (am.pers == AM_P_MCU) {
