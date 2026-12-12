@@ -12,9 +12,11 @@ static int fails, checks;
 
 /* ---- the screen: a 240 x 240 RGB565 frame ---- */
 static uint16_t fb[240 * 240];
+static uint32_t lcd_px, lcd_fills;                      /* (what reaches the screen: pixels sent, areas filled) */
 static void lcd_sync(void) {}
 static void lcd_blit(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint16_t *px)
 {
+    lcd_px += w * h;
     for (uint32_t j = 0; j < h; j++)
         for (uint32_t i = 0; i < w; i++)
             if (x + i < 240 && y + j < 240) {
@@ -24,6 +26,8 @@ static void lcd_blit(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint1
 }
 static void lcd_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint16_t c)
 {
+    lcd_fills++;
+    lcd_px += w * h;
     for (uint32_t j = 0; j < h; j++)
         for (uint32_t i = 0; i < w; i++)
             if (x + i < 240 && y + j < 240)
@@ -4311,6 +4315,26 @@ int main(int argc, char **argv)
                 CHECK(am_ppo_full == f0 && am_ppo_live == l0 + 2);
                 memcpy(snap, &fb[67 * 240], sizeof snap);
                 dump("patch_knob_show_live");
+                {   /* what reaches the screen while the view shows: one detent only the cards' flag, the knob box and its
+                     * two sides (93 x 93 + 2 x 62 x 44 px), nothing cleared, no whole view; the DAW's feedback for a CC
+                     * (MIDI CTRL's K1, CC 20) or a pad's LED: nothing of the view drawn again (the header's MIDI-in dot
+                     * at most) */
+                    uint32_t d0, f1 = am_ppo_full, l1 = am_ppo_live;
+                    uint8_t cc[3] = {0xB0, 20, 99}, pn[3] = {0x99, 36, 100};
+                    turn(0, 1, 30);
+                    d0 = am.dirty;
+                    lcd_px = lcd_fills = 0;
+                    frame();
+                    CHECK(d0 == AM_D_CARDS && lcd_fills == 0 && lcd_px == 93u * 93u + 2u * 62u * 44u &&
+                          am_ppo_full == f1 && am_ppo_live == l1 + 1u);
+                    am_pers_rx_cable(cc, AM_CBL_MIDI);
+                    am_pers_rx_cable(pn, AM_CBL_MIDI);
+                    lcd_px = lcd_fills = 0;
+                    frame();
+                    CHECK(lcd_fills == 0 && lcd_px <= 240u * AM_HEAD_H && am_ppo_full == f1 && am_ppo_live == l1 + 1u);
+                    turn(0, -1, 30);
+                    frame();
+                }
                 redraw();                               /* (the whole screen again: the same pixels) */
                 CHECK(memcmp(snap, &fb[67 * 240], sizeof snap) == 0 && am_ppo_full == f0 + 1);
                 CHECK(fb[25 * 240 + 4] != T_BG && fb[46 * 240 + 4] != T_BG);   /* (the knob cards: drawn, not blank) */
