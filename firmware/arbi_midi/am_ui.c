@@ -1138,10 +1138,12 @@ typedef struct {
     char n[16];                                         /* the title, or (act) what it does; the map: the page's name */
 } am_ppshow_t;
 typedef struct {
-    uint8_t k, t, v, dir, enc, pos;                     /* (enc: an encoder, else the sides; pos: an endless needle) */
+    uint8_t k, t, enc, res;                             /* (enc: an encoder, else the arrows) */
     uint16_t col;
     char big[16], act[28];
+    uint8_t v, dir, pos, res2;                          /* what moves (live): a CC's value, the side, an endless needle */
 } am_ppov_t;
+static uint32_t am_ppo_full, am_ppo_live;               /* (the tests) whole views drawn, live parts drawn */
 static void am_big_text(int32_t x0, int32_t w, int32_t y, int32_t h, const char *s, uint32_t maxmag, uint16_t fg,
                         uint16_t bg);                   /* (below, with the volume view) */
 static am_card_t am_ppk_shown[8];
@@ -1268,34 +1270,111 @@ static void am_draw_pp_pads(uint32_t r, const am_ppshow_t *v)
     }
     cv_blit(0, (uint32_t)(AM_PPP_Y + AM_PPP_H * (int32_t)r));
 }
-/* a dial of radius r at (cx, cy): a 270 degree ring from the lower left, clockwise; v 0..127 lights it up to there,
- * or (endless) a short stretch round the needle; the needle and a cap. Drawn in 3 degree steps (a rotation in Q14,
- * no tables) */
-static void am_pp_dial(int32_t cx, int32_t cy, int32_t r, uint32_t v, int endless, uint16_t col)
+/* the BANNER metal knob of the knob cards (am_knob.c draw_knob_banner's knob: the 270 degree arc in the knob's colour,
+ * the ridged skirt, the brushed cap, the dark pointer) at any size: centre (cx, cy) and the arc's outer radius r in
+ * px, the rest in the card's proportions; ratio 0..1000 (the value; endless: the pointer, the arc lit round it only).
+ * Drawn per pixel, anti-aliased, on bg */
+static void am_pp_metal(int32_t cx, int32_t cy, int32_t r, int32_t ratio, int endless, uint16_t col, uint16_t bg)
 {
-    const int32_t C = 16362, S = 857;                   /* cos, sin 3 degrees (Q14) */
-    int32_t x = -11585, y = -11585, i, lit = (int32_t)(v > 127u ? 127u : v) * 90 / 127, px = 0, py = 0, nx = 0, ny = 0;
-    int32_t cr = r * 45 / 100;
-    for (i = 0; i <= 90; i++) {                         /* from 225 degrees (the lower left), clockwise */
-        int32_t sx = cx + x * r / 16384, sy = cy - y * r / 16384, d = i > lit ? i - lit : lit - i, t;
-        if (i)
-            cv_line_t(px, py, sx, sy, (endless ? d <= 6 : i <= lit) ? col : RGB(70, 70, 76), 8);
-        if (i == lit) {
-            nx = x;
-            ny = y;
+    const int32_t ro = r * 16, ri = ro * 304 / 400, rm = ro * 288 / 400, rc = ro * 200 / 400;
+    int32_t rr = ratio < 0 ? 0 : ratio > 1000 ? 1000 : ratio;
+    int32_t fill = endless ? -1 : rr * 4320 / 1000, pa = 135 + rr * 270 / 1000, pux, puy, x, y;
+    if (fill >= 0 && fill < 64)
+        fill = 64;                                      /* (above 0: 4 degrees at least, not a hairline) */
+    pux = bk_sin(pa + 90);
+    puy = bk_sin(pa);
+    for (y = cy - r - 1; y <= cy + r + 1; y++)
+        for (x = cx - r - 1; x <= cx + r + 1; x++) {
+            int32_t dx = (x - cx) * 16, dy = (y - cy) * 16, d2 = dx * dx + dy * dy, d, a, k, m;
+            uint16_t px = bg;
+            if (d2 > (ro + 8) * (ro + 8))
+                continue;
+            d = (int32_t)bk_isqrt((uint32_t)d2);
+            a = bk_atan(dx, dy);
+            k = bk_cov(ro, d) - bk_cov(ri, d);          /* the arc's ring */
+            if (k > 0) {
+                int32_t pos = (a - 2160 + 5760) % 5760; /* from its start, 135 degrees (lower left) */
+                if (pos <= 4320)
+                    px = ux_mix(px, (endless ? (pos >= (pa - 135) * 16 - 320 && pos <= (pa - 135) * 16 + 320)
+                                             : pos <= fill) ? col : RGB(0, 0, 0), k * 100 / 16);
+            }
+            if ((m = bk_cov(rm, d)) > 0) {              /* the knob */
+                int32_t g, lit = d ? -dy * 64 / d : 0, pd;
+                if (d > rc) {                           /* the skirt: ridges, lit from above */
+                    g = 52 + lit * 30 / 64 + (((a * 48 / 5760) & 1) ? (lit > 0 ? 18 : 6) : 0);
+                    if (d > rm - 24 * r / 25)
+                        g = g * 6 / 10;
+                } else {                                /* the cap: brushed, the cross-shaped sheen */
+                    int32_t q = d2 ? 2 * dx * dy / (d2 / 64 + 1) : 0;
+                    g = 150 + 70 * (q * q / 64) / 64 - 25 * d / rc;
+                    if (d > rc - 16 * r / 25)
+                        g = g * 3 / 4 + (dy < 0 ? 40 : 0);
+                }
+                g = g < 0 ? 0 : g > 245 ? 245 : g;
+                pd = (dx * puy - dy * pux) / 1024;      /* the pointer: its distance from the line, 1/16 px */
+                if (pd < 0)
+                    pd = -pd;
+                k = (dx * pux + dy * puy) / 1024;
+                if (k > rm * 15 / 100 && k < rm * 80 / 100 && pd < 29 * r / 25) {
+                    int32_t w0 = 13 * r / 25, w1 = 29 * r / 25;
+                    g = pd < w0 ? 10 : g * (pd - w0) / (w1 - w0) + 10 * (w1 - pd) / (w1 - w0);
+                }
+                px = ux_mix(px, RGB((uint32_t)g, (uint32_t)g, (uint32_t)(g + 6)), m * 100 / 16);
+            }
+            cv_pset(x, y, px);
         }
-        px = sx;
-        py = sy;
-        t = (x * C + y * S) >> 14;                      /* turned 3 degrees clockwise (on the screen) */
-        y = (y * C - x * S) >> 14;
-        x = t;
+}
+/* the big view's parts, in its own coordinates (240 x AM_PPO_H over the pads; ox, oy: where the canvas starts in
+ * them, so a part can be drawn alone in its own small canvas). Static (once a knob): the frame, K1, what it does,
+ * the title. Live (each detent): the knob, the two sides (a CC: its value left, "CC n" right; the others: CCW left,
+ * CW right, the side turned lit); the arrows view (ARROWS): the band of the two sides */
+#define AM_PPO_KX 120                                   /* the metal knob: its centre, the arc's outer radius */
+#define AM_PPO_KY 100
+#define AM_PPO_KR 44
+#define AM_PPO_SW 62                                    /* a side's box: 62 x 44, centred on the knob's height */
+#define AM_PPO_SH 44
+static void am_pp_ov_knob(const am_ppov_t *o, int32_t ox, int32_t oy)
+{
+    int endless = o->t != AM_KT_CC;
+    am_pp_metal(AM_PPO_KX - ox, AM_PPO_KY - oy, AM_PPO_KR, (int32_t)(endless ? o->pos : o->v) * 1000 / 127, endless,
+                o->col, T_SURF);
+}
+static void am_pp_ov_side(const am_ppov_t *o, int right, int32_t ox, int32_t oy)
+{
+    int32_t x0 = (right ? 240 - 8 - AM_PPO_SW : 8) - ox, yc = AM_PPO_KY - oy;
+    char n[8];
+    if (o->t == AM_KT_CC) {
+        if (!right) {                                   /* the value, large */
+            fmt_int(n, o->v);
+            am_big_text(x0, AM_PPO_SW, yc - 10, 22, n, 2, RGB(250, 250, 250), T_SURF);
+        } else {                                        /* its CC */
+            cv_text_in(x0, yc - 14 - AF_S_CAP_Y, AM_PPO_SW, &AF_S, "CC", T_MID, T_SURF);
+            str_cpy(n, o->act + 3, sizeof n);           /* ("CC 30": the number) */
+            cv_text_in(x0, yc + 2 - AF_M_CAP_Y, AM_PPO_SW, &AF_M, n, o->col, T_SURF);
+        }
+        return;
     }
-    cv_rrect(cx - cr, cy - cr, 2 * cr, 2 * cr, -cr, RGB(40, 40, 44), T_SURF);
-    cv_line_t(cx + nx * (cr + 1) / 16384, cy - ny * (cr + 1) / 16384, cx + nx * (r - 3) / 16384, cy - ny * (r - 3) / 16384,
-              RGB(250, 250, 250), 4);
+    {                                                   /* the side turned, lit */
+        int on = right ? o->dir == 1u : o->dir == 2u;
+        uint16_t c = on ? o->col : T_DIM;
+        am_mk_tri(right ? x0 + AM_PPO_SW - 14 : x0 + 6, yc - 8, 16, right, c);
+        cv_text_in(right ? x0 : x0 + 10, yc - AF_M_CAP_H / 2 - AF_M_CAP_Y, AM_PPO_SW - 10, &AF_M, right ? "CW" : "CCW", c,
+                   T_SURF);
+    }
+}
+static void am_pp_ov_arrows(const am_ppov_t *o, int32_t ox, int32_t oy)   /* ARROWS: the band, y 104 .. 135 */
+{
+    uint16_t lb = o->dir == 2u ? o->col : T_BG, rb = o->dir == 1u ? o->col : T_BG;
+    uint16_t lt = o->dir == 2u ? RGB(0, 0, 0) : T_MID, rt = o->dir == 1u ? RGB(0, 0, 0) : T_MID;
+    cv_rrect(22 - ox, 104 - oy, 94, 32, -6, lb, T_SURF);
+    cv_rrect(124 - ox, 104 - oy, 94, 32, -6, rb, T_SURF);
+    am_mk_tri(32 - ox, 112 - oy, 16, 0, lt);
+    am_mk_tri(200 - ox, 112 - oy, 16, 1, rt);
+    cv_text(48 - ox, 104 - oy + CAP_IN(S, 32), &AF_S, "CCW", lt);
+    cv_text_r(194 - ox, 104 - oy + CAP_IN(S, 32), &AF_S, "CW", rt, rb);
 }
 static const am_ppov_t *am_ppo;
-static void am_pp_ov_paint(void)                        /* the big knob view, 240 x AM_PPO_H (cv_oy: which half) */
+static void am_pp_ov_paint(void)                        /* the whole big view, 240 x AM_PPO_H (cv_oy: which half) */
 {
     const am_ppov_t *o = am_ppo;
     char l[3];
@@ -1310,29 +1389,36 @@ static void am_pp_ov_paint(void)                        /* the big knob view, 24
         text_fit(t, sizeof t, o->act, &AF_S, 180);
         cv_text_r(226, 14 - AF_S_CAP_Y, &AF_S, t, T_MID, T_SURF);
     }
-    if (o->t && o->enc) {                               /* an encoder: the title over a dial */
-        char n[6];
-        am_big_text(12, 216, 30, 26, o->big, 2, o->col, T_SURF);
-        am_pp_dial(120, 102, 40, o->t == AM_KT_CC ? o->v : o->pos, o->t != AM_KT_CC, o->col);
-        if (o->t == AM_KT_CC)
-            fmt_int(n, o->v);
-        else
-            str_cpy(n, o->dir == 1u ? "CW" : "CCW", sizeof n);
-        cv_text_in(102, 102 - (o->t == AM_KT_CC ? AF_M_CAP_H : AF_S_CAP_H) / 2 -
-                           (o->t == AM_KT_CC ? AF_M_CAP_Y : AF_S_CAP_Y), 36,
-                   o->t == AM_KT_CC ? &AF_M : &AF_S, n, RGB(250, 250, 250), RGB(40, 40, 44));
+    if (o->t && o->enc) {                               /* an encoder: the title over the metal knob, the sides */
+        am_big_text(12, 216, 26, 22, o->big, 2, o->col, T_SURF);
+        am_pp_ov_knob(o, 0, 0);
+        am_pp_ov_side(o, 0, 0, 0);
+        am_pp_ov_side(o, 1, 0, 0);
         return;
     }
     am_big_text(12, 216, 50, 44, o->big, 3, o->t ? o->col : T_DIM, T_SURF);
-    if (o->t) {                                         /* the side turned: CCW on the left, CW on the right */
-        uint16_t lb = o->dir == 2u ? o->col : T_BG, rb = o->dir == 1u ? o->col : T_BG;
-        uint16_t lt = o->dir == 2u ? RGB(0, 0, 0) : T_MID, rt = o->dir == 1u ? RGB(0, 0, 0) : T_MID;
-        cv_rrect(22, 104, 94, 32, -6, lb, T_SURF);
-        cv_rrect(124, 104, 94, 32, -6, rb, T_SURF);
-        am_mk_tri(32, 112, 16, 0, lt);
-        am_mk_tri(200, 112, 16, 1, rt);
-        cv_text(48, 104 + CAP_IN(S, 32), &AF_S, "CCW", lt);
-        cv_text_r(194, 104 + CAP_IN(S, 32), &AF_S, "CW", rt, rb);
+    if (o->t)
+        am_pp_ov_arrows(o, 0, 0);
+}
+static void am_pp_ov_live(const am_ppov_t *o)           /* each detent: only the parts that move, each its own canvas */
+{
+    cv_oy = 0;
+    if (o->t && o->enc) {
+        int32_t kx = AM_PPO_KX - AM_PPO_KR - 2, ky = AM_PPO_KY - AM_PPO_KR - 2, kw = 2 * AM_PPO_KR + 5;
+        int32_t sy = AM_PPO_KY - AM_PPO_SH / 2;
+        cv_begin((uint32_t)kw, (uint32_t)kw, T_SURF);
+        am_pp_ov_knob(o, kx, ky);
+        cv_blit((uint32_t)kx, (uint32_t)(AM_PPP_Y + ky));
+        cv_begin(AM_PPO_SW, AM_PPO_SH, T_SURF);
+        am_pp_ov_side(o, 0, 8, sy);
+        cv_blit(8, (uint32_t)(AM_PPP_Y + sy));
+        cv_begin(AM_PPO_SW, AM_PPO_SH, T_SURF);
+        am_pp_ov_side(o, 1, 240 - 8 - AM_PPO_SW, sy);
+        cv_blit(240 - 8 - AM_PPO_SW, (uint32_t)(AM_PPP_Y + sy));
+    } else if (o->t) {
+        cv_begin(200, 34, T_SURF);
+        am_pp_ov_arrows(o, 20, 103);
+        cv_blit(20, AM_PPP_Y + 103);
     }
 }
 static void am_draw_patch(int all)
@@ -1340,13 +1426,10 @@ static void am_draw_patch(int all)
     am_card_t now[8];
     uint32_t r, i;
     am_pp_cards(now);
-    /*
-     * If the takeover view is active, skip the normal knob-card redraw
-     * entirely. The big view will be drawn below; the knob cards remain
-     * from the previous frame and should not be repainted so long as the
-     * takeover is active. This is the primary flicker fix.
-     */
-    if (!apt.kshow) {
+    /* While a knob's big view shows, the knob cards are not drawn again on each detent (the turned knob's card
+     * changes every time: less on the screen, no flicker); a whole redraw (all, or the cards not on the screen
+     * yet) still draws them, so they are never left blank. When the view goes they catch up (only what changed) */
+    if (!apt.kshow || all || (am_pp_shown_ok & 3u) != 3u) {
         for (r = 0; r < 2u; r++) {
             int same = !all && ((am_pp_shown_ok >> r) & 1u);
             for (i = r * 4u; same && i < r * 4u + 4u; i++)
@@ -1370,8 +1453,9 @@ static void am_draw_patch(int all)
          *   - knob identifier (K1..K8)
          * Do not redraw merely because an unrelated dirty flag is set.
          */
-        if (all || !((am_pp_shown_ok >> 6) & 1u) || memcmp(&o, &am_ppo_shown, sizeof o)) {
-            am_ppo = &o;
+        uint32_t sk = (uint32_t)((const uint8_t *)&o.v - (const uint8_t *)&o);   /* (the static part's size) */
+        if (all || !((am_pp_shown_ok >> 6) & 1u) || memcmp(&o, &am_ppo_shown, sk)) {
+            am_ppo = &o;                                /* another knob (or the first): the whole view */
             cv_begin(240, 120, T_BG);
             cv_oy = 0;
             am_pp_ov_paint();
@@ -1381,11 +1465,17 @@ static void am_draw_patch(int all)
             am_pp_ov_paint();
             cv_blit(0, AM_PPP_Y + 120);
             cv_oy = 0;
-            am_ppo_shown = o;
-            /* Bit 6 persists while takeover is active; it will be cleared
-             * when apt.kshow becomes 0 (below). */
-            am_pp_shown_ok = (uint8_t)((am_pp_shown_ok & 3u) | 0x40u);
+            am_ppo_full++;
+        } else if (memcmp(&o.v, &am_ppo_shown.v, sizeof o - sk)) {
+            am_pp_ov_live(&o);                          /* the same knob turned: only the knob and its sides */
+            am_ppo_live++;
+        } else {
+            return;
         }
+        am_ppo_shown = o;
+        /* Bit 6 persists while takeover is active; it will be cleared
+         * when apt.kshow becomes 0 (below). */
+        am_pp_shown_ok = (uint8_t)((am_pp_shown_ok & 3u) | 0x40u);
         return;
     }
     /* No takeover active: clear the takeover-pending bit and redraw pads. */

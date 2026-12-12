@@ -1668,7 +1668,7 @@ int main(int argc, char **argv)
     CHECK(amm.cctaps == 34 && amm.ccn == 0 && !amm.cckey && HQ(HQN() - 2u)[1] == 2 && HQ(HQN() - 1u)[1] == 0);
     frame();
     dump("mouse_volume_nohelper");
-    /* the view: open while moving, closed exactly AM_VOL_SHOW_MS (350) after the last move; a wobble does not hold it */
+    /* the view: open while moving, closed exactly AM_VOL_SHOW_MS (1000) after the last move; a wobble does not hold it */
     {
         uint32_t t0;
         for (int k = 0; k < 10; k++) {                  /* moving every 100 ms for a second: open throughout */
@@ -1681,13 +1681,13 @@ int main(int argc, char **argv)
         fm1_ms += 100; ev(AM_EV_FADER, 3, 45);          /* a wobble (1 step back, 1 on) inside the jitter window: let */
         fm1_ms += 40; ev(AM_EV_FADER, 3, 46);           /* through (the level), but not holding the view */
         CHECK(amm.vshow_ms == t0);
-        while (amm.vshow && fm1_ms - t0 < 1000u) {
+        while (amm.vshow && fm1_ms - t0 < 3000u) {
             fm1_ms += 1;
             am_pers_poll();
-            if (fm1_ms - t0 == 349u)
+            if (fm1_ms - t0 == AM_VOL_SHOW_MS - 1u)
                 CHECK(amm.vshow == 1);
         }
-        CHECK(!amm.vshow && fm1_ms - t0 == 350u && am.dirty == AM_D_ALL);
+        CHECK(!amm.vshow && fm1_ms - t0 == AM_VOL_SHOW_MS && am.dirty == AM_D_ALL);
     }
     /* the helper: the levels told; F4 picks up at 42 % (crossing it), then sets; its echoes are not outside changes */
     am_hq_r = am_hq_w;
@@ -1713,7 +1713,16 @@ int main(int argc, char **argv)
     dump("mouse_volume");
     HELPER(AM_VH_VOL, 0, 45, 0);                        /* (an echo of an earlier setting) */
     CHECK((amm.vpick & 1u) && amm.vol[0] == 47);
-    run_ms(500);
+    am_vq_r = am_vq_w;                                  /* a level to the helper at most every AM_VOL_SET_MS, the last */
+    ev(AM_EV_FADER, 3, 70);                             /* always: two moves at once, nothing yet; then 63 % */
+    am_pers_poll();
+    ev(AM_EV_FADER, 3, 80);
+    am_pers_poll();
+    CHECK(VQN() == 0 && amm.vwant[0] == 63);
+    fm1_ms += AM_VOL_SET_MS;
+    am_pers_poll();
+    CHECK(VQN() == 1 && VQ(0)[0] == AM_VH_VOL_SET && VQ(0)[3] == 63 && amm.vwant[0] == 0xFF);
+    run_ms(AM_VOL_SHOW_MS + 50u);
     CHECK(!amm.vshow);
     HELPER(AM_VH_VOL, 0, 30, 0);                        /* changed in the Windows mixer: pick up again */
     CHECK(!(amm.vpick & 1u) && amm.vol[0] == 30);
@@ -4283,9 +4292,34 @@ int main(int argc, char **argv)
                 dump("patch_knob_show_enc");
             }
             apt.pg[0].knob[3].cp &= (uint8_t)~AM_KV_ENC;
-            turn(0, -1, 100);                           /* (back to K1, 3) */
-            run_ms(450);
-            CHECK(apt.kshow == 1);
+            /* no flicker: the same knob turned again draws only its live parts (the metal knob, its sides), never the
+             * whole view; nothing changed: nothing drawn; another knob: the whole view once. What the live parts draw
+             * is what a whole redraw draws */
+            {
+                static uint16_t snap[152 * 240];
+                uint32_t f0, l0;
+                turn(0, -1, 100);                       /* (back to K1, 3: another knob, the whole view) */
+                frame();
+                f0 = am_ppo_full;
+                l0 = am_ppo_live;
+                turn(0, 1, 30);
+                frame();
+                turn(0, 1, 30);
+                frame();
+                CHECK(am_ppo_full == f0 && am_ppo_live == l0 + 2 && apt.kv[0][0] == 5);
+                frame();
+                CHECK(am_ppo_full == f0 && am_ppo_live == l0 + 2);
+                memcpy(snap, &fb[67 * 240], sizeof snap);
+                dump("patch_knob_show_live");
+                redraw();                               /* (the whole screen again: the same pixels) */
+                CHECK(memcmp(snap, &fb[67 * 240], sizeof snap) == 0 && am_ppo_full == f0 + 1);
+                CHECK(fb[25 * 240 + 4] != T_BG && fb[46 * 240 + 4] != T_BG);   /* (the knob cards: drawn, not blank) */
+                turn(1, 1, 30);                         /* K2: the whole view, once */
+                frame();
+                CHECK(am_ppo_full == f0 + 2 && apt.kshow == 2);
+            }
+            run_ms(AM_PP_SHOW_MS - 50u);                /* (1200 ms after the last turn) */
+            CHECK(apt.kshow == 2);
             run_ms(100);
             frame();
             CHECK(!apt.kshow && PPI(5) == T_SURF && PPE(5) == RGB(120, 120, 124));

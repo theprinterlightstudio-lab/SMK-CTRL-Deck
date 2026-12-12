@@ -41,7 +41,7 @@
 #define AM_PP_RUNS 4u                                   /* multi-actions running at once */
 #define AM_PP_HOLD_MS 400u                              /* PATCH held this long: the map stays, the release does not
                                                          * step */
-#define AM_PP_SHOW_MS 500u                              /* a knob turned: its big view stays so long after the last turn */
+#define AM_PP_SHOW_MS 1200u                             /* a knob turned: its big view stays so long after the last turn */
 #define AM_PP_TYPE_MS 20u                               /* a sequence's typed character / shortcut tap: the next step not
                                                          * sooner (typed as a hand would: no letter lost) */
 enum { AM_PPR_PAGES = 1, AM_PPR_POOL = 2 };

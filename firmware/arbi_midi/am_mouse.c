@@ -391,7 +391,9 @@ static void am_mouse_pad_clear(uint32_t p)
  * more, so the ends reach 0 / 100); fader 3 does nothing (no standard HID usage for an input level). The fader's own
  * MIDI CC is not sent. Moving either takes the whole screen (am_ui.c) until AM_VOL_SHOW_MS without a move. */
 #define AM_VOL_STEPS 50u
-#define AM_VOL_SHOW_MS 350u
+#define AM_VOL_SHOW_MS 1000u                            /* (350 before: a slow move with pauses flipped the view and
+                                                         * the Mouse page, each a whole-screen redraw) */
+#define AM_VOL_SET_MS 20u                               /* a level to the helper at most this often (the last always) */
 #define AM_VOL_ECHO_MS 400u                             /* after a VOL_SET: the helper's VOL echoes, not outside */
 static uint32_t am_mouse_vol_pct(uint32_t pos) { return (pos * 100u + 63u) / 127u; }
 static void am_mouse_vol_enter(void)                    /* Mouse Mode entered: the levels asked for, takeover again */
@@ -479,7 +481,8 @@ static void am_mouse_vol_poll(void)
 {
     uint32_t w;
     for (w = 0; w < 2u; w++)
-        if (amm.vwant[w] != 0xFFu && amm.linked && am_mouse_vh(AM_VH_VOL_SET, w, amm.vwant[w])) {
+        if (amm.vwant[w] != 0xFFu && amm.linked && fm1_ms - amm.vset_ms[w] >= AM_VOL_SET_MS &&
+            am_mouse_vh(AM_VH_VOL_SET, w, amm.vwant[w])) {
             amm.vwant[w] = 0xFF;
             amm.vset_ms[w] = fm1_ms;
         }
