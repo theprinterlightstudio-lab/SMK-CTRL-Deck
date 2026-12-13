@@ -1206,9 +1206,11 @@ namespace ArbiMouseHelper
                             else { PKnob q = b.Knob[f.PPage, i]; title = q.Title; does = q.Tile(); col = q.Col; t = q.T; }
                             Color c = col > 0 ? PAD_RGB[col - 1] : k == 0 ? PAD_RGB[i] : PAD_RGB[f.PPage & 15];
                             using (SolidBrush br = new SolidBrush(t != 0 ? Color.FromArgb(70, c) : KEY)) g.FillRectangle(br, r);
-                            if (k == 1) {
-                                using (Pen p = new Pen(t != 0 ? c : LINE, 3)) g.DrawEllipse(p, r.X + 22, r.Y + 18, 26, 26);
-                                using (Pen p = new Pen(t != 0 ? Color.White : LINE, 2)) g.DrawLine(p, r.X + 35, r.Y + 20, r.X + 35, r.Y + 30);
+                            if (k == 1) {                                  // the SMK's metal knob (SmkKnob): a CC at its start,
+                                Color cell = t != 0 ? Color.FromArgb(BG.R + (c.R - BG.R) * 70 / 255, BG.G + (c.G - BG.G) * 70 / 255,
+                                                                     BG.B + (c.B - BG.B) * 70 / 255) : KEY;   // the rest endless
+                                Bitmap kb = SmkKnob.Get(19, 0, t != PP.KT_CC, t != 0 ? SmkKnob.COL[i & 3] : SmkKnob.DIM, cell);
+                                g.DrawImage(kb, r.X + r.Width / 2 - kb.Width / 2, r.Y + 25 - kb.Height / 2, kb.Width, kb.Height);
                             } else if (t != 0) {
                                 using (SolidBrush br = new SolidBrush(c)) g.FillRectangle(br, r.X, r.Y, r.Width, 5);
                             }
@@ -1317,6 +1319,82 @@ namespace ArbiMouseHelper
             case Keys.VolumeDown: return 0x81;
             }
             return 0;
+        }
+    }
+}
+
+namespace ArbiMouseHelper
+{
+    // the SMK's BANNER metal knob (firmware/arbi_midi/am_knob.c draw_knob_banner: the 270 degree arc in the knob's colour,
+    // the track black, the ridged skirt lit from above, the brushed cap with its cross-shaped sheen, the dark pointer),
+    // the same maths per pixel at any size: the PATCH tab's knobs look as on the SMK. Kept once drawn (Get)
+    static class SmkKnob
+    {
+        // the arcs' colours (am_knob.c BK_COL): K1 / K5 red, K2 / K6 orange, K3 / K7 green, K4 / K8 blue; an empty knob grey
+        public static readonly Color[] COL = { Color.FromArgb(255, 30, 30), Color.FromArgb(255, 150, 0), Color.FromArgb(40, 230, 80),
+                                               Color.FromArgb(0, 180, 255) };
+        public static readonly Color DIM = Color.FromArgb(110, 110, 116);
+        static readonly Dictionary<string, Bitmap> made = new Dictionary<string, Bitmap>();
+        static double Cov(double edge, double d, double s)       // how much of a pixel at d (1/16 SMK px) is inside edge
+        {
+            double v = (edge - d) * s / 16 + 0.5;
+            return v < 0 ? 0 : v > 1 ? 1 : v;
+        }
+        static Color Mix(Color a, Color b, double k)
+        {
+            return Color.FromArgb((int)(a.R + (b.R - a.R) * k + 0.5), (int)(a.G + (b.G - a.G) * k + 0.5), (int)(a.B + (b.B - a.B) * k + 0.5));
+        }
+        public static Bitmap Get(double rOut, int ratio, bool endless, Color kc, Color bg)
+        {
+            string key = rOut + "/" + ratio + "/" + endless + "/" + kc.ToArgb() + "/" + bg.ToArgb();
+            Bitmap b;
+            if (!made.TryGetValue(key, out b)) made[key] = b = Make(rOut, ratio, endless, kc, bg);
+            return b;
+        }
+        // rOut: the arc's outer radius in px (the SMK's: 25); ratio 0..1000 the value (-1: none; nothing lit at 0);
+        // endless: the arc lit only round the pointer (+-20 degrees), the pointer the needle
+        public static Bitmap Make(double rOut, int ratio, bool endless, Color kc, Color bg)
+        {
+            int n = (int)Math.Ceiling(2 * rOut) + 4;
+            double c0 = n / 2.0, s = rOut / 25.0;
+            int r0 = ratio < 0 ? 0 : Math.Min(ratio, 1000);
+            int fill = ratio <= 0 ? -1 : r0 * 4320 / 1000;             // the arc's lit part, degrees x 16
+            if (fill >= 0 && fill < 64) fill = 64;                     // (above 0: 4 degrees at least)
+            double pa = 135 + r0 * 270 / 1000.0, pc = (pa - 135) * 16;    // the pointer, degrees (135: the lower left)
+            double pux = Math.Cos(pa * Math.PI / 180), puy = Math.Sin(pa * Math.PI / 180);
+            Bitmap bm = new Bitmap(n, n);
+            for (int y = 0; y < n; y++)
+                for (int x = 0; x < n; x++) {
+                    double dx = (x + 0.5 - c0) / s * 16, dy = (y + 0.5 - c0) / s * 16, d2 = dx * dx + dy * dy, d = Math.Sqrt(d2);
+                    Color px = bg;
+                    double a = Math.Atan2(dy, dx) * 180 / Math.PI * 16;   // clockwise from +x (y down), degrees x 16
+                    if (a < 0) a += 5760;
+                    double k = Cov(400, d, s) - Cov(304, d, s);           // the arc's ring: 25 .. 19 px
+                    if (k > 0) {
+                        double pos = (a - 2160 + 5760) % 5760;            // from its start, 135 degrees
+                        if (pos <= 4320)
+                            px = Mix(px, (endless ? pos >= pc - 320 && pos <= pc + 320 : pos <= fill) ? kc : Color.Black, k);
+                    }
+                    double m = Cov(288, d, s);                            // the knob: 18 px, its cap 12.5
+                    if (m > 0) {
+                        double g, lit = d > 0 ? -dy * 64 / d : 0;
+                        if (d > 200) {                                    // the skirt: ridges, lit from above
+                            g = 52 + lit * 30 / 64 + ((((int)(a * 48 / 5760)) & 1) != 0 ? (lit > 0 ? 18 : 6) : 0);
+                            if (d > 288 - 24) g = g * 6 / 10;
+                        } else {                                          // the cap: brushed, the cross-shaped sheen
+                            double q = d2 > 0 ? 2 * dx * dy / (d2 / 64 + 1) : 0;
+                            g = 150 + 70 * (q * q / 64) / 64 - 25 * d / 200;
+                            if (d > 200 - 16) g = g * 3 / 4 + (dy < 0 ? 40 : 0);
+                        }
+                        g = g < 0 ? 0 : g > 245 ? 245 : g;
+                        double pd = Math.Abs(dx * puy - dy * pux), along = dx * pux + dy * puy;   // the pointer
+                        if (along > 288 * 0.15 && along < 288 * 0.8 && pd < 29)
+                            g = g * (pd < 13 ? 0 : pd - 13) / 16 + (pd < 13 ? 10 : 10 * (29 - pd) / 16);
+                        px = Mix(px, Color.FromArgb((int)g, (int)g, Math.Min(255, (int)g + 6)), m);
+                    }
+                    bm.SetPixel(x, y, px);
+                }
+            return bm;
         }
     }
 }

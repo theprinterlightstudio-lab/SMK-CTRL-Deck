@@ -6470,6 +6470,15 @@ namespace ArbiMouseHelper
                         Check(sk == PP.SK_PAD && si == 21, "PATCH: SELECT_UP a PATCH pad (page 2 pad 6)");
                         rh.Handle(Proto.Msg(Proto.SELECT_UP, 1, PP.SK_SHOWN, 8, 3));
                         Check(sk == PP.SK_SHOWN && si == (8 | 3 << 8), "SELECT_UP 8: the page the SMK shows (PATCH 4)");
+                        {   // the PATCH tab's knob, as the SMK's: an endless one lit round its pointer at the start (lower left: 145 degrees),
+                            // the track black, the gap at the bottom the card, the cap grey metal
+                            Bitmap kb = SmkKnob.Make(25, 0, true, SmkKnob.COL[0], Color.FromArgb(40, 40, 40));
+                            int n = kb.Width, c0 = n / 2;
+                            Color start = kb.GetPixel(c0 - 18, c0 + 12), top = kb.GetPixel(c0, c0 - 22), gap = kb.GetPixel(c0, c0 + 22),
+                                  cap = kb.GetPixel(c0 - 5, c0 - 5);
+                            Check(start.R > 200 && start.G < 80 && top.R < 20 && top.G < 20 && gap.R == 40 && gap.G == 40 &&
+                                  Math.Abs(cap.R - cap.G) < 4 && cap.R > 100, "PATCH: the knob drawn as the SMK's (arc, track, gap, metal cap)");
+                        }
                         Check(EditorForm.TabForSmkPage(0) == EditorForm.TAB_MIDI && EditorForm.TabForSmkPage(1) == EditorForm.TAB_MIDI &&
                               EditorForm.TabForSmkPage(2) == EditorForm.TAB_GLOBAL && EditorForm.TabForSmkPage(4) == EditorForm.TAB_PADS &&
                               EditorForm.TabForSmkPage(5) == EditorForm.TAB_PADS && EditorForm.TabForSmkPage(6) == EditorForm.TAB_FX &&
