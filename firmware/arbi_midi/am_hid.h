@@ -313,6 +313,11 @@ static void am_hid_reset(void);
  *                                             link-up, after titles): the helper sends its titles again when the CRC
  *                                             differs; AM_VH_PP_RUN page pad app: open the app (pad 255: a step's app)
  *                  AM_VH_SELECT_UP kind 5 page * 16 + pad, 6 page * 8 + knob, 7 the page: used on the SMK
+ *                  AM_VH_SELECT_UP 8 page sub   the page the SMK shows (MIDI CTRL; am_personality.c AM_PG_*: 0 KNOBS,
+ *                                             1 FADERS, 2 GLOBAL, 3 a control's CONFIG, 4 MOUSE, 5 its PADS, 6 FX,
+ *                                             7 KEYS, 8 PATCH; sub: the knob / fader bank, the FX page, the PATCH
+ *                                             page, else 0): when it changes and when the editor opens; the editor
+ *                                             shows the same tab
  *                  AM_VH_PP_SPOT_UP spot run: a sequence's SPOT: where is that window spot now? (run | 0x80: a drag
  *                                             knob's, run & 7 the knob)
  *                  AM_VH_PP_KSAVE_UP page knob: SEQ REC held + a drag knob: the pointer saved as its spot

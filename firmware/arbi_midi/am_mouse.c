@@ -113,6 +113,7 @@ static struct {
     uint8_t beh_up;                                     /* after link-up: the FX behaviours to the helper (FX_BEHS_UP) */
     uint8_t editor;                                     /* the editor is open (a SELECT came; kind 254: closed) */
     uint32_t sel_ups;                                   /* SELECT_UP sent (the tests) */
+    uint16_t page_up;                                   /* the page told to the open editor (page << 8 | sub) + 1; 0 none */
     uint8_t hsel_ctl;                                   /* a MIDI CTRL control + 1 framed (0..31 knobs, 32..47 faders) */
     uint8_t ctl_on;                                     /* the helper asked (CTRL_GET): controls changed here go up */
     uint8_t ctl_up[6], glob_up;                         /* .. the controls (bit each) / the global settings to send */
@@ -127,6 +128,7 @@ static void am_mouse_sel_up(uint32_t kind, uint32_t idx);
 static void am_ctl_in(const uint8_t *m);               /* (am_personality.c: the MIDI CTRL controls, the globals) */
 static void am_glob_in(const uint8_t *m);
 static void am_ctl_upload(void);
+static void am_page_upload(void);                      /* (am_patch.c: the page shown, to the editor) */
 static void am_kb_in(const uint8_t *m);
 static uint32_t am_mouse_rel_ms(void) { return 10u * amm.rel10; }
 static void am_mouse_say(const char *s, uint32_t pad1)
@@ -904,6 +906,7 @@ static void am_mouse_poll(void)
     if (amm.linked && amm.beh_up && am_vq_w - am_vq_r < AM_VQ / 2u && am_vh_send(AM_VH_FX_BEHS_UP, amm.fx_beh, 32))
         amm.beh_up = 0;
     am_ctl_upload();                                    /* the MIDI CTRL controls changed here / asked for */
+    am_page_upload();                                   /* the page shown here: the editor shows the same */
     if (amm.tt_ms && (int32_t)(fm1_ms - amm.tt_ms) >= 1000) {   /* a title changed: kept (its own record) */
         amm.tt_ms = 0;
         am_titles_save();

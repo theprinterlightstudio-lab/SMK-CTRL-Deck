@@ -2342,6 +2342,47 @@ int main(int argc, char **argv)
         CHECK(am.page == AM_PG_FADERS && am.fbank == 1 && amm.hsel_ctl == 38);
         redraw();
         dump("fader_select_from_helper");
+        /* the page shown here: the open editor follows (SELECT_UP 8 page sub), once a change; the editor closed:
+         * nothing; opened again: the page at once */
+        {
+#define PGUPS(pg, sb, n)                                                                                                \
+    do {                                                                                                               \
+        uint32_t k_, c_ = 0, ok_ = 1;                                                                                  \
+        for (k_ = 0; k_ < VQN(); k_++)                                                                                 \
+            if (VQ(k_)[0] == AM_VH_SELECT_UP && VQ(k_)[2] == 8) {                                                      \
+                c_++;                                                                                                  \
+                ok_ &= VQ(k_)[3] == (pg) && VQ(k_)[4] == (sb);                                                         \
+            }                                                                                                          \
+        CHECK(c_ == (n) && ok_);                                                                                       \
+        am_vq_r = am_vq_w;                                                                                             \
+    } while (0)
+            uint8_t kb0 = am.kbank, pp0 = apt.page;
+            am_vq_r = am_vq_w;
+            amm.page_up = 0;                            /* (as if the editor had just opened) */
+            am_pers_poll();
+            PGUPS(AM_PG_FADERS, 1, 1u);
+            am_pers_poll();
+            PGUPS(0, 0, 0u);
+            am_page_to(AM_PG_PATCH);
+            apt.page = 3;
+            am_pers_poll();
+            PGUPS(AM_PG_PATCH, 3, 1u);
+            HELPER(AM_VH_SELECT, 254, 0, 0);            /* the editor closed */
+            am_page_to(AM_PG_GLOBAL);
+            am_pers_poll();
+            CHECK(!amm.editor);
+            PGUPS(0, 0, 0u);
+            HELPER(AM_VH_SELECT, 255, 0, 0);            /* opened again: the page now */
+            CHECK(amm.editor);
+            PGUPS(AM_PG_GLOBAL, 0, 1u);
+            am_page_to(AM_PG_KNOBS);
+            am.kbank = 2;
+            am_pers_poll();
+            PGUPS(AM_PG_KNOBS, 2, 1u);
+            am.kbank = kb0;
+            apt.page = pp0;
+#undef PGUPS
+        }
         /* used here: selected there, once */
         am_page_to(AM_PG_KNOBS);
         am_vq_r = am_vq_w;

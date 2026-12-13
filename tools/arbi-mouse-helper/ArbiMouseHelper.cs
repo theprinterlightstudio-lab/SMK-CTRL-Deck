@@ -2315,6 +2315,8 @@ namespace ArbiMouseHelper
                     SmkSelected(m[2], m[3]);
                 else if (SmkSelected != null && m[2] >= PP.SK_PAD && m[2] <= PP.SK_PAGE)
                     SmkSelected(m[2], m[3] | m[4] << 8);
+                else if (SmkSelected != null && m[2] == PP.SK_SHOWN)   // (the page the SMK shows: page | sub << 8)
+                    SmkSelected(m[2], m[3] | m[4] << 8);
                 break;
             case Proto.CTRL_UP:
                 CtrlUp(m);
@@ -4035,8 +4037,38 @@ namespace ArbiMouseHelper
             } else if (kind >= PP.SK_PAD && kind <= PP.SK_PAGE) {
                 PatchFromSmk(kind, i);                         // (stage 2p)
                 return;
+            } else if (kind == PP.SK_SHOWN) {
+                PageFromSmk(i & 0xFF, i >> 8);
+                return;
             }
             status.Text = "From the SMK: " + KeyName(kind, i);
+        }
+        // the SMK's pages (am_personality.c AM_PG_*): 0 KNOBS, 1 FADERS, 2 GLOBAL, 3 a control's CONFIG, 4 MOUSE, 5 its
+        // PADS, 6 FX, 7 KEYS, 8 PATCH; the tab that shows each (-1: none)
+        public static readonly string[] SMK_PAGES = { "KNOBS", "FADERS", "GLOBAL", "CONFIG", "MOUSE", "MOUSE PADS", "FX", "KEYS", "PATCH" };
+        public static int TabForSmkPage(int pg)
+        {
+            switch (pg) {
+            case 0: case 1: case 3: return TAB_MIDI;
+            case 2: return TAB_GLOBAL;
+            case 4: case 5: return TAB_PADS;
+            case 6: return TAB_FX;
+            case 7: return TAB_KEYS;
+            case 8: return TAB_PATCH;
+            default: return -1;
+            }
+        }
+        // SELECT_UP 8: the page the SMK shows: the same tab, and its bank, FX page or PATCH page
+        void PageFromSmk(int pg, int sub)
+        {
+            int t = TabForSmkPage(pg);
+            if (t < 0) return;
+            if (Tab != t) SetTab(t);
+            if (pg == 0 || pg == 1) ShowBank(pg == 1, sub);
+            else if (pg == 6) ShowPage(sub, false);
+            else if (pg == 8) PShowPage(sub);
+            status.Text = "SMK: " + SMK_PAGES[pg] + (pg == 0 || pg == 1 ? " BANK " + (char)('A' + (sub & 3)) :
+                                                     pg == 6 || pg == 8 ? " " + ((sub & 15) + 1) : "");
         }
         public static string KeyName(int kind, int i)
         {
@@ -6436,6 +6468,13 @@ namespace ArbiMouseHelper
                         rh.SmkSelected = delegate(int kind, int i) { sk = kind; si = i; };
                         rh.Handle(Proto.Msg(Proto.SELECT_UP, 1, PP.SK_PAD, 21));
                         Check(sk == PP.SK_PAD && si == 21, "PATCH: SELECT_UP a PATCH pad (page 2 pad 6)");
+                        rh.Handle(Proto.Msg(Proto.SELECT_UP, 1, PP.SK_SHOWN, 8, 3));
+                        Check(sk == PP.SK_SHOWN && si == (8 | 3 << 8), "SELECT_UP 8: the page the SMK shows (PATCH 4)");
+                        Check(EditorForm.TabForSmkPage(0) == EditorForm.TAB_MIDI && EditorForm.TabForSmkPage(1) == EditorForm.TAB_MIDI &&
+                              EditorForm.TabForSmkPage(2) == EditorForm.TAB_GLOBAL && EditorForm.TabForSmkPage(4) == EditorForm.TAB_PADS &&
+                              EditorForm.TabForSmkPage(5) == EditorForm.TAB_PADS && EditorForm.TabForSmkPage(6) == EditorForm.TAB_FX &&
+                              EditorForm.TabForSmkPage(7) == EditorForm.TAB_KEYS && EditorForm.TabForSmkPage(8) == EditorForm.TAB_PATCH &&
+                              EditorForm.TabForSmkPage(9) == -1, "SELECT_UP 8: each SMK page's tab");
                         rh.SmkSelected = null;
                         rh.ForceOnline = false;
                         Check(PP.UsKey('A') == (0x04 | 0x200) && PP.UsKey('a') == 0x04 && PP.UsKey('!') == (0x1E | 0x200) && PP.UsKey('\n') == 0x28,

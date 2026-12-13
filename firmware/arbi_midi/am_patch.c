@@ -1061,6 +1061,35 @@ static int am_pp_event(const am_ev_t *e)
 }
 
 /* ---- the helper link (am_hid.h AM_VH_PP_*) ---- */
+/* the page shown here, to the helper's open editor (AM_VH_SELECT_UP 8 page sub): its tab follows. When it changes, and
+ * once when the editor opens (or the link comes back); MIDI CTRL only (the DAW personality has no tab there) */
+static void am_page_upload(void)
+{
+    uint32_t sub = 0, sig;
+    uint8_t a[3];
+    if (!amm.linked || !amm.editor) {
+        amm.page_up = 0;
+        return;
+    }
+    if (am.pers != AM_P_DUMB)
+        return;
+    if (am.page == AM_PG_KNOBS)
+        sub = am.kbank;
+    else if (am.page == AM_PG_FADERS)
+        sub = am.fbank;
+    else if (am.page == AM_PG_FX)
+        sub = amm.fx_page;
+    else if (am.page == AM_PG_PATCH)
+        sub = apt.page;
+    sig = ((uint32_t)am.page << 8 | sub) + 1u;
+    if (sig == amm.page_up)
+        return;
+    a[0] = 8;
+    a[1] = am.page;
+    a[2] = (uint8_t)sub;
+    if (am_vh_send(AM_VH_SELECT_UP, a, 3))             /* (the ring full: again next time) */
+        amm.page_up = (uint16_t)sig;
+}
 static void am_pp_link_up(void)                         /* the link came up: what the SMK keeps, its titles' CRC */
 {
     apt.up_info = 1;

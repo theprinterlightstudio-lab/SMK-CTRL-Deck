@@ -296,6 +296,9 @@ window) are one window to it, so a WINDOW pad follows the DAW window, not the pl
   behaviour, W for WINDOW, the coordinate. Empty keys are dashed.
 - Select a key: it is framed here and on the SMK (an FX slot: the SMK shows its page). Use a control on the SMK (turn
   an FX knob, save with FX held, pick a page with a pad, press a mouse pad): the editor selects it.
+- The editor follows the SMK's page: whatever page the SMK shows (MIDI CTRL), the editor opens the same tab, with the
+  same knob / fader bank, FX page or PATCH page (KNOBS, FADERS, a control's CONFIG: KNOBS + FADERS; GLOBAL; MOUSE and
+  its pads: MOUSE PADS; FX: FX PAGES; KEYS: KEYBED; PATCH: PATCH). It also jumps there when the editor opens.
 - **Ctrl + left-click** anywhere outside the editor saves the spot for the selected key (WINDOW: the window under the
   pointer); that click does not reach the program under it. A yellow tip follows the pointer while Ctrl is held.
   Esc deselects; Delete clears the spot (the title stays).

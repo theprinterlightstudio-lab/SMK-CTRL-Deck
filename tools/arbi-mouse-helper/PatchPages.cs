@@ -21,6 +21,7 @@ namespace ArbiMouseHelper
         public const byte PADS = 0x8D, KNOBS = 0x8E, SEQ = 0x8F, GET = 0x93, STITLES = 0x94;
         public const byte TK_PPAGE = 3;                            // TITLES kind: a PATCH page's name
         public const byte SK_PAD = 5, SK_KNOB = 6, SK_PAGE = 7;    // SELECT_UP kinds
+        public const byte SK_SHOWN = 8;                            // SELECT_UP 8 page sub: the page the SMK shows
         public const int PAGES = 16, PADS_N = 16, KNOBS_N = 8, SLOTS = 24, SEQS = 64, STEPS = 16, TN = 8;
         // a pad's action (am_patch.c AM_PK_*)
         public const int PK_NONE = 0, PK_CC = 1, PK_NOTE = 2, PK_MOVE = 3, PK_CLICK = 4, PK_RIGHT = 5, PK_MIDDLE = 6,
