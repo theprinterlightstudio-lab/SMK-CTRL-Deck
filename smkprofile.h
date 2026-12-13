@@ -164,59 +164,23 @@ extern int smkprofile_action_get_state(const char *plugin_id, const char *action
 extern int smkprofile_action_trigger(const char *plugin_id, const char *action_id, uint8_t *result);
 
 /* ---------------------------------------------------------------
- * Helper-defined command IDs (V2 Plugin Transport namespace)
- * These are sent from Helper to Firmware via EP3 vendor link
+ * The V2 wire format (as built): firmware/arbi_midi/am_v2.c (SMK side) and
+ * tools/arbi-mouse-helper/V2Link.cs (helper side).
+ *
+ * The V2 commands below ride inside one V1 report, AM_VH_V2 (0x50, both ways):
+ *   [0] 0x50  [1] seq  [2] version (2)  [3] V2 command  [4] length  [5..63] payload (59)
+ * so they cannot meet the V1 commands of the same values (0x40 VOL_SET, 0x41 VOL_STEP,
+ * 0x42 VOL_GET, 0x43 PP_KSAVE_UP). Identities are 1..27 characters (one REGISTER report holds
+ * both); every other message names the action by its runtime handle (1 byte). ACTION_TRIGGER
+ * goes SMK -> helper (architecture.md 7.2), its RESULT back. The payloads: am_v2.c's header.
  * --------------------------------------------------------------- */
-
-/* V2 Plugin Transport commands (0x40-0x4F) */
-#define AM_VH_ACTION_REGISTER   0x40
-#define AM_VH_CAPABILITY_SYNC   0x41
-#define AM_VH_ACTION_TRIGGER    0x42
-#define AM_VH_ACTION_RESULT     0x43
-#define AM_VH_ACTION_FEEDBACK   0x44
-#define AM_VH_ACTION_UPDATE     0x45
-#define AM_VH_ACTION_DISCOVER   0x46
-#define AM_VH_ACTION_UNAVAILABLE 0x47
-
-/* ---------------------------------------------------------------
- * Helper Action Registry messages (V2 protocol)
- *
- * Message format (from Helper to Firmware, via am_vh_send):
- *   Byte 0: Command (AM_VH_ACTION_REGISTER, etc.)
- *   Byte 1: Sequence ID (incremented per message)
- *   Byte 2: Payload length
- *   Byte 3: N/A (padding/reserved)
- *   Bytes 4..: Payload (variable, max 60 bytes)
- *
- * ACTION_REGISTER payload:
- *   [0..31]   plugin_id (null-terminated, padded)
- *   [32..63]  action_id (null-terminated, padded)
- *
- * CAPABILITY_SYNC payload:
- *   [0]       capability bitmap (bit n = capability n supported)
- *   [1..6]    reserved
- *   [7]       action_count (number of actions this helper can execute)
- *
- * ACTION_TRIGGER payload:
- *   [0..31]   plugin_id
- *   [32..63]  action_id
- *   [64..79]  param_count (u16) + param data
- *
- * ACTION_RESULT payload (from Firmware to Helper):
- *   [0]       result: 0=SUCCESS, 1=FAILED, 2=BUSY, 3=UNAVAILABLE,
- *                         4=INVALID_PARAMETERS, 5=TIMEOUT, 6=UNSUPPORTED
- *   [1..32]   plugin_id (if error, who failed)
- *   [33..64]  action_id
- *   [65]      param_count
- *   [66..]    param data / feedback
- *
- * ACTION_FEEDBACK payload:
- *   [0..31]   action_id
- *   [32..63]  feedback data (parameter values, LED states, etc.)
- *
- * ACTION_UPDATE payload:
- *   [0..31]   action_id
- *   [32..63]  parameter data to synchronize
- *--------------------------------------------------------------- */
+#define AM_VH_ACTION_REGISTER    0x40
+#define AM_VH_ACTION_UNREGISTER  0x41
+#define AM_VH_ACTION_TRIGGER     0x42
+#define AM_VH_ACTION_RESULT      0x43
+#define AM_VH_ACTION_FEEDBACK    0x44
+#define AM_VH_ACTION_UPDATE      0x45
+#define AM_VH_ACTION_DISCOVER    0x46
+#define AM_VH_CAPABILITY_SYNC    0x47
 
 #endif /* SMKPROFILE_H */

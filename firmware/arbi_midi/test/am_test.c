@@ -135,6 +135,7 @@ static int am_fl_prog(uint32_t off, const void *src, uint32_t n)
 #include "am_keys.c"
 #include "am_play.c"
 #include "am_mouse.c"
+#include "am_v2.c"
 #include "am_personality.c"
 #include "am_patch.c"
 #include "am_ui.c"
@@ -5041,6 +5042,135 @@ int main(int argc, char **argv)
         CHECK(am.rpads == 0 && amp.keys == 0 && amp.on == 0);
         ev(AM_EV_PAD, 3, 0);
 #undef W
+    }
+
+    /* ===== V2: the plugin action transport (am_v2.c) inside AM_VH_V2 reports, a simulated helper: nothing before its
+     * CAPABILITY_SYNC; then ours and DISCOVER; register (handles, the same identity the same handle, bad identities,
+     * every slot taken: BUSY), trigger and its result (the wrong one: dropped; none: TIMEOUT), FEEDBACK, UPDATE,
+     * unknown / bad reports, UNREGISTER, the link gone (UNAVAIL, kept) and back (the same handle) ===== */
+    {
+#define V2IN(cmd, pl, n)                                                                                               \
+    do {                                                                                                               \
+        uint8_t *q_ = am_vr[am_vr_w % AM_VR];                                                                          \
+        memset(q_, 0, AM_VH_N);                                                                                        \
+        q_[0] = AM_VH_V2; q_[2] = AM_V2_VER; q_[3] = (cmd); q_[4] = (uint8_t)(n);                                      \
+        memcpy(q_ + 5, (pl), (n));                                                                                     \
+        am_vr_w++;                                                                                                     \
+        am_pers_poll();                                                                                                \
+    } while (0)
+#define V2UP(k) (VQ(k)[0] == AM_VH_V2 && VQ(k)[2] == AM_V2_VER)
+        static const uint8_t caps[4] = {2, 0, 1, 0};
+        static const uint8_t rping[] = "\x07" "com.arbi.test\0ping", rpong[] = "\x08" "com.arbi.test\0pong";
+        static const uint8_t rbad[] = "\x09" "com.arbi.test\0";
+        uint8_t pl[60];
+        uint32_t k, bad0;
+        am_pers_set(AM_P_DUMB);
+        memset(&am_v2, 0, sizeof am_v2);
+        am_vq_r = am_vq_w;
+        V2IN(AM_V2_REGISTER, rping, sizeof rping);      /* before CAPABILITY_SYNC: dropped, nothing up but HELLO */
+        CHECK(amm.linked && !am_v2.on && am_v2.bad == 1 && am_v2.a[0].state == AM_V2S_EMPTY);
+        for (k = 0; k < VQN(); k++)
+            CHECK(!V2UP(k));
+        am_vq_r = am_vq_w;
+        V2IN(AM_V2_CAPS, caps, 4);                      /* the helper speaks V2: ours, then DISCOVER */
+        CHECK(am_v2.on && am_v2.hcaps == 1 && VQN() == 2 && V2UP(0) && VQ(0)[3] == AM_V2_CAPS && VQ(0)[4] == 6 &&
+              VQ(0)[5] == 2 && VQ(0)[7] == AM_V2_CAPS_SMK && VQ(0)[9] == AM_V2_N && VQ(0)[10] == AM_V2_MAX &&
+              V2UP(1) && VQ(1)[3] == AM_V2_DISCOVER && VQ(1)[4] == 0);
+        am_vq_r = am_vq_w;
+        V2IN(AM_V2_REGISTER, rping, sizeof rping);      /* handle 0 */
+        CHECK(VQN() == 1 && V2UP(0) && VQ(0)[3] == AM_V2_RESULT && VQ(0)[5] == 7 && VQ(0)[6] == AM_V2R_SUCCESS &&
+              VQ(0)[7] == 0 && am_v2.a[0].state == AM_V2S_AVAILABLE && strcmp(am_v2.a[0].aid, "ping") == 0);
+        am_vq_r = am_vq_w;
+        V2IN(AM_V2_REGISTER, rpong, sizeof rpong);      /* handle 1 */
+        V2IN(AM_V2_REGISTER, rping, sizeof rping);      /* again: handle 0, no new slot */
+        V2IN(AM_V2_REGISTER, rbad, sizeof rbad);        /* no action id: INVALID */
+        CHECK(VQN() == 3 && VQ(0)[7] == 1 && VQ(1)[5] == 7 && VQ(1)[7] == 0 && VQ(2)[5] == 9 && VQ(2)[6] == AM_V2R_INVALID &&
+              VQ(2)[7] == 0xFF && am_v2.a[2].state == AM_V2S_EMPTY);
+        /* a control used: TRIGGER handle 0, PRESS, value 1, from PATCH pad 10 on page 3 */
+        am_vq_r = am_vq_w;
+        CHECK(am_v2_trigger(0, AM_V2T_PRESS, 1, 5, 2, 9) == 1 && am_v2.a[0].state == AM_V2S_ACTIVE && am_v2.a[0].trig == 1);
+        CHECK(VQN() == 1 && V2UP(0) && VQ(0)[3] == AM_V2_TRIGGER && VQ(0)[4] == 8 && VQ(0)[6] == 0 &&
+              VQ(0)[7] == AM_V2T_PRESS && VQ(0)[8] == 1 && VQ(0)[9] == 0 && VQ(0)[10] == 5 && VQ(0)[11] == 2 && VQ(0)[12] == 9);
+        pl[0] = (uint8_t)(VQ(0)[5] + 1); pl[1] = AM_V2R_SUCCESS; pl[2] = 0;   /* another trigger's result: dropped */
+        bad0 = am_v2.bad;
+        V2IN(AM_V2_RESULT, pl, 3);
+        CHECK(am_v2.bad == bad0 + 1 && am_v2.a[0].state == AM_V2S_ACTIVE);
+        pl[0] = VQ(0)[5];                               /* its own: done */
+        V2IN(AM_V2_RESULT, pl, 3);
+        CHECK(am_v2.a[0].state == AM_V2S_AVAILABLE && am_v2.a[0].last == AM_V2R_SUCCESS);
+        am_vq_r = am_vq_w;
+        CHECK(am_v2_trigger(0, AM_V2T_TURN, -3, 6, 2, 1) == 1 && VQ(0)[8] == 0xFD && VQ(0)[9] == 0xFF);   /* (-3 LE) */
+        for (k = 0; k < AM_V2_TMO_MS / 500u + 1u; k++) {   /* no result: TIMEOUT (the link kept by pings) */
+            HELPER(AM_VH_PING, 0, 0, 0);
+            run_ms(500);
+        }
+        CHECK(am_v2.a[0].state == AM_V2S_AVAILABLE && am_v2.a[0].last == AM_V2R_TIMEOUT && amm.linked);
+        /* FEEDBACK: text, value, LED; UPDATE: the parameters (17: INVALID) */
+        pl[0] = 1; pl[1] = AM_V2F_TEXT; memcpy(pl + 2, "TRACK 4", 7);
+        V2IN(AM_V2_FEEDBACK, pl, 9);
+        pl[0] = 1; pl[1] = AM_V2F_VALUE; pl[2] = 0xFB; pl[3] = 0xFF;
+        V2IN(AM_V2_FEEDBACK, pl, 4);
+        pl[0] = 1; pl[1] = AM_V2F_LED; pl[2] = 1;
+        V2IN(AM_V2_FEEDBACK, pl, 3);
+        CHECK(strcmp(am_v2.a[1].text, "TRACK 4") == 0 && am_v2.a[1].val == -5 && am_v2.a[1].led == 1);
+        am_vq_r = am_vq_w;
+        pl[0] = 11; pl[1] = 1; pl[2] = 3; pl[3] = 4; pl[4] = 1; pl[5] = 0x7F;
+        V2IN(AM_V2_UPDATE, pl, 6);
+        pl[0] = 12; pl[2] = 17;
+        V2IN(AM_V2_UPDATE, pl, 6);
+        CHECK(VQN() == 2 && VQ(0)[5] == 11 && VQ(0)[6] == AM_V2R_SUCCESS && VQ(1)[5] == 12 && VQ(1)[6] == AM_V2R_INVALID &&
+              am_v2.a[1].np == 3 && am_v2.a[1].par[0] == 4 && am_v2.a[1].par[2] == 0x7F);
+        /* unknown command: UNSUPPORTED; another version, a length past the report: dropped, nothing up */
+        am_vq_r = am_vq_w;
+        pl[0] = 13;
+        V2IN(0x4F, pl, 1);
+        CHECK(VQN() == 1 && VQ(0)[5] == 13 && VQ(0)[6] == AM_V2R_UNSUPPORTED);
+        am_vq_r = am_vq_w;
+        bad0 = am_v2.bad;
+        memset(pl, 'a', sizeof pl);
+        V2IN(AM_V2_REGISTER, pl, 60);                   /* (60 > 59: past the report) */
+        {
+            uint8_t *q = am_vr[am_vr_w % AM_VR];
+            memset(q, 0, AM_VH_N);
+            q[0] = AM_VH_V2; q[2] = 3; q[3] = AM_V2_REGISTER; q[4] = sizeof rpong;
+            memcpy(q + 5, rpong, sizeof rpong);
+            am_vr_w++;
+            am_pers_poll();
+        }
+        CHECK(am_v2.bad == bad0 + 2 && VQN() == 0);
+        /* UNREGISTER: UNAVAIL, kept; no trigger for it */
+        am_vq_r = am_vq_w;
+        pl[0] = 14; pl[1] = 1;
+        V2IN(AM_V2_UNREGISTER, pl, 2);
+        CHECK(VQN() == 1 && VQ(0)[6] == AM_V2R_SUCCESS && am_v2.a[1].state == AM_V2S_UNAVAIL &&
+              strcmp(am_v2.a[1].aid, "pong") == 0 && am_v2_trigger(1, AM_V2T_PRESS, 1, 5, 0, 0) == 0);
+        /* every slot taken: BUSY */
+        for (k = 2; k < AM_V2_N; k++) {
+            uint8_t r[20];
+            r[0] = (uint8_t)k;
+            memcpy(r + 1, "com.x\0a", 8);
+            r[7] = (uint8_t)('a' + k);
+            r[8] = 0;
+            V2IN(AM_V2_REGISTER, r, 9);
+        }
+        am_vq_r = am_vq_w;
+        {
+            uint8_t r[] = "\x20" "com.x\0zz";
+            V2IN(AM_V2_REGISTER, r, sizeof r);
+        }
+        CHECK(VQN() == 1 && VQ(0)[6] == AM_V2R_BUSY && am_v2.a[AM_V2_N - 1u].state == AM_V2S_AVAILABLE);
+        /* the link gone: no V2, every action UNAVAIL (kept); back: CAPABILITY_SYNC, the same identity the same handle */
+        run_ms(AM_LINK_MS + 100u);
+        CHECK(!amm.linked && !am_v2.on && am_v2.a[0].state == AM_V2S_UNAVAIL && strcmp(am_v2.a[0].pid, "com.arbi.test") == 0 &&
+              am_v2_trigger(0, AM_V2T_PRESS, 1, 5, 0, 0) == 0);
+        V2IN(AM_V2_CAPS, caps, 4);
+        am_vq_r = am_vq_w;
+        V2IN(AM_V2_REGISTER, rpong, sizeof rpong);
+        CHECK(VQN() == 1 && VQ(0)[6] == AM_V2R_SUCCESS && VQ(0)[7] == 1 && am_v2.a[1].state == AM_V2S_AVAILABLE &&
+              am_v2.a[0].state == AM_V2S_UNAVAIL);
+        run_ms(AM_LINK_MS + 100u);
+#undef V2UP
+#undef V2IN
     }
 
     printf("%d checks, %d failed\n", checks, fails);

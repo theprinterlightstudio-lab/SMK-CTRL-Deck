@@ -11,6 +11,6 @@ if not exist "%CSC%" (
 set ICON=
 if exist "%~dp0arbi-mouse-helper.ico" set ICON=/win32icon:"%~dp0arbi-mouse-helper.ico"
 "%CSC%" /nologo /target:winexe /optimize+ /platform:anycpu /out:"%~dp0SMKCtrlDeck.exe" %ICON% ^
-  /r:System.Windows.Forms.dll /r:System.Drawing.dll "%~dp0ArbiMouseHelper.cs" "%~dp0PatchPages.cs" "%~dp0PatchEditor.cs" "%~dp0DeckTabs.cs" "%~dp0PortRelay.cs"
+  /r:System.Windows.Forms.dll /r:System.Drawing.dll "%~dp0ArbiMouseHelper.cs" "%~dp0PatchPages.cs" "%~dp0PatchEditor.cs" "%~dp0DeckTabs.cs" "%~dp0PortRelay.cs" "%~dp0V2Link.cs"
 if errorlevel 1 exit /b 1
 echo built %~dp0SMKCtrlDeck.exe

@@ -639,6 +639,25 @@ other tabs keep the SMK CTRL Deck layout.
 - (Fixed with this stage: in DAW MODE, the octave / play-button LED code no longer switched off the DAW's LEDs on
   ARP, NOTE REPEAT, SCALE, CHORD, SEQ REC, FX and PATCH.) Tests: 1087 checks.
 
+## V2: the plugin action transport (`am_v2.c`, work in progress)
+
+The generic plugin action transport of `architecture.md` (5, 8), on the helper link. Nothing of V1 changes.
+
+- Every V2 message is one report with its own command, `AM_VH_V2` (0x50, both ways): `[0x50][seq][version 2][V2 command][length][payload, 59 bytes at most]`. The V2 command IDs (0x40..0x47) live inside it, so they never meet V1's 0x40..0x43
+  (VOL_SET, VOL_STEP, VOL_GET, PP_KSAVE_UP).
+- The SMK speaks V2 only after the helper's CAPABILITY_SYNC (an older helper never sees a V2 report; an older SMK
+  ignores the helper's). It answers with its own, then ACTION_DISCOVER.
+- The helper registers each action by its stable identity (plugin id + action id, 1..27 characters each); the SMK keeps
+  16 and gives each a 1-byte handle. The same identity again gets the same handle. UNREGISTER or the helper gone: the
+  action is UNAVAIL, its identity kept.
+- ACTION_TRIGGER goes SMK -> helper (a control assigned to the action was used: press / release / turn, a value, the
+  control); the helper runs it and answers ACTION_RESULT (no answer in 1 s: TIMEOUT). The helper sends FEEDBACK
+  (value, LED, text) and UPDATE (up to 16 parameter bytes).
+- A report of another version, a length past the report, or a command unknown is dropped (unknown with a request
+  number: answered UNSUPPORTED).
+- Not yet: assigning a PATCH knob / pad to a plugin action (the identity saved in the flash, the editor's PLUGIN ACTION
+  type), the plugin host in the Deck, fragmentation. The helper side: `tools/arbi-mouse-helper/V2Link.cs`.
+
 ## Settings in the flash (`am_store.c`)
 
 - The record is 1024 B, version 12 (1007 B used, 17 reserved). It holds the knob and fader bank shown, the last

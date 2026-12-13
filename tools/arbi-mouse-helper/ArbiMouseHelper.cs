@@ -2349,6 +2349,9 @@ namespace ArbiMouseHelper
             case PP.KSAVE_UP:
                 PatchIn(m);
                 break;
+            case V2.ENV:                                   // V2: the plugin action transport (V2Link.cs)
+                V2In(m);
+                break;
             case Proto.HELLO:
                 FlushReset();                              // (a reset made while the SMK was away)
                 ConnectTitles();
@@ -2356,6 +2359,7 @@ namespace ArbiMouseHelper
                 SendVol(Proto.VOL_IN, Vol.Get(Proto.VOL_IN));
                 SendMap();
                 SendFxMap();
+                V2Hello();                                 // (V2: CAPABILITY_SYNC; an older SMK drops it)
                 break;
             }
         }
@@ -6478,6 +6482,48 @@ namespace ArbiMouseHelper
                                   cap = kb.GetPixel(c0 - 5, c0 - 5);
                             Check(start.R > 200 && start.G < 80 && top.R < 20 && top.G < 20 && gap.R == 40 && gap.G == 40 &&
                                   Math.Abs(cap.R - cap.G) < 4 && cap.R > 100, "PATCH: the knob drawn as the SMK's (arc, track, gap, metal cap)");
+                        }
+                        {   // V2 (V2Link.cs) against a simulated SMK: CAPABILITY_SYNC at HELLO, DISCOVER: REGISTER (the ids), the
+                            // handle kept from RESULT, TRIGGER runs the action and answers RESULT; an unknown handle: UNAVAILABLE;
+                            // another version: dropped; HELLO again: the handles gone until registered again
+                            List<byte[]> v2s = new List<byte[]>();
+                            Action<byte[]> was = rh.Sent;
+                            rh.Sent = delegate(byte[] b2) { if (b2[0] == V2.ENV) v2s.Add(b2); };
+                            int ran = 0;
+                            V2Trigger got = null;
+                            V2Action va = rh.V2Add("com.arbi.test", "ping", delegate(V2Trigger t) { ran++; got = t; return V2.SUCCESS; });
+                            Check(v2s.Count == 0 && !rh.V2On, "V2: nothing sent before the SMK speaks V2");
+                            rh.Handle(Proto.Msg(Proto.HELLO, 1));
+                            Check(v2s.Count == 1 && v2s[0][2] == V2.VER && v2s[0][3] == V2.CAPS && v2s[0][4] == 6 && v2s[0][5] == 2 &&
+                                  v2s[0][7] == (byte)V2.CAPS_DECK, "V2: CAPABILITY_SYNC at the SMK's HELLO");
+                            v2s.Clear();
+                            rh.Handle(V2.Msg(1, V2.CAPS, 2, 0, 7, 0, 16, 59));
+                            rh.Handle(V2.Msg(2, V2.DISCOVER));
+                            string rid = v2s.Count == 1 ? Encoding.ASCII.GetString(v2s[0], 6, v2s[0][4] - 1) : "";
+                            Check(rh.V2On && rh.V2SmkCaps == 7 && rh.V2Slots == 16 && v2s.Count == 1 && v2s[0][3] == V2.REGISTER &&
+                                  v2s[0][5] == 0 && rid == "com.arbi.test\0ping\0", "V2: DISCOVER: REGISTER com.arbi.test / ping");
+                            rh.Handle(V2.Msg(3, V2.RESULT, 0, V2.SUCCESS, 5));
+                            Check(va.Handle == 5, "V2: the handle from the SMK's RESULT");
+                            v2s.Clear();
+                            rh.Handle(V2.Msg(4, V2.TRIGGER, 9, 5, V2.T_TURN, 0xFD, 0xFF, 6, 2, 1));
+                            Check(ran == 1 && got != null && got.Type == V2.T_TURN && got.Value == -3 && got.Kind == 6 && got.Page == 2 &&
+                                  got.Index == 1 && v2s.Count == 1 && v2s[0][3] == V2.RESULT && v2s[0][5] == 9 &&
+                                  v2s[0][6] == V2.SUCCESS && v2s[0][7] == 5, "V2: TRIGGER runs the action, RESULT back");
+                            v2s.Clear();
+                            rh.Handle(V2.Msg(5, V2.TRIGGER, 10, 7, V2.T_PRESS, 1, 0, 5, 0, 0));
+                            Check(ran == 1 && v2s.Count == 1 && v2s[0][6] == V2.UNAVAILABLE, "V2: an unknown handle: UNAVAILABLE");
+                            byte[] v3 = V2.Msg(6, V2.TRIGGER, 11, 5, V2.T_PRESS, 1, 0, 5, 0, 0);
+                            v3[2] = 3;
+                            int bad0 = rh.V2Bad;
+                            v2s.Clear();
+                            rh.Handle(v3);
+                            Check(ran == 1 && v2s.Count == 0 && rh.V2Bad == bad0 + 1, "V2: another version: dropped");
+                            rh.V2Feedback(va, "TRACK 4");
+                            Check(v2s.Count == 1 && v2s[0][3] == V2.FEEDBACK && v2s[0][5] == 5 && v2s[0][6] == V2.F_TEXT &&
+                                  Encoding.ASCII.GetString(v2s[0], 7, 7) == "TRACK 4", "V2: FEEDBACK text");
+                            rh.Handle(Proto.Msg(Proto.HELLO, 7));
+                            Check(!rh.V2On && va.Handle == -1, "V2: HELLO again: handles gone until registered again");
+                            rh.Sent = was;
                         }
                         Check(EditorForm.TabForSmkPage(0) == EditorForm.TAB_MIDI && EditorForm.TabForSmkPage(1) == EditorForm.TAB_MIDI &&
                               EditorForm.TabForSmkPage(2) == EditorForm.TAB_GLOBAL && EditorForm.TabForSmkPage(4) == EditorForm.TAB_PADS &&
