@@ -41,7 +41,6 @@
 #define AM_PP_RUNS 4u                                   /* multi-actions running at once */
 #define AM_PP_HOLD_MS 400u                              /* PATCH held this long: the map stays, the release does not
                                                          * step */
-#define AM_PP_SHOW_MS 1200u                             /* a knob turned: its big view stays so long after the last turn */
 #define AM_PP_TYPE_MS 20u                               /* a sequence's typed character / shortcut tap: the next step not
                                                          * sooner (typed as a hand would: no letter lost) */
 enum { AM_PPR_PAGES = 1, AM_PPR_POOL = 2 };
@@ -128,10 +127,8 @@ static struct {
     uint32_t saves, fails;
     uint8_t page, dn, used;                             /* the page shown; PATCH held, something done while held */
     uint8_t lastp;                                      /* the pad last pressed on this page + 1 (0 none): framed */
-    uint8_t kshow;                                      /* the knob turned last + 1: shown big over the pads (am_ui.c) */
-    uint32_t kshow_ms;                                  /* .. since (fm1_ms | 1): gone AM_PP_SHOW_MS after the last turn */
-    int8_t kdir[AM_PP_KNOBS];                           /* each knob's last turn: +1 CW, -1 CCW */
-    uint8_t kpos[AM_PP_KNOBS];                          /* an endless knob's needle in its big view (0..127, wraps) */
+    uint8_t kgrid;                                      /* the knobs alone on the screen (PATCH + OCT+; PATCH + OCT-: off) */
+    uint8_t kpos[AM_PP_KNOBS];                          /* an endless knob's needle on its card there (0..127, wraps) */
     struct {                                            /* a drag knob (AM_KT_*DRAG, CSNAP) being turned */
         uint8_t on, k, btn, wait;                       /* on; the knob; its button; waiting for its spot (CDRAG) */
         int32_t pend;                                   /* detents turned while waiting */
@@ -675,7 +672,6 @@ static void am_pp_goto(uint32_t pg)
     apt.page = (uint8_t)(pg % AM_PP_PAGES);
     apt.last_ms = 0;
     apt.lastp = 0;
-    apt.kshow = 0;
     am_mouse_sel_up(7, apt.page);                       /* (the helper's editor: this page) */
     am.dirty |= AM_D_HEAD | AM_D_CARDS | AM_D_STRIP | AM_D_PADS | AM_D_FOOT;
 }
@@ -707,7 +703,6 @@ static void am_pp_leave(void)                           /* (am_page_to: off the 
     apt.rbtn = 0;
     am_hid_push(0, 0, 0, 0, 0);                         /* (a relative click held: up) */
     apt.dn = 0;
-    apt.kshow = 0;
     am_pp_kd_end();
     apt.rec_dn = 0;
 }
@@ -957,10 +952,7 @@ static void am_pp_knob(uint32_t i, int32_t d)
         break;
     }
     am.khot_ms[i & 7u] = fm1_ms | 1u;
-    apt.kdir[i & 7u] = (int8_t)(d > 0 ? 1 : -1);
     apt.kpos[i & 7u] = (uint8_t)((apt.kpos[i & 7u] + 4 * d) & 127);
-    apt.kshow = (uint8_t)((i & 7u) + 1u);              /* (shown big; another knob turned takes over) */
-    apt.kshow_ms = fm1_ms | 1u;
     am.dirty |= AM_D_CARDS;
 }
 
@@ -1012,6 +1004,18 @@ static int am_pp_event(const am_ev_t *e)
                     am_page_to(AM_PG_PATCH);
                 }
                 am_pp_step_page(e->id == AM_B_RIGHT ? 1 : -1, 0);
+            }
+            return 1;
+        }
+        if (e->kind == AM_EV_BTN && (e->id == AM_B_OCT_UP || e->id == AM_B_OCT_DN)) {   /* the knobs alone, or the page */
+            if (e->val) {
+                apt.used = 1;
+                if (!here) {
+                    am.pret = am.page;
+                    am_page_to(AM_PG_PATCH);
+                }
+                apt.kgrid = (uint8_t)(e->id == AM_B_OCT_UP);
+                am.dirty = AM_D_ALL;
             }
             return 1;
         }
@@ -1269,10 +1273,6 @@ static void am_pp_poll(void)
             am_say("NO WINDOW ANSWER", 0);
         am_pp_kd_end();                                 /* (the release time after the last detent) */
     }
-    if (apt.kshow && fm1_ms - apt.kshow_ms >= AM_PP_SHOW_MS) {   /* the knob view: the PATCH page again, whole */
-        apt.kshow = 0;
-        am.dirty = AM_D_ALL;
-    }
     am_pp_upload();
 }
 
@@ -1322,6 +1322,32 @@ static void am_pp_cards(am_card_t *out)
         if (t[0]) {
             str_cpy(out[i].title, t, sizeof out[i].title);
             out[i].tcol = am_tt_rgb(k->col ? k->col - 1u : apt.page);
+        }
+    }
+}
+/* the knobs alone (apt.kgrid): the BANNER metal knob per card (am_ui.c am_draw_kgrid); its title, or K1..K8 on top.
+ * A CC: the arc its value, the value and its CC under the knob; anything else endless: the needle turns, what it does
+ * under it */
+static void am_pp_kcards(am_card_t *out)
+{
+    uint32_t i;
+    am_pp_cards(out);
+    for (i = 0; i < 8u; i++) {
+        const am_pknob_t *k = &apt.pg[apt.page].knob[i];
+        am_card_t *c = &out[i];
+        char v[8];
+        c->hot = 0;
+        c->tcol = 0;
+        if (k->t == AM_KT_CC) {
+            str_cpy(c->cc, c->val, sizeof c->cc);       /* "CC20" */
+            fmt_int(v, apt.kv[apt.page][i]);
+            str_cpy(c->val, v, sizeof c->val);
+            c->unit[0] = 0;
+            c->ratio = (int16_t)(apt.kv[apt.page][i] * 1000 / 127);
+            c->kind = AM_CK_KNOB;
+        } else {
+            c->ratio = (int16_t)(k->t ? apt.kpos[i] * 1000 / 127 : -1);
+            c->kind = AM_CK_ENDLESS;
         }
     }
 }

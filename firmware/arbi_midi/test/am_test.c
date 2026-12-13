@@ -4215,7 +4215,7 @@ int main(int argc, char **argv)
             uint8_t c0[3];
             am_pp_pad_led(0, c0);
             CHECK(PPE(0) == RGB(c0[0], c0[1], c0[2]) && PPI(0) == RGB(c0[0], c0[1], c0[2]) && PPI(5) == T_SURF &&
-                  PPE(5) == RGB(120, 120, 124) && PPI(8) == T_SURF && fb[25 * 240 + 4] == T_SURF && !apt.kshow);
+                  PPE(5) == RGB(120, 120, 124) && PPI(8) == T_SURF && fb[25 * 240 + 4] == T_SURF);
             CHECK(strcmp(am_pp_foot(), "PATCH: NEXT  KNOB/FADER BANK: BACK") == 0);   /* (the strip's lines: the footer) */
         }
         /* P1: CC 20 127 on ARBI KEYS ch 3; let go: 0 */
@@ -4275,87 +4275,64 @@ int main(int argc, char **argv)
         am_hq_r = am_hq_w;
         turn(3, 1, 100);
         CHECK(HQN() == 2 && HQ(0)[0] == 3 && HQ(0)[2] == 0x4F && HQ(1)[2] == 0);
-        /* a knob turned: the knob alone on the whole screen, as the System Volume view (the last one turned took
-         * over: K4): the header band, no PATCH page under it (no pads, no footer band), its colour; AM_PP_SHOW_MS
-         * (1200 ms) after the last turn the whole PATCH page again */
+        /* a knob turned: no view over the page, its card only; the pads and the footer stay */
+        redraw();
+        turn(0, 1, 100);
+        frame();
+        CHECK(PPI(5) == T_SURF && PPE(5) == RGB(120, 120, 124) && fb[25 * 240 + 4] != T_BG && fb[230 * 240 + 5] == UX_BAND);
+        /* PATCH + OCT+: the 8 knobs alone, 2 x 4 cards 108 high under the header down to the bottom (no pads, no strip,
+         * no footer); PATCH + OCT-: the page again. OCT+ / OCT- alone: the octave, as on every page */
         {
-            const am_pknob_t *k4 = &apt.pg[0].knob[3];
-            uint16_t kc = k4->col ? am_tt_rgb(k4->col - 1u) : BK_COL[3];
-            redraw();
-            CHECK(apt.kshow == 4 && am_ppo_shown.col == kc && fb[2 * 240 + 2] == UX_HEAD && PPE(0) == T_BG &&
-                  fb[230 * 240 + 2] == T_BG && fb[25 * 240 + 4] == T_BG);
-            dump("patch_knob_show");
-            turn(0, 1, 100);                            /* K1: takes over, a CC: its value */
+            static uint16_t snap[240 * 240];
+            int8_t o0 = am.oct;
+            uint32_t g0;
+            uint8_t cc[3] = {0xB0, 20, 99};
+            ev(AM_EV_BTN, AM_B_PATCH, 1);
+            press(AM_B_OCT_UP);
+            ev(AM_EV_BTN, AM_B_PATCH, 0);
+            CHECK(apt.kgrid == 1 && am.page == AM_PG_PATCH && am.oct == o0 && !apt.dn && apt.page == 0);
             frame();
-            CHECK(apt.kshow == 1 && am_ppo_shown.col == BK_COL[0] && apt.kv[0][0] == 4);
-            dump("patch_knob_show_cc");
-            apt.pg[0].knob[3].cp |= AM_KV_ENC;         /* K4 (CW / CCW keys) set to an encoder: the needle moves */
-            {
-                uint8_t p0 = apt.kpos[3];
-                turn(3, -1, 100);
-                frame();
-                CHECK(apt.kshow == 4 && apt.kpos[3] == ((p0 - 4) & 127));
-                dump("patch_knob_show_enc");
-            }
-            apt.pg[0].knob[3].cp &= (uint8_t)~AM_KV_ENC;
-            /* no flicker: the same knob turned again draws only its live parts (the metal knob, its sides), never the
-             * whole view; nothing changed: nothing drawn; another knob: the whole view once. What the live parts draw
-             * is what a whole redraw draws */
-            {
-                static uint16_t snap[240 * 240];
-                uint32_t f0, l0;
-                turn(0, -1, 100);                       /* (back to K1, 3: another knob, the whole view) */
-                frame();
-                f0 = am_ppo_full;
-                l0 = am_ppo_live;
-                turn(0, 1, 30);
-                frame();
-                turn(0, 1, 30);
-                frame();
-                CHECK(am_ppo_full == f0 && am_ppo_live == l0 + 2 && apt.kv[0][0] == 5);
-                frame();
-                CHECK(am_ppo_full == f0 && am_ppo_live == l0 + 2);
-                memcpy(snap, fb, sizeof snap);
-                dump("patch_knob_show_live");
-                {   /* what reaches the screen while the view shows: one detent only the cards' flag, the knob's pointer
-                     * and arc piece and the value (small: a sixth of the knob's box at most), nothing cleared, no whole
-                     * view; the DAW's feedback for a CC (MIDI CTRL's K1, CC 20) or a pad's LED: nothing drawn at all */
-                    uint32_t d0, f1 = am_ppo_full, l1 = am_ppo_live;
-                    uint8_t cc[3] = {0xB0, 20, 99}, pn[3] = {0x99, 36, 100};
-                    turn(0, 1, 30);
-                    d0 = am.dirty;
-                    lcd_px = lcd_fills = 0;
-                    frame();
-                    CHECK(d0 == AM_D_CARDS && lcd_fills == 0 && lcd_px > 0 &&
-                          lcd_px <= (2u * AM_PPO_KR + 5u) * (2u * AM_PPO_KR + 5u) / 6u + AM_PPO_SW * AM_PPO_SH &&
-                          am_ppo_full == f1 && am_ppo_live == l1 + 1u);
-                    am_pers_rx_cable(cc, AM_CBL_MIDI);
-                    am_pers_rx_cable(pn, AM_CBL_MIDI);
-                    lcd_px = lcd_fills = 0;
-                    frame();
-                    CHECK(lcd_fills == 0 && lcd_px == 0 && am_ppo_full == f1 && am_ppo_live == l1 + 1u);
-                    turn(0, -1, 30);
-                    frame();
-                }
-                redraw();                               /* (the whole screen again: the same pixels) */
-                CHECK(memcmp(snap, fb, sizeof snap) == 0 && am_ppo_full == f0 + 1);
-                turn(1, 1, 30);                         /* K2: the whole view, once */
-                frame();
-                CHECK(am_ppo_full == f0 + 2 && apt.kshow == 2);
-            }
-            run_ms(AM_PP_SHOW_MS - 50u);                /* (1200 ms after the last turn) */
-            CHECK(apt.kshow == 2);
-            run_ms(100);
-            frame();                                    /* (the whole PATCH page again: cards, pads, the footer band) */
-            CHECK(!apt.kshow && PPI(5) == T_SURF && PPE(5) == RGB(120, 120, 124) && fb[25 * 240 + 4] != T_BG &&
-                  fb[230 * 240 + 2] == UX_BAND);
-            /* the view gone by a page change (< >, while it shows): the whole page too, nothing of it left */
+            CHECK(fb[2 * 240 + 2] != T_BG && fb[230 * 240 + 5] == T_SURF && fb[(22 + 108 + 1) * 240 + 5] == T_LINE &&
+                  fb[(22 + 54) * 240 + 3] == T_LINE && am_kg_ok == 0xFF);
+            dump("patch_knobs_alone");
+            g0 = am_kg_drawn;                           /* a turn: that card alone, nothing cleared */
             turn(0, 1, 30);
+            lcd_px = lcd_fills = 0;
             frame();
-            press(AM_B_RIGHT);
+            CHECK(am_kg_drawn == g0 + 1 && lcd_fills == 0 && lcd_px == 57u * 108u && am_kg_shown[0].kind == AM_CK_KNOB &&
+                  am_kg_shown[0].ratio == apt.kv[0][0] * 1000 / 127);
+            frame();                                    /* nothing changed: nothing drawn */
+            CHECK(am_kg_drawn == g0 + 1);
+            am_pers_rx_cable(cc, AM_CBL_MIDI);          /* (the DAW's feedback for MIDI CTRL's K1: not this page's) */
             frame();
-            CHECK(!apt.kshow && fb[25 * 240 + 4] != T_BG && fb[230 * 240 + 2] == UX_BAND && fb[2 * 240 + 2] != T_BG);
+            CHECK(am_kg_drawn == g0 + 1);
+            memcpy(snap, fb, sizeof snap);
+            redraw();                                   /* (the whole screen again: the same pixels) */
+            CHECK(memcmp(snap + 22 * 240, fb + 22 * 240, sizeof snap - 22 * 240 * sizeof snap[0]) == 0);
+            press(AM_B_OCT_UP);                         /* alone: the octave */
+            CHECK(apt.kgrid == 1 && am.oct == o0 + 1);
+            press(AM_B_OCT_DN);
+            CHECK(am.oct == o0);
+            press(AM_B_RIGHT);                          /* < >: the pages, still the knobs alone */
+            frame();
+            CHECK(apt.page == 1 && apt.kgrid == 1 && fb[230 * 240 + 5] == T_SURF);
             press(AM_B_LEFT);
+            frame();
+            ev(AM_EV_BTN, AM_B_PATCH, 1);
+            press(AM_B_OCT_DN);
+            ev(AM_EV_BTN, AM_B_PATCH, 0);
+            CHECK(apt.kgrid == 0 && am.oct == o0 && apt.page == 0);
+            frame();
+            CHECK(PPI(5) == T_SURF && PPE(5) == RGB(120, 120, 124) && fb[230 * 240 + 5] == UX_BAND);
+            am_page_to(AM_PG_KNOBS);                    /* from another page: PATCH, the knobs alone */
+            ev(AM_EV_BTN, AM_B_PATCH, 1);
+            press(AM_B_OCT_UP);
+            ev(AM_EV_BTN, AM_B_PATCH, 0);
+            CHECK(am.page == AM_PG_PATCH && apt.kgrid == 1 && am.oct == o0);
+            ev(AM_EV_BTN, AM_B_PATCH, 1);
+            press(AM_B_OCT_DN);
+            ev(AM_EV_BTN, AM_B_PATCH, 0);
+            CHECK(am.page == AM_PG_PATCH && apt.kgrid == 0);
             frame();
         }
         /* the pads lit: set ones in their colour, empty ones dark; a held one white */
@@ -4690,7 +4667,6 @@ int main(int argc, char **argv)
             CHECK(strcmp(am.msg, "K7 NOT SET") == 0 && !apt.kd.on);
 #undef ABS
             apt.pg[0].knob[5].t = apt.pg[0].knob[6].t = 0;
-            apt.kshow = 0;
         }
         /* a pad's app: the helper asked to open it; without the helper: said */
         apt.pg[0].pad[5].t = AM_PK_APP;

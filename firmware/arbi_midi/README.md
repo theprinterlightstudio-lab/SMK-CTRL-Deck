@@ -536,8 +536,8 @@ page; KNOB / FADER BANK leave. DAW MODE keeps its own meaning for these buttons.
   - Pick (a point, a drag's start or target, a MOVE step's point): press it, then Ctrl+click the spot anywhere
     outside the Deck (that click is not passed on). POSITION OF A CTRL+CLICK: WINDOW (the default: kept in the window
     under the pointer and found again wherever it has moved) or SCREEN (a fixed point). Typed X / Y: a screen point.
-  - A knob's BIG VIEW ON THE SMK WHILE TURNED: AUTO (MIDI knobs an encoder, the others the CCW / CW arrows), ENCODER
-    or ARROWS.
+  - A knob's BIG VIEW ON THE SMK WHILE TURNED: AUTO, ENCODER or ARROWS. (Kept in the record; the SMK no longer shows a
+    big view, so it has no effect.)
   - Every shortcut has a box under it: click it and press the combination on the PC's keyboard (CTRL, SHIFT, ALT,
     WIN + a key). Windows keeps some WIN combinations for itself; set those with the boxes above.
 - The screen:
@@ -547,8 +547,12 @@ page; KNOB / FADER BANK leave. DAW MODE keeps its own meaning for these buttons.
   - Under them, the page's 16 pads as a 4 x 4 grid of rounded cards down to the footer, with their number and title
     (or what they do). Each card is the colour its LED shows (white while held or toggled on; the page map, with the
     pages' names, while PATCH is held); an empty pad is outlined, and the pad last pressed is framed white.
-  - A knob turned shows big over the pads: K1..K8, what it does, its title (or what it does) large, and a CC's value
-    with a bar, or which side was turned (CCW / CW). It goes 500 ms after the last turn; another knob turned takes over.
+  - A knob turned updates its own card only; nothing is shown over the pads.
+  - PATCH held + OCT+: the 8 knobs alone. The header stays; under it the 2 x 4 knob cards of the main page (the metal
+    knob, its title or K1..K8, a CC's value and CC number, or what the knob does with an endless needle), 108 px high,
+    fill the screen to the bottom: no pads, no strip, no footer. < > still step the pages. PATCH held + OCT-: the
+    page with its pads again. From another page, either combination opens PATCH that way. OCT+ / OCT- alone still
+    set the octave.
   - The footer shows the last pad used (for 3 s), or the help while PATCH is held (the pads take the strip's room).
   - The pads light in their colour when set, white while held or toggled on, and stay dark when empty.
 - USB: the HID interface gains two reports.

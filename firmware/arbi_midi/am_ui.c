@@ -4,7 +4,7 @@
  *    0 ..  21  header: ARBI MIDI, MIDI activity, the page and bank (MIDI CTRL: "KNOBS B") or the personality (yellow)
  *   22 .. 190  the body: the 2 x 4 knob cards (am_knob.c: the BANNER metal knob), K1..K4 on top, K5..K8 below; or
  *              a PATCH page (two short knob rows, the 16 pads under them 4 x 4 down to the footer: am_draw_patch;
- *              a knob turned: the whole screen, am_draw_kview, as the volume view); or
+ *              PATCH + OCT+: the 8 knobs alone, 2 x 4 cards 108 high down to the bottom, no footer: am_draw_kgrid); or
  *              the fader page (4 vertical faders); or the DAW personality's message
  *  192 .. 221  the strip: learn; the program number; the 4 horizontal faders (a fader moved on the knob grid); or the
  *              last note and its velocity (3+ notes held: the chord's name) with a 37-key keyboard, the keys held lit
@@ -1124,9 +1124,8 @@ static void am_draw_padpage(void)
  * it does), the page's 16 pads under them as a 4 x 4 grid of rounded cards down to the footer (the strip's room; its
  * lines go to the footer, am_pp_foot). A pad card is the colour its LED shows (am_pp_pad_led: its colour, white while
  * held or on, the page map while PATCH is held), outlined when empty, framed white when pressed last; its number, its
- * title or what it does (the map: the page's name). A knob turned shows big over the pads (its title or what it does,
- * the action, a CC's value, the side turned) until AM_PP_SHOW_MS after the last turn; another knob takes over. Only
- * what changed is drawn. ---- */
+ * title or what it does (the map: the page's name). A knob turned: its card only (lit while turned), no view over
+ * the page. PATCH + OCT+: the knobs alone (am_draw_kgrid), PATCH + OCT-: the page again. Only what changed is drawn. ---- */
 #define AM_PPK_Y 23                                     /* knob rows: y 23 and 44, 20 high */
 #define AM_PPK_H 20
 #define AM_PPP_Y 67                                     /* pad rows: y 67, 105, 143, 181: 38 a row, the card 35 */
@@ -1136,18 +1135,8 @@ typedef struct {
     uint8_t rgb[3], sel, act;
     char n[16];                                         /* the title, or (act) what it does; the map: the page's name */
 } am_ppshow_t;
-typedef struct {
-    uint8_t k, t, enc, res;                             /* (enc: an encoder, else the arrows) */
-    uint16_t col;
-    char big[16], act[28];
-    uint8_t v, dir, pos, res2;                          /* what moves (live): a CC's value, the side, an endless needle */
-} am_ppov_t;
-static uint32_t am_ppo_full, am_ppo_live;               /* (the tests) whole views drawn, live parts drawn */
-static void am_big_text(int32_t x0, int32_t w, int32_t y, int32_t h, const char *s, uint32_t maxmag, uint16_t fg,
-                        uint16_t bg);                   /* (below, with the volume view) */
 static am_card_t am_ppk_shown[8];
 static am_ppshow_t am_ppp_shown[16];
-static am_ppov_t am_ppo_shown;
 static uint8_t am_pp_shown_ok;                          /* bit per row: knob rows 0, 1; pad rows 2..5 */
 static void am_pp_view(uint32_t p, am_ppshow_t *s)
 {
@@ -1163,61 +1152,6 @@ static void am_pp_view(uint32_t p, am_ppshow_t *s)
         am_pp_pad_does(&apt.pg[apt.page].pad[p], s->n, sizeof s->n);
         s->act = 1;
     }
-}
-static void am_pp_ov(uint32_t i, am_ppov_t *o)          /* what the big view of knob i shows */
-{
-    static const char *const AX[AM_KA_N] = {"MOUSE X", "MOUSE Y", "WHEEL", "H WHEEL"};
-    const am_pknob_t *k = &apt.pg[apt.page].knob[i & 7u];
-    char t[AM_PP_TN + 1], a[16], b[16];
-    memset(o, 0, sizeof *o);
-    o->k = (uint8_t)i;
-    o->t = k->t;
-    o->dir = (uint8_t)(apt.kdir[i & 7u] > 0 ? 1 : 2);
-    o->enc = (uint8_t)((k->cp & AM_KV_ENC) ? 1 : (k->cp & AM_KV_ARROWS) ? 0 : (k->t == AM_KT_CC || k->t == AM_KT_CWMIDI));
-    o->pos = apt.kpos[i & 7u];
-    o->col = k->col ? am_tt_rgb(k->col - 1u) : BK_COL[i & 3u];
-    am_pp_title(apt.page, AM_PP_PADS + i, t);
-    a[0] = b[0] = 0;
-    switch (k->t) {
-    case AM_KT_CC:
-        o->v = apt.kv[apt.page][i & 7u];
-        str_cpy(a, "CC", sizeof a);
-        fmt_int(a + 2, k->a);
-        str_cpy(o->act, "CC ", sizeof o->act);
-        fmt_int(o->act + 3, k->a);
-        break;
-    case AM_KT_MOUSE:
-        str_cpy(a, AX[k->a % AM_KA_N], sizeof a);
-        str_cpy(o->act, a, sizeof o->act);
-        str_cpy(o->act + str_len(o->act), "  SPEED ", sizeof o->act - str_len(o->act));
-        fmt_int(o->act + str_len(o->act), k->b);
-        break;
-    case AM_KT_CWMIDI:
-        str_cpy(a, "CW CC", sizeof a);
-        fmt_int(a + 5, k->a);
-        str_cpy(o->act, a, sizeof o->act);
-        str_cpy(o->act + str_len(o->act), "  CCW CC", sizeof o->act - str_len(o->act));
-        fmt_int(o->act + str_len(o->act), k->c);
-        break;
-    case AM_KT_CWKEY:
-        am_pp_key_name(k->a, k->b, a, sizeof a);
-        am_pp_key_name(k->c, k->d, b, sizeof b);
-        str_cpy(o->act, a, sizeof o->act);
-        str_cpy(o->act + str_len(o->act), "  /  ", sizeof o->act - str_len(o->act));
-        str_cpy(o->act + str_len(o->act), b, sizeof o->act - str_len(o->act));
-        break;
-    case AM_KT_MDRAG:
-    case AM_KT_CDRAG:
-    case AM_KT_CSNAP:
-        str_cpy(a, k->t == AM_KT_MDRAG ? "DRAG" : k->t == AM_KT_CDRAG ? "CLICK DRAG" : "DRAG SNAP", sizeof a);
-        str_cpy(o->act, a, sizeof o->act);
-        str_cpy(o->act + str_len(o->act), k->a ? "  UP DN" : "  L R", sizeof o->act - str_len(o->act));
-        break;
-    default:
-        str_cpy(a, "NOT SET", sizeof a);
-        break;
-    }
-    str_cpy(o->big, t[0] ? t : a, sizeof o->big);
 }
 static void am_draw_pp_knobs(uint32_t r, const am_card_t *c)
 {
@@ -1269,257 +1203,6 @@ static void am_draw_pp_pads(uint32_t r, const am_ppshow_t *v)
     }
     cv_blit(0, (uint32_t)(AM_PPP_Y + AM_PPP_H * (int32_t)r));
 }
-/* the BANNER metal knob of the knob cards (am_knob.c draw_knob_banner's knob: the 270 degree arc in the knob's colour,
- * the ridged skirt, the brushed cap, the dark pointer) at any size: centre (cx, cy) and the arc's outer radius r in
- * px, the rest in the card's proportions; ratio 0..1000 (the value; endless: the pointer, the arc lit round it only).
- * Drawn per pixel, anti-aliased, on bg */
-static void am_pp_metal(int32_t cx, int32_t cy, int32_t r, int32_t ratio, int endless, uint16_t col, uint16_t bg)
-{
-    const int32_t ro = r * 16, ri = ro * 304 / 400, rm = ro * 288 / 400, rc = ro * 200 / 400;
-    int32_t rr = ratio < 0 ? 0 : ratio > 1000 ? 1000 : ratio;
-    int32_t fill = endless ? -1 : rr * 4320 / 1000, pa = 135 + rr * 270 / 1000, pux, puy, x, y, x0, x1, y0, y1;
-    if (fill >= 0 && fill < 64)
-        fill = 64;                                      /* (above 0: 4 degrees at least, not a hairline) */
-    pux = bk_sin(pa + 90);
-    puy = bk_sin(pa);
-    {                                                   /* (only what lies in the canvas: a small one, a few pixels) */
-        int32_t ylo = -cv_oy, yhi = -cv_oy + (int32_t)cv_h - 1;
-        y0 = cy - r - 1 > ylo ? cy - r - 1 : ylo;
-        y1 = cy + r + 1 < yhi ? cy + r + 1 : yhi;
-        x0 = cx - r - 1 > 0 ? cx - r - 1 : 0;
-        x1 = cx + r + 1 < (int32_t)cv_w - 1 ? cx + r + 1 : (int32_t)cv_w - 1;
-    }
-    for (y = y0; y <= y1; y++)
-        for (x = x0; x <= x1; x++) {
-            int32_t dx = (x - cx) * 16, dy = (y - cy) * 16, d2 = dx * dx + dy * dy, d, a, k, m;
-            uint16_t px = bg;
-            if (d2 > (ro + 8) * (ro + 8))
-                continue;
-            d = (int32_t)bk_isqrt((uint32_t)d2);
-            a = bk_atan(dx, dy);
-            k = bk_cov(ro, d) - bk_cov(ri, d);          /* the arc's ring */
-            if (k > 0) {
-                int32_t pos = (a - 2160 + 5760) % 5760; /* from its start, 135 degrees (lower left) */
-                if (pos <= 4320)
-                    px = ux_mix(px, (endless ? (pos >= (pa - 135) * 16 - 320 && pos <= (pa - 135) * 16 + 320)
-                                             : pos <= fill) ? col : RGB(0, 0, 0), k * 100 / 16);
-            }
-            if ((m = bk_cov(rm, d)) > 0) {              /* the knob */
-                int32_t g, lit = d ? -dy * 64 / d : 0, pd;
-                if (d > rc) {                           /* the skirt: ridges, lit from above */
-                    g = 52 + lit * 30 / 64 + (((a * 48 / 5760) & 1) ? (lit > 0 ? 18 : 6) : 0);
-                    if (d > rm - 24 * r / 25)
-                        g = g * 6 / 10;
-                } else {                                /* the cap: brushed, the cross-shaped sheen */
-                    int32_t q = d2 ? 2 * dx * dy / (d2 / 64 + 1) : 0;
-                    g = 150 + 70 * (q * q / 64) / 64 - 25 * d / rc;
-                    if (d > rc - 16 * r / 25)
-                        g = g * 3 / 4 + (dy < 0 ? 40 : 0);
-                }
-                g = g < 0 ? 0 : g > 245 ? 245 : g;
-                pd = (dx * puy - dy * pux) / 1024;      /* the pointer: its distance from the line, 1/16 px */
-                if (pd < 0)
-                    pd = -pd;
-                k = (dx * pux + dy * puy) / 1024;
-                if (k > rm * 15 / 100 && k < rm * 80 / 100 && pd < 29 * r / 25) {
-                    int32_t w0 = 13 * r / 25, w1 = 29 * r / 25;
-                    g = pd < w0 ? 10 : g * (pd - w0) / (w1 - w0) + 10 * (w1 - pd) / (w1 - w0);
-                }
-                px = ux_mix(px, RGB((uint32_t)g, (uint32_t)g, (uint32_t)(g + 6)), m * 100 / 16);
-            }
-            cv_pset(x, y, px);
-        }
-}
-/* ---- a PATCH knob turned: the knob alone on the whole screen (as the System Volume view: am_draw_vol) until
- * AM_PP_SHOW_MS after the last turn, then the PATCH page again (AM_D_ALL). Its parts in screen coordinates (ox, oy:
- * where a canvas starts, so a part can be drawn alone in its own small canvas). Static (once a knob): the header band
- * (the page, the knob), the title in the knob's colour, what it does at the bottom. Live (each detent): the metal knob
- * and its two sides (a CC: its value left, "CC n" right; the others: CCW left, CW right, the side turned lit); with
- * ARROWS the band of the two arrows. ---- */
-#define AM_PPO_KX 120                                   /* the metal knob: its centre, the arc's outer radius */
-#define AM_PPO_KY 138
-#define AM_PPO_KR 60
-#define AM_PPO_SW 54                                    /* a side's box: 54 x 48, centred on the knob's height */
-#define AM_PPO_SH 48
-static uint8_t am_kv_ok;                                /* the knob view is on the screen (the static parts drawn) */
-static void am_pp_ov_knob(const am_ppov_t *o, int32_t ox, int32_t oy)
-{
-    int endless = o->t != AM_KT_CC;
-    am_pp_metal(AM_PPO_KX - ox, AM_PPO_KY - oy, AM_PPO_KR, (int32_t)(endless ? o->pos : o->v) * 1000 / 127, endless,
-                o->col, T_BG);
-}
-static void am_pp_ov_side(const am_ppov_t *o, int right, int32_t ox, int32_t oy)
-{
-    int32_t x0 = (right ? 240 - 2 - AM_PPO_SW : 2) - ox, yc = AM_PPO_KY - oy;
-    char n[8];
-    if (o->t == AM_KT_CC) {
-        if (!right) {                                   /* the value, large */
-            fmt_int(n, o->v);
-            am_big_text(x0, AM_PPO_SW, yc - 12, 26, n, 2, RGB(250, 250, 250), T_BG);
-        } else {                                        /* its CC */
-            cv_text_in(x0, yc - 16 - AF_S_CAP_Y, AM_PPO_SW, &AF_S, "CC", T_MID, T_BG);
-            str_cpy(n, o->act + 3, sizeof n);           /* ("CC 30": the number) */
-            cv_text_in(x0, yc + 2 - AF_M_CAP_Y, AM_PPO_SW, &AF_M, n, o->col, T_BG);
-        }
-        return;
-    }
-    {                                                   /* the side turned, lit */
-        int on = right ? o->dir == 1u : o->dir == 2u;
-        uint16_t c = on ? o->col : T_DIM;
-        am_mk_tri(right ? x0 + AM_PPO_SW - 10 : x0 + 2, yc - 20, 16, right, c);
-        cv_text_in(x0, yc + 4 - AF_M_CAP_Y, AM_PPO_SW, &AF_M, right ? "CW" : "CCW", c, T_BG);
-    }
-}
-static void am_pp_ov_arrows(const am_ppov_t *o, int32_t ox, int32_t oy)   /* ARROWS: the band, y 150 .. 189 */
-{
-    uint16_t lb = o->dir == 2u ? o->col : T_SURF, rb = o->dir == 1u ? o->col : T_SURF;
-    uint16_t lt = o->dir == 2u ? RGB(0, 0, 0) : T_MID, rt = o->dir == 1u ? RGB(0, 0, 0) : T_MID;
-    cv_rrect(20 - ox, 150 - oy, 96, 40, -8, lb, T_BG);
-    cv_rrect(124 - ox, 150 - oy, 96, 40, -8, rb, T_BG);
-    am_mk_tri(30 - ox, 162 - oy, 16, 0, lt);
-    am_mk_tri(202 - ox, 162 - oy, 16, 1, rt);
-    cv_text(46 - ox, 150 - oy + CAP_IN(M, 40), &AF_M, "CCW", lt);
-    cv_text_r(196 - ox, 150 - oy + CAP_IN(M, 40), &AF_M, "CW", rt, rb);
-}
-static const am_ppov_t *am_ppo;
-static void am_pp_ov_paint(void)                        /* the whole knob view, 240 x 240 (cv_oy: which half) */
-{
-    const am_ppov_t *o = am_ppo;
-    char h[24];
-    str_cpy(h, "PATCH ", sizeof h);                     /* the header band: "PATCH 3  K5" (as the volume view's) */
-    fmt_int(h + str_len(h), (int32_t)apt.page + 1);
-    str_cpy(h + str_len(h), "   K", sizeof h - str_len(h));
-    fmt_int(h + str_len(h), (int32_t)o->k + 1);
-    cv_rect(0, 0, 240, AM_HEAD_H - 1, UX_HEAD);
-    cv_rect(0, AM_HEAD_H - 1, 240, 1, UX_BANDLN);
-    cv_text_in(0, CAP_IN(S, AM_HEAD_H - 1), 240, &AF_S, h, T_MID, UX_HEAD);
-    if (o->act[0]) {                                    /* what it does, at the bottom */
-        char t[28];
-        text_fit(t, sizeof t, o->act, &AF_S, 228);
-        cv_text_in(0, 214 + CAP_IN(S, 20), 240, &AF_S, t, T_MID, T_BG);
-    }
-    if (o->t && o->enc) {                               /* an encoder: the title over the metal knob, the sides */
-        am_big_text(8, 224, 34, 26, o->big, 2, o->col, T_BG);
-        am_pp_ov_knob(o, 0, 0);
-        am_pp_ov_side(o, 0, 0, 0);
-        am_pp_ov_side(o, 1, 0, 0);
-        return;
-    }
-    am_big_text(8, 224, 64, 60, o->big, 3, o->t ? o->col : T_DIM, T_BG);
-    if (o->t)
-        am_pp_ov_arrows(o, 0, 0);
-}
-/* the part of the knob a turn changes, from was to now: the pointer (both places) and the arc between the two (or
- * an endless knob's lit stretch, both places), as two rectangles in screen coordinates (x0 y0 x1 y1, inclusive) */
-typedef struct { int32_t x0, y0, x1, y1; } am_rect_t;
-static void am_rect_pt(am_rect_t *q, int32_t x, int32_t y, int32_t pad)
-{
-    if (x - pad < q->x0) q->x0 = x - pad;
-    if (y - pad < q->y0) q->y0 = y - pad;
-    if (x + pad > q->x1) q->x1 = x + pad;
-    if (y + pad > q->y1) q->y1 = y + pad;
-}
-static int32_t am_pp_kang(const am_ppov_t *o)           /* the pointer's angle, degrees (135: the lower left) */
-{
-    int32_t rr = (int32_t)(o->t != AM_KT_CC ? o->pos : o->v) * 1000 / 127;
-    return 135 + (rr > 1000 ? 1000 : rr) * 270 / 1000;
-}
-static void am_pp_kdirty(const am_ppov_t *was, const am_ppov_t *now, am_rect_t *ptr, am_rect_t *arc)
-{
-    const int32_t r = AM_PPO_KR, rm = r * 288 / 400, ri = r * 304 / 400;
-    int32_t a0 = am_pp_kang(was), a1 = am_pp_kang(now), lo, hi, a, k;
-    ptr->x0 = ptr->y0 = arc->x0 = arc->y0 = 1 << 20;
-    ptr->x1 = ptr->y1 = arc->x1 = arc->y1 = -(1 << 20);
-    for (k = 0; k < 2; k++) {                           /* the pointer, from 15 % to 80 % of the knob, where it was and is */
-        int32_t pa = k ? a1 : a0, c = bk_sin(pa + 90), sn = bk_sin(pa);
-        am_rect_pt(ptr, AM_PPO_KX + c * rm * 15 / 102400, AM_PPO_KY + sn * rm * 15 / 102400, 6);
-        am_rect_pt(ptr, AM_PPO_KX + c * rm * 80 / 102400, AM_PPO_KY + sn * rm * 80 / 102400, 6);
-    }
-    lo = a0 < a1 ? a0 : a1;
-    hi = a0 < a1 ? a1 : a0;
-    if (now->t != AM_KT_CC) {                           /* endless: the lit stretch, +-20 degrees round the pointer */
-        lo -= 22;
-        hi += 22;
-    }
-    for (a = lo; ; a += 5) {                            /* the arc's ring between the two, every 5 degrees */
-        int32_t aa = a > hi ? hi : a, c = bk_sin(aa + 90), sn = bk_sin(aa);
-        am_rect_pt(arc, AM_PPO_KX + c * (r + 1) / 1024, AM_PPO_KY + sn * (r + 1) / 1024, 3);
-        am_rect_pt(arc, AM_PPO_KX + c * (ri - 1) / 1024, AM_PPO_KY + sn * (ri - 1) / 1024, 3);
-        if (aa == hi)
-            break;
-    }
-}
-static void am_pp_ov_rect(const am_ppov_t *o, am_rect_t q)   /* that rectangle of the knob, drawn again */
-{
-    const int32_t kx0 = AM_PPO_KX - AM_PPO_KR - 2, ky0 = AM_PPO_KY - AM_PPO_KR - 2, kx1 = kx0 + 2 * AM_PPO_KR + 4,
-                  ky1 = ky0 + 2 * AM_PPO_KR + 4;
-    if (q.x0 < kx0) q.x0 = kx0;
-    if (q.y0 < ky0) q.y0 = ky0;
-    if (q.x1 > kx1) q.x1 = kx1;
-    if (q.y1 > ky1) q.y1 = ky1;
-    if (q.x1 < q.x0 || q.y1 < q.y0)
-        return;
-    cv_begin((uint32_t)(q.x1 - q.x0 + 1), (uint32_t)(q.y1 - q.y0 + 1), T_BG);
-    am_pp_ov_knob(o, q.x0, q.y0);
-    cv_blit((uint32_t)q.x0, (uint32_t)q.y0);
-}
-/* each detent: only what moved, each its own small canvas (the panel is written at 12 MHz with no tearing sync: a big
- * area takes longer than its 60 Hz refresh and shows half old, half new; a few small rectangles do not): the
- * knob's pointer and the arc between was and now; a side only when what it shows changed ("CC n" never) */
-static void am_pp_ov_live(const am_ppov_t *o, const am_ppov_t *was)
-{
-    cv_oy = 0;
-    if (o->t && o->enc) {
-        int32_t sy = AM_PPO_KY - AM_PPO_SH / 2;
-        int cc = o->t == AM_KT_CC;
-        am_rect_t ptr, arc;
-        am_pp_kdirty(was, o, &ptr, &arc);
-        am_pp_ov_rect(o, ptr);
-        am_pp_ov_rect(o, arc);
-        if (cc ? o->v != was->v : o->dir != was->dir) {
-            cv_begin(AM_PPO_SW, AM_PPO_SH, T_BG);
-            am_pp_ov_side(o, 0, 2, sy);
-            cv_blit(2, (uint32_t)sy);
-        }
-        if (!cc && o->dir != was->dir) {
-            cv_begin(AM_PPO_SW, AM_PPO_SH, T_BG);
-            am_pp_ov_side(o, 1, 240 - 2 - AM_PPO_SW, sy);
-            cv_blit(240 - 2 - AM_PPO_SW, (uint32_t)sy);
-        }
-    } else if (o->t && o->dir != was->dir) {
-        cv_begin(204, 42, T_BG);
-        am_pp_ov_arrows(o, 18, 149);
-        cv_blit(18, 149);
-    }
-}
-/* the knob view (am_ui_frame, while apt.kshow): another knob (or the first): the whole screen, as two canvases; the
- * same knob turned: only its live parts; nothing changed: nothing drawn */
-static void am_draw_kview(int all)
-{
-    am_ppov_t o;
-    uint32_t sk = (uint32_t)((const uint8_t *)&o.v - (const uint8_t *)&o);   /* (the static part's size) */
-    am_pp_ov(apt.kshow - 1u, &o);
-    if (all || !am_kv_ok || memcmp(&o, &am_ppo_shown, sk)) {
-        am_ppo = &o;
-        cv_begin(240, 120, T_BG);
-        cv_oy = 0;
-        am_pp_ov_paint();
-        cv_blit(0, 0);
-        cv_begin(240, 120, T_BG);
-        cv_oy = -120;
-        am_pp_ov_paint();
-        cv_blit(0, 120);
-        cv_oy = 0;
-        am_ppo_full++;
-    } else if (memcmp(&o.v, &am_ppo_shown.v, sizeof o - sk)) {
-        am_pp_ov_live(&o, &am_ppo_shown);
-        am_ppo_live++;
-    } else {
-        return;
-    }
-    am_ppo_shown = o;
-    am_kv_ok = 1;
-}
 static void am_draw_patch(int all)
 {
     am_card_t now[8];
@@ -1549,6 +1232,40 @@ static void am_draw_patch(int all)
                 memcpy(&am_ppp_shown[r * 4u], &v[r * 4u], 4u * sizeof v[0]);
                 am_pp_shown_ok |= (uint8_t)(4u << r);
             }
+    }
+}
+
+/* PATCH + OCT+: the 8 knobs alone under the header, the knob cards of the main page (am_knob.c, the BANNER metal knob)
+ * 108 high in place of 84, two rows down to the bottom of the screen (no strip, no footer); the knob, its title and
+ * value in the middle of the card. A card is drawn only when what it shows changed (a turn: that card alone) */
+#define AM_KG_H 108                                     /* rows at y 22 and 131 */
+#define AM_KG_Y(r) (AM_HEAD_H + (AM_KG_H + 1) * (int32_t)(r))
+static am_card_t am_kg_shown[8];
+static uint8_t am_kg_ok;                                /* bit per card */
+static uint32_t am_kg_drawn;                            /* (the tests) cards drawn */
+static void am_draw_kgrid(int all)
+{
+    am_card_t now[8];
+    uint32_t i;
+    am_pp_kcards(now);
+    for (i = 0; i < 8u; i++) {
+        const am_card_t *c = &now[i];
+        if (!all && ((am_kg_ok >> i) & 1u) && am_card_same(c, &am_kg_shown[i]))
+            continue;
+        cv_begin(AM_CARD_W, AM_KG_H, T_BG);
+        cv_rect(0, 0, AM_CARD_W, AM_KG_H, T_SURF);
+        cv_oy = (AM_KG_H - AM_CARD_H) / 2;              /* (the 84-high card's knob, in the middle) */
+        bk_endless = (uint8_t)(c->kind == AM_CK_ENDLESS);
+        bk_cc = c->cc;
+        draw_knob_banner(i, c->title[0] ? c->title : c->label, c->val, c->unit, c->dim ? T_DIM : T_TEXT, c->ratio);
+        bk_endless = 0;
+        bk_cc = 0;
+        cv_oy = 0;
+        cv_frame(0, 0, AM_CARD_W, AM_KG_H, T_LINE);
+        cv_blit((uint32_t)AM_CARD_X(i & 3u), (uint32_t)AM_KG_Y(i >> 2));
+        am_kg_shown[i] = *c;
+        am_kg_ok |= (uint8_t)(1u << i);
+        am_kg_drawn++;
     }
 }
 
@@ -1673,16 +1390,6 @@ static void am_ui_frame(void)
         return;
     }
     am_vshown_ok = 0;
-    if (am.pers == AM_P_DUMB && am.page == AM_PG_PATCH && apt.kshow) {
-        am_draw_kview((d & AM_D_BODY) != 0);            /* (a PATCH knob turned: the whole screen, as the volume) */
-        if (d & AM_D_PADS)
-            am_draw_pads();
-        return;
-    }
-    if (am_kv_ok) {                                     /* the knob view gone (its time up, another page): all again */
-        am_kv_ok = 0;
-        d = AM_D_ALL;
-    }
     if ((d & AM_D_HEAD) || act != am_head_act)
         am_draw_head();
     if (am.pers == AM_P_MCU) {
@@ -1709,6 +1416,15 @@ static void am_ui_frame(void)
         }
         if (d & (AM_D_CARDS | AM_D_BODY))
             am_draw_faders((d & AM_D_BODY) != 0);
+    } else if (am.pers == AM_P_DUMB && am.page == AM_PG_PATCH && apt.kgrid) {
+        if (d & AM_D_BODY) {
+            lcd_fill(0, AM_HEAD_H, 240, 240 - AM_HEAD_H, T_BG);   /* (the footer's room too) */
+            am_shown_ok = 0;
+            am_pp_shown_ok = 0;
+            am_kg_ok = 0;
+        }
+        if (d & (AM_D_CARDS | AM_D_BODY))
+            am_draw_kgrid((d & AM_D_BODY) != 0);
     } else if (am.pers == AM_P_DUMB && am.page == AM_PG_PATCH) {
         if (d & AM_D_BODY) {
             lcd_fill(0, AM_HEAD_H, 240, AM_FOOT_Y - AM_HEAD_H, T_BG);   /* (the pads: the strip's room too) */
@@ -1724,7 +1440,7 @@ static void am_ui_frame(void)
     }
     if ((d & AM_D_STRIP) && !(am.pers == AM_P_DUMB && am.page == AM_PG_PATCH))   /* (PATCH: the pads are there) */
         am_draw_strip();
-    if (d & AM_D_FOOT)
+    if ((d & AM_D_FOOT) && !(am.pers == AM_P_DUMB && am.page == AM_PG_PATCH && apt.kgrid))   /* (the knobs alone: none) */
         am_draw_foot();
     if (d & AM_D_PADS)
         am_draw_pads();
