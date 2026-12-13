@@ -4,7 +4,8 @@
  *    0 ..  21  header: ARBI MIDI, MIDI activity, the page and bank (MIDI CTRL: "KNOBS B") or the personality (yellow)
  *   22 .. 190  the body: the 2 x 4 knob cards (am_knob.c: the BANNER metal knob), K1..K4 on top, K5..K8 below; or
  *              a PATCH page (two short knob rows, the 16 pads under them 4 x 4 down to the footer: am_draw_patch;
- *              PATCH + OCT+: the 8 knobs alone, 2 x 4 cards 108 high down to the bottom, no footer: am_draw_kgrid); or
+ *              PATCH + OCT+: the 2 x 4 knob cards, the 16 pads small under them in 2 rows of 8 to the bottom, no
+              footer: am_draw_kgrid); or
  *              the fader page (4 vertical faders); or the DAW personality's message
  *  192 .. 221  the strip: learn; the program number; the 4 horizontal faders (a fader moved on the knob grid); or the
  *              last note and its velocity (3+ notes held: the chord's name) with a 37-key keyboard, the keys held lit
@@ -1125,7 +1126,7 @@ static void am_draw_padpage(void)
  * lines go to the footer, am_pp_foot). A pad card is the colour its LED shows (am_pp_pad_led: its colour, white while
  * held or on, the page map while PATCH is held), outlined when empty, framed white when pressed last; its number, its
  * title or what it does (the map: the page's name). A knob turned: its card only (lit while turned), no view over
- * the page. PATCH + OCT+: the knobs alone (am_draw_kgrid), PATCH + OCT-: the page again. Only what changed is drawn. ---- */
+ * the page. PATCH + OCT+: the knobs big, the pads small (am_draw_kgrid), PATCH + OCT-: the page again. Only what changed is drawn. ---- */
 #define AM_PPK_Y 23                                     /* knob rows: y 23 and 44, 20 high */
 #define AM_PPK_H 20
 #define AM_PPP_Y 67                                     /* pad rows: y 67, 105, 143, 181: 38 a row, the card 35 */
@@ -1235,38 +1236,68 @@ static void am_draw_patch(int all)
     }
 }
 
-/* PATCH + OCT+: the 8 knobs alone under the header, the knob cards of the main page (am_knob.c, the BANNER metal knob)
- * 108 high in place of 84, two rows down to the bottom of the screen (no strip, no footer); the knob, its title and
- * value in the middle of the card. A card is drawn only when what it shows changed (a turn: that card alone) */
-#define AM_KG_H 108                                     /* rows at y 22 and 131 */
-#define AM_KG_Y(r) (AM_HEAD_H + (AM_KG_H + 1) * (int32_t)(r))
+/* PATCH + OCT+: the 8 knobs big under the header, the knob cards of the main page (am_knob.c, the BANNER metal knob:
+ * its title or K1..K8, a CC's value and CC, or what it does with an endless needle), and the page's 16 pads small
+ * under them, two rows of 8 (pad 1 top left, 9 below it) down to the bottom of the screen: no strip, no footer. A
+ * pad is the colour its LED shows (am_pp_view), outlined when empty, framed white when pressed last. Only what
+ * changed is drawn (a turn: that card alone; an LED: its row of pads) */
+#define AM_KG_PY 192                                    /* pad rows: y 192 and 216, 24 a row, the pad 22 */
+#define AM_KG_PH 24
+#define AM_KG_PCH 22
+#define AM_KG_PX(c) (3 + (int32_t)(c) * 236 / 8)        /* (columns 0, 2, 4, 6 on the knob cards' edges) */
 static am_card_t am_kg_shown[8];
+static am_ppshow_t am_kgp_shown[16];
 static uint8_t am_kg_ok;                                /* bit per card */
-static uint32_t am_kg_drawn;                            /* (the tests) cards drawn */
+static uint8_t am_kgp_ok;                               /* bit per pad row */
+static uint32_t am_kg_drawn, am_kgp_drawn;              /* (the tests) cards, pad rows drawn */
+static void am_draw_kg_pads(uint32_t r, const am_ppshow_t *v)
+{
+    uint32_t c;
+    cv_begin(240, AM_KG_PH, T_BG);
+    for (c = 0; c < 8u; c++) {
+        uint32_t q = r * 8u + c;
+        int32_t x = AM_KG_PX(c), w = AM_KG_PX(c + 1u) - x - 2, h = AM_KG_PCH, in = v[q].sel ? 2 : 1;
+        int on = v[q].rgb[0] | v[q].rgb[1] | v[q].rgb[2];
+        uint16_t col = on ? RGB(v[q].rgb[0], v[q].rgb[1], v[q].rgb[2]) : T_SURF;
+        uint16_t ring = v[q].sel ? RGB(250, 250, 250) : on ? col : RGB(120, 120, 124);
+        cv_rrect(x, 0, w, h, -4, ring, T_BG);
+        if (v[q].sel || !on)
+            cv_rrect(x + in, in, w - 2 * in, h - 2 * in, -3, col, ring);
+    }
+    cv_blit(0, (uint32_t)(AM_KG_PY + AM_KG_PH * (int32_t)r));
+    am_kgp_drawn++;
+}
 static void am_draw_kgrid(int all)
 {
     am_card_t now[8];
-    uint32_t i;
+    am_ppshow_t v[16];
+    uint32_t i, r;
     am_pp_kcards(now);
     for (i = 0; i < 8u; i++) {
         const am_card_t *c = &now[i];
         if (!all && ((am_kg_ok >> i) & 1u) && am_card_same(c, &am_kg_shown[i]))
             continue;
-        cv_begin(AM_CARD_W, AM_KG_H, T_BG);
-        cv_rect(0, 0, AM_CARD_W, AM_KG_H, T_SURF);
-        cv_oy = (AM_KG_H - AM_CARD_H) / 2;              /* (the 84-high card's knob, in the middle) */
+        cv_begin(AM_CARD_W, AM_CARD_H, T_BG);
+        cv_rect(0, 0, AM_CARD_W, AM_CARD_H, T_SURF);
         bk_endless = (uint8_t)(c->kind == AM_CK_ENDLESS);
         bk_cc = c->cc;
         draw_knob_banner(i, c->title[0] ? c->title : c->label, c->val, c->unit, c->dim ? T_DIM : T_TEXT, c->ratio);
         bk_endless = 0;
         bk_cc = 0;
-        cv_oy = 0;
-        cv_frame(0, 0, AM_CARD_W, AM_KG_H, T_LINE);
-        cv_blit((uint32_t)AM_CARD_X(i & 3u), (uint32_t)AM_KG_Y(i >> 2));
+        cv_frame(0, 0, AM_CARD_W, AM_CARD_H, T_LINE);
+        cv_blit((uint32_t)AM_CARD_X(i & 3u), (uint32_t)AM_CARD_Y(i >> 2));
         am_kg_shown[i] = *c;
         am_kg_ok |= (uint8_t)(1u << i);
         am_kg_drawn++;
     }
+    for (i = 0; i < 16u; i++)
+        am_pp_view(i, &v[i]);
+    for (r = 0; r < 2u; r++)
+        if (all || !((am_kgp_ok >> r) & 1u) || memcmp(&v[r * 8u], &am_kgp_shown[r * 8u], 8u * sizeof v[0])) {
+            am_draw_kg_pads(r, v);
+            memcpy(&am_kgp_shown[r * 8u], &v[r * 8u], 8u * sizeof v[0]);
+            am_kgp_ok |= (uint8_t)(1u << r);
+        }
 }
 
 /* ---- Mouse Mode, fader 3 / 4 moved: the volume alone on the whole screen (BANNER style) until AM_VOL_SHOW_MS
@@ -1422,8 +1453,9 @@ static void am_ui_frame(void)
             am_shown_ok = 0;
             am_pp_shown_ok = 0;
             am_kg_ok = 0;
+            am_kgp_ok = 0;
         }
-        if (d & (AM_D_CARDS | AM_D_BODY))
+        if (d & (AM_D_CARDS | AM_D_BODY | AM_D_PADS))  /* (the pads follow the LEDs) */
             am_draw_kgrid((d & AM_D_BODY) != 0);
     } else if (am.pers == AM_P_DUMB && am.page == AM_PG_PATCH) {
         if (d & AM_D_BODY) {

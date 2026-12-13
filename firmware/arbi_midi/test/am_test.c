@@ -4280,8 +4280,8 @@ int main(int argc, char **argv)
         turn(0, 1, 100);
         frame();
         CHECK(PPI(5) == T_SURF && PPE(5) == RGB(120, 120, 124) && fb[25 * 240 + 4] != T_BG && fb[230 * 240 + 5] == UX_BAND);
-        /* PATCH + OCT+: the 8 knobs alone, 2 x 4 cards 108 high under the header down to the bottom (no pads, no strip,
-         * no footer); PATCH + OCT-: the page again. OCT+ / OCT- alone: the octave, as on every page */
+        /* PATCH + OCT+: the 2 x 4 knob cards of the main page under the header, the 16 pads small under them (two rows
+         * of 8, y 192 and 216; no strip, no footer); PATCH + OCT-: the page again. OCT+ / OCT- alone: the octave */
         {
             static uint16_t snap[240 * 240];
             int8_t o0 = am.oct;
@@ -4292,20 +4292,34 @@ int main(int argc, char **argv)
             ev(AM_EV_BTN, AM_B_PATCH, 0);
             CHECK(apt.kgrid == 1 && am.page == AM_PG_PATCH && am.oct == o0 && !apt.dn && apt.page == 0);
             frame();
-            CHECK(fb[2 * 240 + 2] != T_BG && fb[230 * 240 + 5] == T_SURF && fb[(22 + 108 + 1) * 240 + 5] == T_LINE &&
-                  fb[(22 + 54) * 240 + 3] == T_LINE && am_kg_ok == 0xFF);
-            dump("patch_knobs_alone");
+            CHECK(fb[2 * 240 + 2] != T_BG && fb[(22 + 85) * 240 + 5] == T_LINE && fb[(22 + 54) * 240 + 3] == T_LINE &&
+                  fb[230 * 240 + 5] != UX_BAND && fb[(192 + 11) * 240 + 3] != T_BG && fb[(216 + 11) * 240 + 3] != T_BG &&
+                  fb[(192 + 11) * 240 + 31] == T_BG && fb[238 * 240 + 5] == T_BG && am_kg_ok == 0xFF && am_kgp_ok == 3);
+            dump("patch_knobs_pads");
             g0 = am_kg_drawn;                           /* a turn: that card alone, nothing cleared */
             turn(0, 1, 30);
             lcd_px = lcd_fills = 0;
             frame();
-            CHECK(am_kg_drawn == g0 + 1 && lcd_fills == 0 && lcd_px == 57u * 108u && am_kg_shown[0].kind == AM_CK_KNOB &&
+            CHECK(am_kg_drawn == g0 + 1 && lcd_fills == 0 && lcd_px == 57u * 84u && am_kg_shown[0].kind == AM_CK_KNOB &&
                   am_kg_shown[0].ratio == apt.kv[0][0] * 1000 / 127);
             frame();                                    /* nothing changed: nothing drawn */
             CHECK(am_kg_drawn == g0 + 1);
             am_pers_rx_cable(cc, AM_CBL_MIDI);          /* (the DAW's feedback for MIDI CTRL's K1: not this page's) */
             frame();
             CHECK(am_kg_drawn == g0 + 1);
+            {   /* a pad pressed: its row of pads only (lit while held), no card */
+                uint32_t p0;
+                apt.lastp = 0;                          /* (pad 10 empty: the press frames it white, pressed last) */
+                am.dirty |= AM_D_PADS;
+                frame();
+                p0 = am_kgp_drawn;
+                ev(AM_EV_PAD, 9, 100);
+                frame();
+                CHECK(am_kgp_drawn == p0 + 1 && am_kg_drawn == g0 + 1);
+                dump("patch_knobs_pad_held");
+                ev(AM_EV_PAD, 9, 0);
+                frame();
+            }
             memcpy(snap, fb, sizeof snap);
             redraw();                                   /* (the whole screen again: the same pixels) */
             CHECK(memcmp(snap + 22 * 240, fb + 22 * 240, sizeof snap - 22 * 240 * sizeof snap[0]) == 0);
@@ -4315,7 +4329,7 @@ int main(int argc, char **argv)
             CHECK(am.oct == o0);
             press(AM_B_RIGHT);                          /* < >: the pages, still the knobs alone */
             frame();
-            CHECK(apt.page == 1 && apt.kgrid == 1 && fb[230 * 240 + 5] == T_SURF);
+            CHECK(apt.page == 1 && apt.kgrid == 1 && fb[230 * 240 + 5] != UX_BAND);
             press(AM_B_LEFT);
             frame();
             ev(AM_EV_BTN, AM_B_PATCH, 1);

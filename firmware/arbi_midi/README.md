@@ -548,9 +548,10 @@ page; KNOB / FADER BANK leave. DAW MODE keeps its own meaning for these buttons.
     (or what they do). Each card is the colour its LED shows (white while held or toggled on; the page map, with the
     pages' names, while PATCH is held); an empty pad is outlined, and the pad last pressed is framed white.
   - A knob turned updates its own card only; nothing is shown over the pads.
-  - PATCH held + OCT+: the 8 knobs alone. The header stays; under it the 2 x 4 knob cards of the main page (the metal
-    knob, its title or K1..K8, a CC's value and CC number, or what the knob does with an endless needle), 108 px high,
-    fill the screen to the bottom: no pads, no strip, no footer. < > still step the pages. PATCH held + OCT-: the
+  - PATCH held + OCT+: the knobs big. The header stays; under it the 2 x 4 knob cards of the main page (the metal
+    knob, its title or K1..K8, a CC's value and CC number, or what the knob does with an endless needle), and the
+    page's 16 pads small under them in two rows of 8 (pad 1 top left, pad 9 below it) to the bottom of the screen,
+    in their LED colours: no strip, no footer. < > still step the pages. PATCH held + OCT-: the
     page with its pads again. From another page, either combination opens PATCH that way. OCT+ / OCT- alone still
     set the octave.
   - The footer shows the last pad used (for 3 s), or the help while PATCH is held (the pads take the strip's room).

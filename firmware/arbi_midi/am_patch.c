@@ -127,7 +127,7 @@ static struct {
     uint32_t saves, fails;
     uint8_t page, dn, used;                             /* the page shown; PATCH held, something done while held */
     uint8_t lastp;                                      /* the pad last pressed on this page + 1 (0 none): framed */
-    uint8_t kgrid;                                      /* the knobs alone on the screen (PATCH + OCT+; PATCH + OCT-: off) */
+    uint8_t kgrid;                                      /* the knobs big, the pads small (PATCH + OCT+; PATCH + OCT-: off) */
     uint8_t kpos[AM_PP_KNOBS];                          /* an endless knob's needle on its card there (0..127, wraps) */
     struct {                                            /* a drag knob (AM_KT_*DRAG, CSNAP) being turned */
         uint8_t on, k, btn, wait;                       /* on; the knob; its button; waiting for its spot (CDRAG) */
@@ -1325,7 +1325,7 @@ static void am_pp_cards(am_card_t *out)
         }
     }
 }
-/* the knobs alone (apt.kgrid): the BANNER metal knob per card (am_ui.c am_draw_kgrid); its title, or K1..K8 on top.
+/* the knobs big (apt.kgrid): the BANNER metal knob per card (am_ui.c am_draw_kgrid); its title, or K1..K8 on top.
  * A CC: the arc its value, the value and its CC under the knob; anything else endless: the needle turns, what it does
  * under it */
 static void am_pp_kcards(am_card_t *out)
