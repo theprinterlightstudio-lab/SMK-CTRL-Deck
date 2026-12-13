@@ -859,9 +859,178 @@ static void am_mouse_vh_in(const uint8_t *m)
     case AM_VH_KEYBED:
         am_kb_in(m);
         break;
-    case AM_VH_CTRL:
-        am_ctl_in(m);
+    case AM_VH_ACTION_REGISTER: { /* V2: Helper registers plugin action with firmware */
+        /* m[1] = seq, m[2] = payload_len, m[3] = reserved */
+        /* Payload starts at m[4]: plugin_id (up to 32 bytes), action_id (up to 32 bytes) */
+        const uint8_t *p = &m[4];
+        uint32_t i;
+        uint8_t reg = 0;
+        /* Find empty slot or existing entry */
+        for (i = 0; i < SMKPROFILE_ACTION_REGISTRY_MAX; i++) {
+            if (smkprofile_action_registry[i].handle == 0xFF) {
+                /* Empty slot */
+                smkprofile_action_registry[i].handle = (uint8_t)i;
+                break;
+            }
+            if (smkprofile_action_registry[i].handle != 0xFF &&
+                !strcmp(smkprofile_action_registry[i].plugin_id, (const char *)p) &&
+                !strcmp(smkprofile_action_registry[i].action_id, (const char *)(p + 32))) {
+                /* Already registered - update */
+                reg = 1;
+                break;
+            }
+        }
+        if (i >= SMKPROFILE_ACTION_REGISTRY_MAX) {
+            /* No room - reject */
+            am_mouse_vh(AM_VH_ACTION_RESULT, 0x43, 1); /* result = UNSUPPORTED? */
+            break;
+        }
+        /* Copy plugin_id and action_id */
+        memset(smkprofile_action_registry[i].plugin_id, 0, 32);
+        memcpy(smkprofile_action_registry[i].plugin_id, p,          /* plugin_id */
+               p[32] ? 32 : (uint32_t)strlen((const char *)p)); /* truncated if needed */
+        memset(smkprofile_action_registry[i].action_id, 0, 32);
+        memcpy(smkprofile_action_registry[i].action_id, p + 32,   /* action_id */
+               p[64] ? 32 : (uint32_t)strlen((const char *)(p + 32)));
+        smkprofile_action_registry[i].state = SMKPROFILE_ACTION_AVAILABLE;
+        smkprofile_action_registry[i].trigger_count = 0;
+        smkprofile_action_registry[i].last_trigger_ms = 0;
+        memset(smkprofile_action_registry[i].parameters, 0, 16);
+        smkprofile_action_registry[i].parameter_count = 0;
+        /* Respond with ACTION_RESULT SUCCESS */
+        am_mouse_vh(AM_VH_ACTION_RESULT, 0x43, 1);
         break;
+    }
+    case AM_VH_CAPABILITY_SYNC: { /* V2: Helper syncs capabilities */
+        /* m[2] = capability bitmap, m[3] = reserved */
+        /* m[4..] = optional data */
+        /* Update firmware capability state */
+        /* Respond with ACTION_RESULT */
+        am_mouse_vh(AM_VH_ACTION_RESULT, 0x43, 1);
+        break;
+    }
+    case AM_VH_ACTION_TRIGGER: { /* V2: Trigger a registered plugin action */
+        /* m[4..35]: plugin_id (32 bytes), m[36..67]: action_id (32 bytes) */
+        /* m[68..69]: param_count (u16 LE), m[70..]: param data */
+        const uint8_t *p = &m[4];
+        uint32_t i;
+        char plugin_id[33] = {0};
+        char action_id[33] = {0};
+        uint8_t result = 0x04; /* default: INVALID_PARAMETERS */
+        /* Extract plugin_id */
+        memcpy(plugin_id, p, 32);
+        /* Extract action_id */
+        memcpy(action_id, p + 32, 32);
+        /* Find registry entry */
+        for (i = 0; i < SMKPROFILE_ACTION_REGISTRY_MAX; i++) {
+            if (smkprofile_action_registry[i].handle != 0xFF &&
+                strcmp(smkprofile_action_registry[i].plugin_id, plugin_id) == 0 &&
+                strcmp(smkprofile_action_registry[i].action_id, action_id) == 0) {
+                /* Found - trigger the action */
+                smkprofile_action_registry[i].trigger_count++;
+                smkprofile_action_registry[i].last_trigger_ms = fm1_ms;
+                result = 0x00; /* SUCCESS */
+                /* TODO: Actually execute the plugin action via Helper */
+                break;
+            }
+        }
+        if (i >= SMKPROFILE_ACTION_REGISTRY_MAX) {
+            result = 0x03; /* UNAVAILABLE */
+        }
+        /* Send ACTION_RESULT back to Helper */
+        am_mouse_vh(AM_VH_ACTION_RESULT, 0x43, 1 + /* result byte */
+                    (result == 0 ? 1 : 0)); /* payload length varies */
+        /* Build result payload: result byte + optional info */
+        /* For now, just send result byte */
+        break;
+    }
+    case AM_VH_ACTION_FEEDBACK: { /* V2: Request action feedback */
+        /* m[4..35]: plugin_id, m[36..67]: action_id */
+        const uint8_t *p = &m[4];
+        char plugin_id[33] = {0};
+        char action_id[33] = {0};
+        uint8_t i;
+        /* Extract IDs */
+        memcpy(plugin_id, p, 32);
+        memcpy(action_id, p + 32, 32);
+        /* Find registry entry */
+        for (i = 0; i < SMKPROFILE_ACTION_REGISTRY_MAX; i++) {
+            if (smkprofile_action_registry[i].handle != 0xFF &&
+                strcmp(smkprofile_action_registry[i].plugin_id, plugin_id) == 0 &&
+                strcmp(smkprofile_action_registry[i].action_id, action_id) == 0) {
+                /* Send feedback */
+                /* m[0]=cmd, m[1]=seq, m[2]=len, m[3]=reserved, m[4..]=feedback data */
+                am_mouse_vh(AM_VH_ACTION_FEEDBACK, m[1], 1 + smkprofile_action_registry[i].parameter_count);
+                /* Send parameter values */
+                /* TODO: Send actual feedback data */
+                break;
+            }
+        }
+        /* If not found, send UNAVAILABLE */
+        if (i >= SMKPROFILE_ACTION_REGISTRY_MAX) {
+            am_mouse_vh(AM_VH_ACTION_FEEDBACK, m[1], 1);
+        }
+        break;
+    }
+    case AM_VH_ACTION_UPDATE: { /* V2: Synchronize action parameters */
+        /* m[4..35]: plugin_id, m[36..67]: action_id, m[68]: param_count, m[69..]: param data */
+        const uint8_t *p = &m[4];
+        char plugin_id[33] = {0};
+        char action_id[33] = {0};
+        uint8_t i, param_count = p[68];
+        /* Extract IDs */
+        memcpy(plugin_id, p, 32);
+        memcpy(action_id, p + 32, 32);
+        /* Find registry entry */
+        for (i = 0; i < SMKPROFILE_ACTION_REGISTRY_MAX; i++) {
+            if (smkprofile_action_registry[i].handle != 0xFF &&
+                strcmp(smkprofile_action_registry[i].plugin_id, plugin_id) == 0 &&
+                strcmp(smkprofile_action_registry[i].action_id, action_id) == 0) {
+                /* Update parameters */
+                memcpy(smkprofile_action_registry[i].parameters, p + 69, param_count);
+                smkprofile_action_registry[i].parameter_count = param_count;
+                /* Send ACTION_RESULT SUCCESS */
+                am_mouse_vh(AM_VH_ACTION_RESULT, 0x43, 1);
+                break;
+            }
+        }
+        if (i >= SMKPROFILE_ACTION_REGISTRY_MAX) {
+            am_mouse_vh(AM_VH_ACTION_RESULT, 0x43, 1); /* UNAVAILABLE */
+        }
+        break;
+    }
+    case AM_VH_ACTION_DISCOVER: { /* V2: Discover available actions from Helper */
+        /* Helper responds with list of registered actions */
+        /* For now, just send ACTION_RESULT */
+        am_mouse_vh(AM_VH_ACTION_RESULT, 0x43, 1);
+        break;
+    }
+    case AM_VH_ACTION_UNAVAILABLE: { /* V2: Mark action UNAVAIL */
+        /* m[4..35]: plugin_id, m[36..67]: action_id */
+        const uint8_t *p = &m[4];
+        char plugin_id[33] = {0};
+        char action_id[33] = {0};
+        uint8_t i;
+        /* Extract IDs */
+        memcpy(plugin_id, p, 32);
+        memcpy(action_id, p + 32, 32);
+        /* Find and mark UNAVAIL */
+        for (i = 0; i < SMKPROFILE_ACTION_REGISTRY_MAX; i++) {
+            if (smkprofile_action_registry[i].handle != 0xFF &&
+                strcmp(smkprofile_action_registry[i].plugin_id, plugin_id) == 0 &&
+                strcmp(smkprofile_action_registry[i].action_id, action_id) == 0) {
+                smkprofile_action_registry[i].state = SMKPROFILE_ACTION_UNAVAIL;
+                smkprofile_action_registry[i].handle = 0xFF;
+                /* Send ACTION_RESULT */
+                am_mouse_vh(AM_VH_ACTION_RESULT, 0x43, 1);
+                break;
+            }
+        }
+        if (i >= SMKPROFILE_ACTION_REGISTRY_MAX) {
+            am_mouse_vh(AM_VH_ACTION_RESULT, 0x43, 1);
+        }
+        break;
+    }
     case AM_VH_GLOBAL:
         am_glob_in(m);
         break;

@@ -324,6 +324,7 @@ static void am_hid_reset(void);
  * PC -> SMK (OUT): AM_VH_PP_SPOT_AT run ok x y (16-bit LE, 0..32767 on the main screen; ok 0: window not found)
  * A pad's action byte: AM_PA_* in bits 0..1, bit 7 its mode (AM_PA_WIN: WINDOW, else ABSOLUTE). */
 enum {
+    /* V1 commands (existing) */
     AM_VH_SNAP_BEGIN = 0x10, AM_VH_MOVE = 0x11, AM_VH_SNAP_END = 0x12, AM_VH_WHEEL = 0x13,
     AM_VH_FX_SAVE = 0x24, AM_VH_FX_BEGIN = 0x25, AM_VH_FX_BEH = 0x26, AM_VH_FX_CLEAR = 0x27,
     AM_VH_PAD_GO = 0x20, AM_VH_PAD_SAVE = 0x21, AM_VH_PAD_ACTION = 0x22, AM_VH_PAD_CLEAR = 0x23,
@@ -339,6 +340,18 @@ enum {
     AM_VH_PP_PADS = 0x8D, AM_VH_PP_KNOBS = 0x8E, AM_VH_PP_SEQ = 0x8F, AM_VH_PP_GET = 0x93, AM_VH_PP_STITLES = 0x94,
     AM_VH_PP_SPOT_AT = 0x95,
     AM_VH_SNAP_ACK = 0x90, AM_VH_PAD_RESULT = 0x91, AM_VH_FX_RESULT = 0x92,
+
+    /* V2 Plugin SDK commands - Plugin transport namespace (0x40-0x4F) */
+    AM_VH_ACTION_REGISTER = 0x40, AM_VH_CAPABILITY_SYNC = 0x41, AM_VH_ACTION_TRIGGER = 0x42,
+    AM_VH_ACTION_RESULT = 0x43, AM_VH_ACTION_FEEDBACK = 0x44, AM_VH_ACTION_UPDATE = 0x45,
+    AM_VH_ACTION_DISCOVER = 0x46, AM_VH_ACTION_UNAVAILABLE = 0x47,
+
+    /* V2 Protocol header bytes definitions */
+    V2_PROTO_VER = 0,      /* Byte 0: Protocol version */
+    V2_CMD_ID = 1,         /* Byte 1: Command ID */
+    V2_SEQ_ID = 2,         /* Byte 2: Sequence ID */
+    V2_PAYLOAD_LEN = 3,    /* Byte 3: Payload length */
+    V2_PAYLOAD_MAX = 60u,  /* Max payload bytes (4..63) */
 };
 #define AM_VH_EP 3u
 #define AM_VH_N 64u                                     /* the report size */
@@ -381,7 +394,30 @@ static uint8_t am_vh_seq;
 static uint32_t am_vh_sent, am_vh_got;
 
 static int am_vh_room(void) { return am_vq_w - am_vq_r < AM_VQ; }
-/* queue one report to the helper: cmd and up to 20 argument bytes; 0 = the ring is full */
+/* firmware action registry (max 8 entries) */
+#define SMKPROFILE_ACTION_REGISTRY_MAX 8
+
+typedef struct {
+    char plugin_id[32];
+    char action_id[32];
+    uint8_t  state;      /* 0=AVAILABLE, 1=ACTIVE, 2=UNAVAIL */
+    uint8_t  handle;     /* runtime handle (0xFF = unavailable) */
+    uint8_t  trigger_count;
+    uint32_t last_trigger_ms;
+    uint8_t  parameters[16];
+    uint8_t  parameter_count;
+} smkprofile_action_registry_t;
+
+extern smkprofile_action_registry_t smkprofile_action_registry[SMKPROFILE_ACTION_REGISTRY_MAX];
+
+/* registry operations */
+extern int smkprofile_action_register(const char *plugin_id, const char *action_id);
+extern int smkprofile_action_unregister(const char *plugin_id, const char *action_id);
+extern int smkprofile_action_set_state(const char *plugin_id, const char *action_id, uint8_t state);
+extern int smkprofile_action_get_state(const char *plugin_id, const char *action_id, uint8_t *state);
+extern int smkprofile_action_trigger(const char *plugin_id, const char *action_id, uint8_t *result);
+
+/* queue one report to the helper: V2 protocol header (ver,cmd,seq,len) + payload; 0 = the ring is full */
 static int am_vh_send(uint32_t cmd, const uint8_t *a, uint32_t n)
 {
     uint8_t *q;
@@ -391,10 +427,19 @@ static int am_vh_send(uint32_t cmd, const uint8_t *a, uint32_t n)
     q = am_vq[am_vq_w % AM_VQ];
     for (i = 0; i < AM_VH_N; i++)
         q[i] = 0;
-    q[0] = (uint8_t)cmd;
-    q[1] = am_vh_seq++;
-    for (i = 0; i < n && i < AM_VH_N - 2u; i++)
-        q[2 + i] = a[i];
+    /* V2 4-byte header:
+     *   Byte 0: Protocol version (high byte of cmd)
+     *   Byte 1: Command ID
+     *   Byte 2: Sequence ID
+     *   Byte 3: Payload length
+     *   Bytes 4..: Payload (max 60 bytes, AM_VH_N - 4 = 60)
+     */
+    q[0] = (uint8_t)(cmd >> 24);      /* Byte 0: Protocol version */
+    q[1] = (uint8_t)cmd;              /* Byte 1: Command ID */
+    q[2] = am_vh_seq++;               /* Byte 2: Sequence ID */
+    q[3] = (uint8_t)n;                /* Byte 3: Payload length */
+    for (i = 0; i < n && i < AM_VH_N - 4u; i++)
+        q[4 + i] = a[i];
     __asm__ volatile("" ::: "memory");
     am_vq_w++;
     return 1;
