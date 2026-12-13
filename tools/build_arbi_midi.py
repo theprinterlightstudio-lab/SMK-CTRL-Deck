@@ -8,14 +8,15 @@ A separate firmware from ARBI MPE 1 SMK37 with the same toolchain, the same app.
 0x97400), the same update loader (firmware/loader, BOARD_SMK37, SMK-37 Elite) and the same flash map. Its unity
 file is firmware/arbi_midi/arbi_midi.c. It reuses tools/build.py by importing it, unchanged: the toolchain runner,
 the update loader build, the image checks and the hardware-access lint; only the paths and the app's compile step
-are its own. Everything it writes goes under build/arbi-midi/ (objects, generated headers, its own loader copy)
-except the package, build/arbi-midi-smk37-elite.fwsc. The ARBI MPE build's files in build/ are never touched.
+are its own. Everything it writes goes under ../arbi-midi/, the SMK37 folder beside this repo (objects, generated
+headers, its own loader copy), except the package, build/arbi-midi-smk37-elite.fwsc. The ARBI MPE build's files in
+build/ are never touched.
 
 Package identity: SMK-37 Elite_900, as ARBI MPE 1 SMK37 Elite and the stock firmware's model name, so the
 installers (tools/fm1_install.py, web/fm1ota.js) and the manufacturer's updater still take the unit.
 
 USB product string: usb.c names the SMK build "ARBI MPE 1 SMK37". This script writes a copy of firmware/src/usb.c
-to build/arbi-midi/gen/am_usb.c with that string changed to "ARBI MIDI", its HAL include path, and the HID
+to ../arbi-midi/gen/am_usb.c with that string changed to "ARBI MIDI", its HAL include path, and the HID
 interfaces of Mouse Mode added (USB_HID: IF 2 mouse on EP2 IN, IF 3 helper link on EP3; firmware/arbi_midi/am_hid.h),
 so usb.c itself stays as it is.
 """
@@ -34,7 +35,7 @@ fm1pkg_make = fb.fm1pkg_make
 
 FW = fb.FW
 AM = FW / "arbi_midi"
-OUT = fb.OUT / "arbi-midi"            # build/arbi-midi: objects, gen, loader
+OUT = SRC.parent / "arbi-midi"        # SMK37/arbi-midi, beside the repo: objects, gen, loader
 GEN = OUT / "gen"
 PKG = fb.OUT / "arbi-midi-smk37-elite.fwsc"
 MODEL = "SMK-37 Elite"
@@ -95,7 +96,7 @@ USB_CABLES = [
 ]
 
 def gen_usb():
-    """build/arbi-midi/gen/am_usb.c: firmware/src/usb.c with the product string "ARBI MIDI" and the HID mouse"""
+    """../arbi-midi/gen/am_usb.c: firmware/src/usb.c with the product string "ARBI MIDI" and the HID mouse"""
     txt = (FW / "src" / "usb.c").read_text()
     subs = [(USB_STR_OLD, USB_STR_NEW), (USB_INC_OLD, USB_INC_NEW), *USB_HID, *USB_CABLES]
     for old, _ in subs:
@@ -112,15 +113,26 @@ def gen_usb():
 
 
 def generate():
-    """the UI headers gfx.c needs (fonts, keycaps, palettes), into build/arbi-midi/gen"""
+    """the UI headers gfx.c needs (fonts, keycaps, palettes), into ../arbi-midi/gen"""
     GEN.mkdir(parents=True, exist_ok=True)
     tools = SRC / "tools"
-    cmds = [[tools / "gen_aa_font.py", GEN / "ui_fonts.h", "--preset", "inter-tight"],
-            # the FX page name in the header (stage 2h): one step up from M (15 px), H 19 px / 700, its own header
-            [tools / "gen_aa_font.py", GEN / "ui_font_h.h", "--huff", "H",
-             "--face", "H=" + str(SRC / "assets" / "fonts" / "InterTight[wght].ttf") + "@700:19:32-126"],
-            [tools / "gen_aa_keycaps.py", GEN / "ui_keycaps.h"],
-            [tools / "gen_ui_palettes.py", GEN / "ui_palettes.h"]]
+    # Generate UI headers only if they don't already exist (from a prior build)
+    font_h = GEN / "ui_fonts.h"
+    font_hh = GEN / "ui_font_h.h"
+    keycaps_h = GEN / "ui_keycaps.h"
+    palettes_h = GEN / "ui_palettes.h"
+    
+    cmds = []
+    if not font_h.exists():
+        cmds.append([tools / "gen_aa_font.py", font_h, "--preset", "inter-tight"])
+    if not font_hh.exists():
+        cmds.append([tools / "gen_aa_font.py", font_hh, "--huff", "H",
+                     "--face", "H=" + str(SRC / "assets" / "fonts" / "InterTight[wght].ttf") + "@700:19:32-126"])
+    if not keycaps_h.exists():
+        cmds.append([tools / "gen_aa_keycaps.py", keycaps_h])
+    if not palettes_h.exists():
+        cmds.append([tools / "gen_ui_palettes.py", palettes_h])
+    
     procs = [subprocess.Popen([sys.executable, *map(str, c)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               text=True) for c in cmds]
     failed = []
@@ -135,7 +147,7 @@ def generate():
 
 def build_app():
     flags = [*fb.CFLAGS, "-DBOARD_SMK37=1", f'-DSMK_MODEL="{MODEL}"', f'-DFELUCCA_ID="{fb.PRODUCT}"',
-             "-Ifirmware/hal", "-Ifirmware/src", "-Ifirmware/arbi_midi", f"-I{GEN.relative_to(SRC)}"]
+             "-Ifirmware/hal", "-Ifirmware/src", "-Ifirmware/arbi_midi", f"-I{fb.rel_path(GEN)}"]
     fb.tc_all(("cc", "-c", FW / "crt0.S", "-o", OUT / "crt0.o"),
               ("cc", "-c", FW / "hal" / "fm1_vec.S", "-o", OUT / "fm1_vec.o"),
               ("cc", "-c", FW / "hal" / "fm1_isr.S", "-o", OUT / "fm1_isr.o"),
@@ -221,7 +233,7 @@ def main():
     fb.BT = False
     fb.PRODUCT = fm1pkg_make.BOARDS["smk37"][2].replace("SMK-37 Pro", MODEL)   # SMK-37 Elite_900
     fb.BOARD_DEFS["smk37"] = [*fb.BOARD_DEFS["smk37"], f'-DSMK_MODEL="{MODEL}"']
-    fb.LDR = OUT / "loader"                    # the same update loader, built into build/arbi-midi/loader
+    fb.LDR = OUT / "loader"                    # the same update loader, built into ../arbi-midi/loader
     fm1pkg_make.SDK = a.sdk
     for rel, sha in fb.SDK_SHA256.items():
         if hashlib.sha256(fm1pkg_make.sdk_file(rel)).hexdigest() != sha:

@@ -7,8 +7,8 @@ It shares the hardware layer, display code and update path with ARBI MPE 1 SMK37
 ./build-arbi-midi.sh          # -> build/arbi-midi-smk37-elite.fwsc (identity SMK-37 Elite_900)
 ```
 
-`tools/build_arbi_midi.py` imports `tools/build.py` unchanged. It reuses the same toolchain, `app.ld` (SMK app slot
-0x97400), update loader and flash map. Its objects go to `build/arbi-midi/`, so the ARBI MPE build's files are never written.
+`tools/build_arbi_midi.py` imports `tools/build.py`. It reuses the same toolchain, `app.ld` (SMK app slot
+0x97400), update loader and flash map. Its objects go to `../arbi-midi/` (the SMK37 folder beside this repo), so the ARBI MPE build's files are never written.
 
 ## Personalities (GLOBE held + KNOB BANK: next)
 
@@ -648,7 +648,7 @@ other tabs keep the SMK CTRL Deck layout.
   0xEB000..0xECFFF of that window, so both firmwares keep their own settings. Four records fit a sector; the two
   sectors take turns, with one erase per 4 saves.
 - Host test: `firmware/arbi_midi/test/run.sh`, run after `./build-arbi-midi.sh`. It covers 1136 checks and writes the screens
-  to `build/arbi-midi/screens/`.
+  to `../arbi-midi/screens/`.
 ## Files
 
 | File | |
@@ -674,7 +674,7 @@ other tabs keep the SMK CTRL Deck layout.
 | `am_main.c` | Boot, the 10 kHz tick, inputs → events, the main loop, UBOOT and the update path. |
 
 Reused unchanged: `firmware/hal/*`, `firmware/src/libc.c`, `lcd.c`, `gfx.c`, `ota.c`, `ota_hw.c` and `bigscreen.c` (off).
-`usb.c` is used through a generated copy (`build/arbi-midi/gen/am_usb.c`) that differs only in the product string,
+`usb.c` is used through a generated copy (`../arbi-midi/gen/am_usb.c`) that differs only in the product string,
 "ARBI MIDI".
 
 ## Kept so the unit can always be updated or taken back to stock
