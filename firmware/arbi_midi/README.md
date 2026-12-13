@@ -655,8 +655,17 @@ The generic plugin action transport of `architecture.md` (5, 8), on the helper l
   (value, LED, text) and UPDATE (up to 16 parameter bytes).
 - A report of another version, a length past the report, or a command unknown is dropped (unknown with a request
   number: answered UNSUPPORTED).
-- Not yet: assigning a PATCH knob / pad to a plugin action (the identity saved in the flash, the editor's PLUGIN ACTION
-  type), the plugin host in the Deck, fragmentation. The helper side: `tools/arbi-mouse-helper/V2Link.cs`.
+- PATCH pads and knobs of type ACTION (`am_patch.c` AM_PK_ACTION, AM_KT_ACTION; the editor's PLUGIN ACTION): their `a`
+  names one of 16 plugin action slots. The slots' identities come from the helper (`AM_VH_PP_ACT`), are kept with the
+  slot titles (that sector's spare room: older records read as none) and their CRC goes up in `AM_VH_PP_INFO_UP`
+  [8..11] (the helper sends them again when it differs). A pad: PRESS (its velocity) and RELEASE; a knob: TURN (the
+  detents). Not sent, said in the footer: NO ACTION SET, NO HELPER, HELPER NOT V2, PLUGIN NOT THERE; a result not
+  SUCCESS: PLUGIN FAILED / BUSY / TIMEOUT ... The plugin's FEEDBACK text is the card's text, its LED lights the pad.
+- The Deck sends ACTION pads / knobs only to an SMK that speaks V2 (an older SMK would refuse their whole page). Its own
+  plugin, `com.arbi.deck`: `media.playpause`, `media.next`, `media.prev` (a press, or a key a detent), `volume` (a turn:
+  2 % a detent, "VOL 42%" back on the card; a press: mute).
+- Not yet: plugins from outside the Deck (loading them, their SDK), fragmentation. The helper side:
+  `tools/arbi-mouse-helper/V2Link.cs`.
 
 ## Settings in the flash (`am_store.c`)
 

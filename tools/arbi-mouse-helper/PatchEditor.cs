@@ -29,6 +29,8 @@ namespace ArbiMouseHelper
         bool ppDirty;
         public int PPage, PSelKind = 0, PSelIdx = -1;              // PSelKind 0 a pad, 1 a knob
         TextBox ptitle, ptext, papp, psS;
+        ComboBox pplug;                                            // (V2) PLUGIN ACTION: which (plugin / action)
+        Label lplug, pplugst;
         ComboBox pact, pcol, pport, pkey, paxis, pkey2, pskey, psop, psbtn, psmode;
         NumericUpDown pch, pa, pb, pc, px, py, pd, psA, psB;
         CheckBox ptoggle, ppoint;
@@ -246,6 +248,16 @@ namespace ArbiMouseHelper
             papp = T(pinsp, 0, 0, 300);
             papp.TextChanged += delegate { if (!loading) PSet(delegate(PPad d) { d.App = papp.Text.Trim(); }, null); };
             pbrowse = B(pinsp, "Browse", 0, 0, 80, 26, delegate { Browse(papp); });
+            lplug = L(pinsp, "PLUGIN ACTION  (plugin / action)", 0, 0, 390, DIM, 8.5f, false);
+            pplug = C(pinsp, 0, 0, 388);
+            pplug.SelectedIndexChanged += delegate {
+                if (loading || pplug.SelectedIndex < 0) return;
+                string[] id = ((string)pplug.SelectedItem).Split(new string[] { " / " }, StringSplitOptions.None);
+                if (id.Length != 2) return;
+                PSet(delegate(PPad d) { d.Plugin = id[0]; d.Action = id[1]; }, delegate(PKnob k) { k.Plugin = id[0]; k.Action = id[1]; });
+                pplugst.Text = PlugState(id[0], id[1]);
+            };
+            pplugst = L(pinsp, "", 0, 0, 390, DIM, 8.5f, false);
             lsteps = L(pinsp, "STEPS  (in order; 64 x 16 for all the pages)", 0, 0, 390, DIM, 8.5f, false);
             psteps = new ListBox();
             psteps.BackColor = KEY;
@@ -440,6 +452,16 @@ namespace ArbiMouseHelper
             else if (knob != null) knob(PW().Knob[PPage, PSelIdx]);
             ppdoes.Text = PDoes();
             PDirty();
+        }
+        // (V2) a PLUGIN ACTION's state: chosen, in this Deck, on the SMK
+        string PlugState(string plugin, string action)
+        {
+            if (plugin.Length == 0) return "Choose the action this " + (PSelKind == 0 ? "pad" : "knob") + " triggers.";
+            V2Action a = h.V2Actions.Find(x => x.Plugin == plugin && x.Action == action && x.Run != null);
+            if (a == null) return "This Deck has no such plugin action: the SMK says PLUGIN NOT THERE.";
+            if (!h.Online) return "SMK not connected: kept here, sent when it connects.";
+            if (!h.V2On) return "The SMK's firmware has no V2: kept here, sent once it has.";
+            return a.Handle >= 0 ? "Ready on the SMK (handle " + a.Handle + ")." : "The SMK has not registered it yet.";
         }
         static void PDefaults(PPad d, int t)
         {
@@ -731,6 +753,23 @@ namespace ArbiMouseHelper
                 psxinfo.Visible = true;
                 psxinfo.Text = SxInfo(d.Text);
                 y += 76;
+            }
+            if (pad ? t == PP.PK_ACTION : t == PP.KT_ACTION) {   // (V2) the Deck's plugin actions; the one set
+                string pl = pad ? d.Plugin : k.Plugin, ac = pad ? d.Action : k.Action;
+                lplug.SetBounds(14, y, 390, 20);
+                lplug.Visible = true;
+                pplug.SetBounds(14, y + 20, 388, 24);
+                pplug.Visible = true;
+                pplug.Items.Clear();
+                foreach (V2Action a in h.V2Actions)
+                    if (a.Run != null) pplug.Items.Add(a.Plugin + " / " + a.Action);
+                string cur = pl + " / " + ac;
+                if (pl.Length > 0 && !pplug.Items.Contains(cur)) pplug.Items.Add(cur);
+                pplug.SelectedIndex = pl.Length > 0 ? pplug.Items.IndexOf(cur) : -1;
+                pplugst.SetBounds(14, y + 50, 390, 36);
+                pplugst.Visible = true;
+                pplugst.Text = PlugState(pl, ac);
+                y += 90;
             }
             if (pad && t == PP.PK_APP) {
                 lapp.SetBounds(14, y, 390, 20);

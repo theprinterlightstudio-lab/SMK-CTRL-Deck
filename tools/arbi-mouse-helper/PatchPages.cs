@@ -19,23 +19,26 @@ namespace ArbiMouseHelper
         public const byte SPOT_UP = 0x3F, SPOT_AT = 0x95;          // a sequence's window spot: where is it now? / there
         public const byte KSAVE_UP = 0x43;                         // SEQ REC held + a drag knob: the pointer is its spot
         public const byte PADS = 0x8D, KNOBS = 0x8E, SEQ = 0x8F, GET = 0x93, STITLES = 0x94;
+        public const byte ACT = 0x96;                              // (V2) a plugin action slot: slot, plugin NUL action NUL
+        public const int ACTS = 16, ACT_ID = 28;                   // the slots; an identity's room (27 + NUL), as am_patch.c
         public const byte TK_PPAGE = 3;                            // TITLES kind: a PATCH page's name
         public const byte SK_PAD = 5, SK_KNOB = 6, SK_PAGE = 7;    // SELECT_UP kinds
         public const byte SK_SHOWN = 8;                            // SELECT_UP 8 page sub: the page the SMK shows
         public const int PAGES = 16, PADS_N = 16, KNOBS_N = 8, SLOTS = 24, SEQS = 64, STEPS = 16, TN = 8;
         // a pad's action (am_patch.c AM_PK_*)
         public const int PK_NONE = 0, PK_CC = 1, PK_NOTE = 2, PK_MOVE = 3, PK_CLICK = 4, PK_RIGHT = 5, PK_MIDDLE = 6,
-                         PK_KEY = 7, PK_TEXT = 8, PK_APP = 9, PK_MULTI = 10, PK_DRAG = 11, PK_SYSEX = 12, PK_LAST = 12;
+                         PK_KEY = 7, PK_TEXT = 8, PK_APP = 9, PK_MULTI = 10, PK_DRAG = 11, PK_SYSEX = 12, PK_ACTION = 13,
+                         PK_LAST = 13;                         // (ACTION: a V2 plugin action, V2Link.cs)
         public static readonly string[] PK_NAMES = { "NONE", "MIDI CC", "MIDI NOTE", "MOUSE MOVE", "CLICK", "RIGHT CLICK",
                                                      "MIDDLE CLICK", "SHORTCUT", "KEY STRING", "OPEN APP", "MULTI-ACTION",
-                                                     "CLICK + DRAG", "SYSEX" };
+                                                     "CLICK + DRAG", "SYSEX", "PLUGIN ACTION" };
         // a knob's (AM_KT_*); MOUSE's axis
         public const int KT_NONE = 0, KT_CC = 1, KT_MOUSE = 2, KT_CWMIDI = 3, KT_CWKEY = 4, KT_MDRAG = 5, KT_CDRAG = 6,
-                         KT_CSNAP = 7, KT_LAST = 7;
+                         KT_CSNAP = 7, KT_ACTION = 8, KT_LAST = 8;
         public static bool KDrag(int t) { return t == KT_MDRAG || t == KT_CDRAG || t == KT_CSNAP; }
         public static readonly string[] DAXES = { "L R", "UP DN" };   // a drag knob's axis (CW: right / up)
         public static readonly string[] KT_NAMES = { "NONE", "MIDI CC", "MOUSE MOVE", "CW / CCW MIDI", "CW / CCW HOTKEY",
-                                                     "MOUSE DRAG", "CLICK DRAG", "CLICK DRAG SNAP" };
+                                                     "MOUSE DRAG", "CLICK DRAG", "CLICK DRAG SNAP", "PLUGIN ACTION" };
         public static readonly string[] AXES = { "POINTER X", "POINTER Y", "WHEEL", "H WHEEL" };
         // a step (AM_SO_*); MOVE and TYPE are the helper's: MOVE = MOVEX + MOVEY, TYPE = one CHAR a character
         public const int SO_END = 0, SO_KEY = 1, SO_DOWN = 2, SO_UP = 3, SO_CHAR = 4, SO_DELAY = 5, SO_CC = 6, SO_NOTE = 7,
@@ -266,6 +269,7 @@ namespace ArbiMouseHelper
         public PSpot W, W2;                                        // the point / a drag's start, its target in a window (null:
                                                                    // X Y / X2 Y2 on the screen)
         public string Title = "", Text = "", App = "";
+        public string Plugin = "", Action = "";                 // PLUGIN ACTION: its stable identity
         public List<PStep> Steps = new List<PStep>();
         public PPad Clone()
         {
@@ -291,6 +295,7 @@ namespace ArbiMouseHelper
             case PP.PK_MULTI: return Steps.Count + (Steps.Count == 1 ? " STEP" : " STEPS");
             case PP.PK_DRAG: return (A == 2 ? "RIGHT " : A == 4 ? "MIDDLE " : "") + "DRAG " + X + "," + Y + " → " + X2 + "," + Y2;
             case PP.PK_SYSEX: return "SYSEX " + (Text.Length > 20 ? Text.Substring(0, 20) + "..." : Text);
+            case PP.PK_ACTION: return Action.Length > 0 ? Action : "(no action)";
             }
             return "";
         }
@@ -302,6 +307,7 @@ namespace ArbiMouseHelper
         public int T, Ch, Port, A, B, C, D, Col;
         public int View;                                           // its big view while turned: 0 AUTO, 1 ENCODER, 2 ARROWS
         public string Title = "";
+        public string Plugin = "", Action = "";                 // PLUGIN ACTION: its stable identity
         public int X, Y;                                           // a CLICK DRAG's spot on the screen (0..32767)
         public PSpot W;                                            // .. or in a window
         public bool WinMode = true;                                // a Ctrl + click / SEQ REC + turn: kept in its window
@@ -317,6 +323,7 @@ namespace ArbiMouseHelper
             case PP.KT_MDRAG: case PP.KT_CDRAG: case PP.KT_CSNAP:
                 return PP.KT_NAMES[T] + " " + PP.DAXES[A & 1] + " x" + B +
                        (T == PP.KT_MDRAG ? "" : HasSpot ? (W != null ? " " + W.Describe() : " at " + X + "," + Y) : " (no spot)");
+            case PP.KT_ACTION: return "PLUGIN " + (Action.Length > 0 ? Plugin + " / " + Action : "(no action)");
             }
             return "";
         }
@@ -332,6 +339,7 @@ namespace ArbiMouseHelper
             case PP.KT_MDRAG: return "DRAG " + PP.DAXES[A & 1] + "\nx" + B;
             case PP.KT_CDRAG: case PP.KT_CSNAP:
                 return (T == PP.KT_CDRAG ? "CLICK DRAG " : "DRAG SNAP ") + PP.DAXES[A & 1] + "\n" + (HasSpot ? (W != null ? "WINDOW" : "SCREEN") : "NO SPOT");
+            case PP.KT_ACTION: return "PLUGIN\n" + (Action.Length > 0 ? Action : "-");
             }
             return "";
         }
@@ -409,7 +417,7 @@ namespace ArbiMouseHelper
                         d.Col.ToString(), d.X.ToString(), d.Y.ToString(), d.Toggle ? "1" : "0", d.AtPoint ? "1" : "0",
                         PP.B64(d.Title), PP.B64(d.Text), PP.B64(d.App), string.Join(";", st.ToArray()),
                         d.Enter ? "1" : "0", d.X2.ToString(), d.Y2.ToString(), PSpot.Ser(d.W), PSpot.Ser(d.W2),
-                        d.WinMode ? "1" : "0" }));
+                        d.WinMode ? "1" : "0", PP.B64(d.Plugin + "\n" + d.Action) }));
                 }
                 for (int i = 0; i < PP.KNOBS_N; i++) {
                     PKnob k = Knob[p, i];
@@ -417,7 +425,7 @@ namespace ArbiMouseHelper
                     b.AppendLine("K" + p + "." + i + "=" + string.Join(",", new string[] {
                         k.T.ToString(), k.Ch.ToString(), k.Port.ToString(), k.A.ToString(), k.B.ToString(), k.C.ToString(),
                         k.D.ToString(), k.Col.ToString(), PP.B64(k.Title), k.View.ToString(), k.X.ToString(), k.Y.ToString(),
-                        PSpot.Ser(k.W), k.WinMode ? "1" : "0" }));
+                        PSpot.Ser(k.W), k.WinMode ? "1" : "0", PP.B64(k.Plugin + "\n" + k.Action) }));
                 }
             }
             return b.ToString();
@@ -470,6 +478,7 @@ namespace ArbiMouseHelper
                         d.W2 = f[19].Length > 0 ? PSpot.De(f[19]) : null;
                         d.WinMode = f[20] != "0";
                     }
+                    if (f.Length >= 22) Ident(PP.Un64(f[21]), out d.Plugin, out d.Action);   // (V2: older files have none)
                     Pad[p, i] = d;
                 } else if (k[0] == 'K' && i < PP.KNOBS_N && f.Length >= 9) {
                     PKnob q = new PKnob();
@@ -482,9 +491,17 @@ namespace ArbiMouseHelper
                         q.W = f[12].Length > 0 ? PSpot.De(f[12]) : null;
                         q.WinMode = f[13] != "0";
                     }
+                    if (f.Length >= 15) Ident(PP.Un64(f[14]), out q.Plugin, out q.Action);
                     Knob[p, i] = q;
                 }
             }
+        }
+        static void Ident(string s, out string plugin, out string action)   // "plugin\naction" (both valid, or none)
+        {
+            string[] a = s.Split('\n');
+            bool ok = a.Length == 2 && V2.IdOk(a[0]) && V2.IdOk(a[1]);
+            plugin = ok ? a[0] : "";
+            action = ok ? a[1] : "";
         }
         public void Save()
         {
@@ -508,6 +525,32 @@ namespace ArbiMouseHelper
                                                                    // the SMK's AM_VH_PP_SPOT_UP with them
             public int SeqsUsed;
             public string Error;
+            public string[,] Acts = new string[PP.ACTS, 2];        // (V2) the plugin action slots: plugin, action
+            public byte[] ActBytes = new byte[PP.ACTS * 2 * PP.ACT_ID];   // .. as the SMK keeps them (their CRC)
+        }
+        // a plugin action's slot (the same identity: the same slot; -1: all 16 taken)
+        static int ActSlot(Compiled c, string plugin, string action)
+        {
+            for (int s = 0; s < PP.ACTS; s++) {
+                if (c.Acts[s, 0] == null) {
+                    c.Acts[s, 0] = plugin;
+                    c.Acts[s, 1] = action;
+                    byte[] a = Encoding.ASCII.GetBytes(plugin), b = Encoding.ASCII.GetBytes(action);
+                    Array.Copy(a, 0, c.ActBytes, s * 2 * PP.ACT_ID, a.Length);
+                    Array.Copy(b, 0, c.ActBytes, (s * 2 + 1) * PP.ACT_ID, b.Length);
+                    return s;
+                }
+                if (c.Acts[s, 0] == plugin && c.Acts[s, 1] == action) return s;
+            }
+            return -1;
+        }
+        // a PLUGIN ACTION pad / knob: its slot; none (no identity, 16 taken, or the SMK not V2: actions false): 0 type
+        static int ActOf(Compiled c, bool actions, string plugin, string action, string where)
+        {
+            if (!actions || !V2.IdOk(plugin) || !V2.IdOk(action)) return -1;
+            int s = ActSlot(c, plugin, action);
+            if (s < 0) c.Error = "Too many plugin actions: the SMK keeps 16 (" + where + " left out).";
+            return s;
         }
         static int Clamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
         static byte Cp(int ch, int port, bool toggle, bool point)
@@ -644,7 +687,8 @@ namespace ArbiMouseHelper
             }
             return first;
         }
-        public Compiled Compile()
+        // actions false: the PLUGIN ACTION pads / knobs left out (an SMK without V2 would refuse their page)
+        public Compiled Compile(bool actions = true)
         {
             Compiled c = new Compiled();
             for (int p = 0; p < PP.PAGES; p++) {
@@ -685,6 +729,11 @@ namespace ArbiMouseHelper
                         }
                         break;
                     }
+                    case PP.PK_ACTION: {
+                        int s = ActOf(c, actions, d.Plugin, d.Action, "page " + (p + 1) + " pad " + (i + 1));
+                        if (s < 0) o[0] = 0; else o[2] = (byte)s;
+                        break;
+                    }
                     case PP.PK_TEXT:
                     case PP.PK_MULTI:
                     case PP.PK_DRAG:
@@ -714,6 +763,9 @@ namespace ArbiMouseHelper
                         o[4] = (byte)Clamp(k.C, 0, 127); o[5] = (byte)Clamp(k.D, 0, 127);
                     } else if (k.T == PP.KT_CWKEY) {
                         o[2] = (byte)k.A; o[3] = (byte)k.B; o[4] = (byte)k.C; o[5] = (byte)k.D;
+                    } else if (k.T == PP.KT_ACTION) {
+                        int s = ActOf(c, actions, k.Plugin, k.Action, "page " + (p + 1) + " knob " + (i + 1));
+                        if (s < 0) o[0] = 0; else o[2] = (byte)s;
                     } else if (PP.KDrag(k.T)) {                    // axis, speed, the spot (0xFF none), the button
                         o[2] = (byte)(k.A & 1); o[3] = (byte)Clamp(k.B, 1, 16);
                         int d = k.D & 7;
@@ -855,6 +907,7 @@ namespace ArbiMouseHelper
         public int PPPage = -1;                                    // the PATCH page the SMK shows (-1 not known)
         public bool PPOnPatch, PPTitlesOk;
         public uint PPTitlesCrc;
+        public uint PPActCrc;                                      // (V2) the SMK's plugin action slots' CRC (PP_INFO_UP [8..11])
         byte[][] smkPads = new byte[PP.PAGES][], smkKnobs = new byte[PP.PAGES][], smkPool = new byte[PP.SEQS][];
         bool[] padBlk = new bool[64], knobPg = new bool[PP.PAGES], seqOk = new bool[PP.SEQS];
         byte[] smkTitles = new byte[PP.PAGES * PP.SLOTS * PP.TN];
@@ -893,7 +946,7 @@ namespace ArbiMouseHelper
         {
             lock (this) {
                 if (!Online) return -1;
-                PatchBook.Compiled c = PB.Compile();
+                PatchBook.Compiled c = PB.Compile(V2On);           // (no V2 on the SMK: no PLUGIN ACTION pads, knobs)
                 stepApps = c.StepApps;
                 stepSpots = c.Spots;
                 int n = 0;
@@ -930,11 +983,24 @@ namespace ArbiMouseHelper
                 }
                 if (all || !PPTitlesOk || PPTitlesCrc != PP.Crc32(c.Titles))
                     n += SendSlotTitles(c.Titles);
+                if (V2On && (all || PPActCrc != PP.Crc32(c.ActBytes)))
+                    n += SendActs(c);
                 n += SendPageNames();
                 PPSent = n;
                 pushed = true;
                 return n;
             }
+        }
+        int SendActs(PatchBook.Compiled c)                         // (V2) the 16 plugin action slots (empty: cleared)
+        {
+            for (int s = 0; s < PP.ACTS; s++) {
+                string id = c.Acts[s, 0] == null ? "\0" : c.Acts[s, 0] + "\0" + c.Acts[s, 1] + "\0";
+                byte[] b = Encoding.ASCII.GetBytes(id), a = new byte[1 + b.Length];
+                a[0] = (byte)s;
+                Array.Copy(b, 0, a, 1, b.Length);
+                Send(Proto.Msg(PP.ACT, seq++, a));
+            }
+            return PP.ACTS;
         }
         int SendSlotTitles(byte[] t)
         {
@@ -995,6 +1061,7 @@ namespace ArbiMouseHelper
                 PPTitlesOk = m[3] != 0;
                 PPTitlesCrc = (uint)(m[4] | m[5] << 8 | m[6] << 16 | m[7] << 24);
                 PPOnPatch = m[8] != 0;
+                PPActCrc = (uint)(m[10] | m[11] << 8 | m[12] << 16 | m[13] << 24);   // (an SMK without V2: 0)
                 break;
             case PP.RUN:
                 RunApp(m[2], m[3], m[4]);

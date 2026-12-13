@@ -58,6 +58,8 @@ static struct {
     uint8_t tseq;                                       /* the next trigger's number */
     uint8_t want_caps, want_disc;                       /* to send (the ring was full) */
     uint32_t bad, sent, got;                            /* (the tests) dropped reports, V2 reports up, in */
+    uint8_t said, said_code;                            /* a trigger's result to show (not SUCCESS: TIMEOUT ..) */
+    uint8_t fb_new;                                     /* FEEDBACK came: the cards, the LEDs drawn again */
     am_v2_act_t a[AM_V2_N];
 } am_v2;
 
@@ -189,11 +191,16 @@ static void am_v2_in(const uint8_t *m)
         if (n >= 3u && (a = am_v2_at(p[2])) != 0 && a->state == AM_V2S_ACTIVE && a->tseq == p[0]) {
             a->last = p[1] <= AM_V2R_UNSUPPORTED ? p[1] : AM_V2R_FAILED;
             a->state = AM_V2S_AVAILABLE;
+            if (a->last != AM_V2R_SUCCESS) {
+                am_v2.said = 1;
+                am_v2.said_code = a->last;
+            }
         } else {
             am_v2.bad++;
         }
         break;
     case AM_V2_FEEDBACK:
+        am_v2.fb_new = 1;                               /* (the cards, the LEDs drawn again) */
         if (n < 3u || (a = am_v2_at(p[0])) == 0) {
             am_v2.bad++;
         } else if (p[1] == AM_V2F_VALUE && n >= 4u) {
@@ -228,6 +235,15 @@ static void am_v2_in(const uint8_t *m)
             am_v2.bad++;
         break;
     }
+}
+/* the registered action of that identity: its handle (AM_V2_N: none) */
+static uint32_t am_v2_find(const char *pid, const char *aid)
+{
+    uint32_t i;
+    for (i = 0; i < AM_V2_N; i++)
+        if (am_v2.a[i].state != AM_V2S_EMPTY && str_eq(am_v2.a[i].pid, pid) && str_eq(am_v2.a[i].aid, aid))
+            return i;
+    return AM_V2_N;
 }
 /* a control assigned to plugin action h used: ACTION_TRIGGER (1: sent; 0: no V2 helper, not available, ring full) */
 static int am_v2_trigger(uint32_t h, uint32_t type, int32_t value, uint32_t kind, uint32_t page, uint32_t idx)
@@ -266,6 +282,8 @@ static void am_v2_poll(void)
         if (am_v2.a[i].state == AM_V2S_ACTIVE && fm1_ms - am_v2.a[i].t_ms >= AM_V2_TMO_MS) {
             am_v2.a[i].last = AM_V2R_TIMEOUT;
             am_v2.a[i].state = AM_V2S_AVAILABLE;
+            am_v2.said = 1;
+            am_v2.said_code = AM_V2R_TIMEOUT;
         }
 }
 static void am_v2_link_lost(void)                       /* the helper gone: no V2, every action UNAVAIL (kept) */

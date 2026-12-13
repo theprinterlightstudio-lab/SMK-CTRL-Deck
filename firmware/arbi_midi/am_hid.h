@@ -323,6 +323,9 @@ static void am_hid_reset(void);
  *                  AM_VH_PP_KSAVE_UP page knob: SEQ REC held + a drag knob: the pointer saved as its spot
  * PC -> SMK (OUT): AM_VH_PP_SPOT_AT run ok x y (16-bit LE, 0..32767 on the main screen; ok 0: window not found)
  * A pad's action byte: AM_PA_* in bits 0..1, bit 7 its mode (AM_PA_WIN: WINDOW, else ABSOLUTE).
+ * PC -> SMK (OUT): AM_VH_PP_ACT slot plugin_id NUL action_id NUL   a plugin action slot (0..15; plugin_id empty:
+ *                                             cleared): what a PATCH pad / knob of type ACTION (its a) triggers;
+ *                                             kept with the titles; its CRC in AM_VH_PP_INFO_UP [8..11]
  * V2 (am_v2.c), both ways:  AM_VH_V2 version command length payload[59]   the plugin action transport
  *                                             (architecture.md 8): only after the helper's CAPABILITY_SYNC. */
 enum {
@@ -339,7 +342,7 @@ enum {
     AM_VH_FX_BEHS = 0x86, AM_VH_PAD_ACTS = 0x87, AM_VH_SELECT = 0x88, AM_VH_CTRL = 0x89, AM_VH_GLOBAL = 0x8A,
     AM_VH_CTRL_GET = 0x8B, AM_VH_KEYBED = 0x8C,
     AM_VH_PP_PADS = 0x8D, AM_VH_PP_KNOBS = 0x8E, AM_VH_PP_SEQ = 0x8F, AM_VH_PP_GET = 0x93, AM_VH_PP_STITLES = 0x94,
-    AM_VH_PP_SPOT_AT = 0x95,
+    AM_VH_PP_SPOT_AT = 0x95, AM_VH_PP_ACT = 0x96,
     AM_VH_SNAP_ACK = 0x90, AM_VH_PAD_RESULT = 0x91, AM_VH_FX_RESULT = 0x92,
     AM_VH_V2 = 0x50,                                    /* both ways: a V2 message inside (am_v2.c: its own header) */
 };

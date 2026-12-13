@@ -41,6 +41,49 @@ namespace ArbiMouseHelper
         }
     }
 
+    // the Deck's own plugin, com.arbi.deck: media keys, the system volume (a knob: turned the level, its text on the
+    // SMK's card; pressed: mute). Every action answers SUCCESS, or UNAVAILABLE (no audio device)
+    static class DeckPlugin
+    {
+        public const string ID = "com.arbi.deck";
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+        public static Action<byte> Key = delegate(byte vk) {   // (the tests: replaced, no key pressed)
+            keybd_event(vk, 0, 0, UIntPtr.Zero);
+            keybd_event(vk, 0, 2, UIntPtr.Zero);               // KEYEVENTF_KEYUP
+        };
+        public static Func<int> VolGet = delegate { return Vol.Get(Proto.VOL_OUT); };
+        public static Func<int, int> VolSet = delegate(int pct) { return Vol.Set(Proto.VOL_OUT, pct); };
+        static Func<V2Trigger, byte> Tap(byte vk)               // a media key on a press (a turn: one a detent)
+        {
+            return delegate(V2Trigger t) {
+                if (t.Type == V2.T_PRESS) Key(vk);
+                else if (t.Type == V2.T_TURN) for (int i = 0; i < Math.Min(8, Math.Abs((int)t.Value)); i++) Key(vk);
+                return V2.SUCCESS;
+            };
+        }
+        public static void Install(Helper h)
+        {
+            h.V2Add(ID, "media.playpause", Tap(0xB3));
+            h.V2Add(ID, "media.next", Tap(0xB0));
+            h.V2Add(ID, "media.prev", Tap(0xB1));
+            V2Action vol = null;
+            vol = h.V2Add(ID, "volume", delegate(V2Trigger t) {
+                if (t.Type == V2.T_PRESS) {
+                    Key(0xAD);                                  // VK_VOLUME_MUTE
+                    return V2.SUCCESS;
+                }
+                if (t.Type != V2.T_TURN) return V2.SUCCESS;
+                int v = VolGet();
+                if (v < 0) return V2.UNAVAILABLE;
+                v = VolSet(Vol.Step(v, 2 * t.Value));
+                if (v < 0) return V2.UNAVAILABLE;
+                h.V2Feedback(vol, "VOL " + v + "%");
+                return V2.SUCCESS;
+            });
+        }
+    }
+
     // a control on the SMK used: what the action is told
     class V2Trigger
     {
@@ -142,6 +185,7 @@ namespace ArbiMouseHelper
                 V2On = true;
                 V2SmkCaps = (ushort)(p[2] | p[3] << 8);
                 V2Slots = n >= 5 ? p[4] : 0;
+                if (pushed) PushPatch(false);                   // (the PATCH pages pushed without V2: their actions now)
                 break;
             case V2.DISCOVER:                                   // the SMK: register your actions (again)
                 if (!V2On) { V2Bad++; return; }

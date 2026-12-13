@@ -5168,6 +5168,87 @@ int main(int argc, char **argv)
         V2IN(AM_V2_REGISTER, rpong, sizeof rpong);
         CHECK(VQN() == 1 && VQ(0)[6] == AM_V2R_SUCCESS && VQ(0)[7] == 1 && am_v2.a[1].state == AM_V2S_AVAILABLE &&
               am_v2.a[0].state == AM_V2S_UNAVAIL);
+        /* PATCH ACTION pads / knobs: the slot's identity from the helper (AM_VH_PP_ACT), a press / release / turn: TRIGGER
+         * with the control; no identity, the plugin gone: said, nothing sent; a result not SUCCESS: said; FEEDBACK:
+         * the card's text, the pad's LED; the slots kept with the titles (their CRC in PP_INFO_UP) */
+        {
+#define PPACT(slot, ids, n)                                                                                            \
+    do {                                                                                                               \
+        uint8_t *q_ = am_vr[am_vr_w % AM_VR];                                                                          \
+        memset(q_, 0, AM_VH_N);                                                                                        \
+        q_[0] = AM_VH_PP_ACT; q_[2] = (slot);                                                                          \
+        memcpy(q_ + 3, (ids), (n));                                                                                    \
+        am_vr_w++;                                                                                                     \
+        am_pers_poll();                                                                                                \
+    } while (0)
+            char nm[16];
+            uint8_t rgb[3];
+            uint32_t crc;
+            PPACT(2, "com.arbi.test\0pong", 19);
+            PPACT(4, "com.arbi.test\0ping", 19);
+            PPACT(5, "com arbi\0x", 11);                /* (a space: not an identity, ignored) */
+            CHECK(strcmp(apt.act[2][0], "com.arbi.test") == 0 && strcmp(apt.act[2][1], "pong") == 0 &&
+                  strcmp(apt.act[4][1], "ping") == 0 && !apt.act[5][0][0] && apt.st_ms);
+            am_page_to(AM_PG_PATCH);
+            am_pp_goto(0);
+            apt.pg[0].pad[4].t = AM_PK_ACTION; apt.pg[0].pad[4].a = 2;
+            apt.pg[0].pad[5].t = AM_PK_ACTION; apt.pg[0].pad[5].a = 3;   /* (slot 3: nothing set) */
+            apt.pg[0].pad[6].t = AM_PK_ACTION; apt.pg[0].pad[6].a = 4;   /* (ping: UNAVAIL) */
+            apt.pg[0].knob[3].t = AM_KT_ACTION; apt.pg[0].knob[3].a = 2;
+            CHECK(am_pp_pad_ok(&apt.pg[0].pad[4]) && am_pp_knob_ok(&apt.pg[0].knob[3]));
+            apt.pg[0].pad[7].t = AM_PK_ACTION; apt.pg[0].pad[7].a = AM_PP_ACTS;
+            CHECK(!am_pp_pad_ok(&apt.pg[0].pad[7]));
+            apt.pg[0].pad[7].t = 0; apt.pg[0].pad[7].a = 0;
+            am_vq_r = am_vq_w;
+            ev(AM_EV_PAD, 4, 100);
+            ev(AM_EV_PAD, 4, 0);
+            turn(3, -1, 50);
+            CHECK(VQN() == 3 && V2UP(0) && VQ(0)[3] == AM_V2_TRIGGER && VQ(0)[6] == 1 && VQ(0)[7] == AM_V2T_PRESS &&
+                  VQ(0)[8] == 100 && VQ(0)[10] == 5 && VQ(0)[11] == 0 && VQ(0)[12] == 4 &&
+                  VQ(1)[7] == AM_V2T_RELEASE && VQ(1)[8] == 0 &&
+                  VQ(2)[7] == AM_V2T_TURN && VQ(2)[8] == 0xFF && VQ(2)[9] == 0xFF && VQ(2)[10] == 6 && VQ(2)[12] == 3);
+            pl[0] = VQ(2)[5]; pl[1] = AM_V2R_FAILED; pl[2] = 1;   /* the turn's result: FAILED, said */
+            V2IN(AM_V2_RESULT, pl, 3);
+            CHECK(strcmp(am.msg, "PLUGIN FAILED") == 0);
+            am_vq_r = am_vq_w;
+            ev(AM_EV_PAD, 5, 100); ev(AM_EV_PAD, 5, 0);
+            CHECK(VQN() == 0 && strcmp(am.msg, "NO ACTION SET") == 0);
+            ev(AM_EV_PAD, 6, 100); ev(AM_EV_PAD, 6, 0);
+            CHECK(VQN() == 0 && strcmp(am.msg, "PLUGIN NOT THERE") == 0);
+            am_v2.a[1].text[0] = 0;                     /* (no FEEDBACK text: the action id; "TRACK 4" above) */
+            am_pp_act_name(2, nm, sizeof nm);
+            CHECK(strcmp(nm, "pong") == 0);
+            pl[0] = 1; pl[1] = AM_V2F_TEXT; memcpy(pl + 2, "MUTE ON", 7);
+            V2IN(AM_V2_FEEDBACK, pl, 9);
+            pl[0] = 1; pl[1] = AM_V2F_LED; pl[2] = 1;
+            V2IN(AM_V2_FEEDBACK, pl, 3);
+            am_pp_act_name(2, nm, sizeof nm);
+            am_pp_pad_led(4, rgb);
+            CHECK(strcmp(nm, "MUTE ON") == 0 && rgb[0] == 240 && (am.dirty & AM_D_PADS));
+            redraw();
+            dump("patch_action_pad");
+            am_pp_pad_led(6, rgb);                      /* (ping: no LED feedback) */
+            CHECK(rgb[0] != 240 || rgb[1] != 240);
+            /* INFO_UP: the slots' CRC at [8..11]; the slots kept with the titles */
+            am_vq_r = am_vq_w;
+            apt.up_info = 1;
+            am_pers_poll();
+            crc = am_pp_act_crc();
+            for (k = 0; k < VQN() && VQ(k)[0] != AM_VH_PP_INFO_UP; k++)
+                ;
+            CHECK(k < VQN() && VQ(k)[10] == (uint8_t)crc && VQ(k)[13] == (uint8_t)(crc >> 24));
+            CHECK(am_pp_save_titles() == 0);
+            memset(apt.act, 0, sizeof apt.act);
+            am_pp_load();
+            CHECK(strcmp(apt.act[2][0], "com.arbi.test") == 0 && strcmp(apt.act[2][1], "pong") == 0 && am_pp_act_crc() == crc);
+            PPACT(2, "", 1);                            /* cleared */
+            CHECK(!apt.act[2][0][0]);
+            memset(apt.act, 0, sizeof apt.act);
+            CHECK(am_pp_save_titles() == 0);
+            memset(&apt.pg[0], 0, sizeof apt.pg[0]);
+            am_page_to(AM_PG_KNOBS);
+#undef PPACT
+        }
         run_ms(AM_LINK_MS + 100u);
 #undef V2UP
 #undef V2IN

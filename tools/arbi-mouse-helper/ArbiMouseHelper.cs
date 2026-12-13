@@ -5293,6 +5293,7 @@ namespace ArbiMouseHelper
             } catch (Exception) {
             }
             helper = new Helper(p);
+            DeckPlugin.Install(helper);                             // (V2: the Deck's own plugin actions)
             try {
                 helper.F.Load();
             } catch (Exception) {
@@ -6525,6 +6526,54 @@ namespace ArbiMouseHelper
                             Check(!rh.V2On && va.Handle == -1, "V2: HELLO again: handles gone until registered again");
                             rh.Sent = was;
                         }
+                        {   // PLUGIN ACTION pads / knobs: the slots compiled (the same identity one slot), none without V2; the
+                            // identity kept in patch.ini; the Deck's own plugin (com.arbi.deck): the volume turned, its text back
+                            PatchBook ab = new PatchBook(null);
+                            PPad ap = ab.Pad[0, 3]; ap.T = PP.PK_ACTION; ap.Plugin = DeckPlugin.ID; ap.Action = "volume";
+                            PKnob ak = ab.Knob[0, 1]; ak.T = PP.KT_ACTION; ak.Plugin = DeckPlugin.ID; ak.Action = "volume";
+                            PPad ap2 = ab.Pad[1, 0]; ap2.T = PP.PK_ACTION; ap2.Plugin = DeckPlugin.ID; ap2.Action = "media.next";
+                            PPad ap3 = ab.Pad[1, 1]; ap3.T = PP.PK_ACTION;                           // (none chosen: left out)
+                            PatchBook.Compiled ac = ab.Compile(), an = ab.Compile(false);
+                            Check(ac.Pads[0][36] == PP.PK_ACTION && ac.Pads[0][38] == 0 && ac.Knobs[0][7] == PP.KT_ACTION && ac.Knobs[0][9] == 0 &&
+                                  ac.Pads[1][0] == PP.PK_ACTION && ac.Pads[1][2] == 1 && ac.Pads[1][12] == 0 && ac.Acts[1, 1] == "media.next" &&
+                                  ac.Acts[2, 0] == null && Encoding.ASCII.GetString(ac.ActBytes, 0, 13) == DeckPlugin.ID &&
+                                  ac.ActBytes[28] == (byte)'v' && ac.Error == null, "PLUGIN ACTION: slots compiled (one per identity)");
+                            Check(an.Pads[0][36] == 0 && an.Knobs[0][7] == 0 && an.Acts[0, 0] == null, "PLUGIN ACTION: left out for an SMK without V2");
+                            PatchBook ab2 = new PatchBook(null);
+                            ab2.Deser(ab.Ser().Split('\n'));
+                            Check(ab2.Pad[0, 3].T == PP.PK_ACTION && ab2.Pad[0, 3].Action == "volume" && ab2.Knob[0, 1].Plugin == DeckPlugin.ID &&
+                                  ab2.Pad[1, 1].Plugin == "", "PLUGIN ACTION: the identity kept in patch.ini");
+                            List<byte[]> ds = new List<byte[]>();
+                            Action<byte[]> was2 = rh.Sent;
+                            rh.Sent = delegate(byte[] b3) { if (b3[0] == V2.ENV) ds.Add(b3); };
+                            int vol = 50, keys = 0;
+                            Action<byte> dkKey = DeckPlugin.Key;
+                            Func<int> g0 = DeckPlugin.VolGet;
+                            Func<int, int> s0 = DeckPlugin.VolSet;
+                            DeckPlugin.Key = delegate(byte vk) { keys++; };
+                            DeckPlugin.VolGet = delegate { return vol; };
+                            DeckPlugin.VolSet = delegate(int pct) { vol = pct; return vol; };
+                            DeckPlugin.Install(rh);
+                            V2Action dv = rh.V2Actions.Find(va2 => va2.Plugin == DeckPlugin.ID && va2.Action == "volume");
+                            rh.Handle(Proto.Msg(Proto.HELLO, 1));
+                            rh.Handle(V2.Msg(1, V2.CAPS, 2, 0, 7, 0, 16, 59));
+                            ds.Clear();
+                            rh.Handle(V2.Msg(2, V2.DISCOVER));
+                            int regs = 0;
+                            foreach (byte[] rg in ds) if (rg[3] == V2.REGISTER) regs++;
+                            rh.Handle(V2.Msg(3, V2.RESULT, (byte)rh.V2Actions.IndexOf(dv), V2.SUCCESS, 9));
+                            ds.Clear();
+                            rh.Handle(V2.Msg(4, V2.TRIGGER, 20, 9, V2.T_TURN, 3, 0, 6, 0, 1));
+                            Check(regs == 5 && dv != null && dv.Handle == 9 && vol == 56 && ds.Count == 2 && ds[0][3] == V2.FEEDBACK &&
+                                  Encoding.ASCII.GetString(ds[0], 7, ds[0][4] - 2) == "VOL 56%" && ds[1][3] == V2.RESULT && ds[1][6] == V2.SUCCESS,
+                                  "com.arbi.deck: volume turned +3 (6 %), \"VOL 56%\" on the SMK");
+                            rh.Handle(V2.Msg(5, V2.TRIGGER, 21, 9, V2.T_PRESS, 100, 0, 5, 0, 3));
+                            Check(keys == 1, "com.arbi.deck: volume pressed: mute");
+                            DeckPlugin.Key = dkKey;
+                            DeckPlugin.VolGet = g0;
+                            DeckPlugin.VolSet = s0;
+                            rh.Sent = was2;
+                        }
                         Check(EditorForm.TabForSmkPage(0) == EditorForm.TAB_MIDI && EditorForm.TabForSmkPage(1) == EditorForm.TAB_MIDI &&
                               EditorForm.TabForSmkPage(2) == EditorForm.TAB_GLOBAL && EditorForm.TabForSmkPage(4) == EditorForm.TAB_PADS &&
                               EditorForm.TabForSmkPage(5) == EditorForm.TAB_PADS && EditorForm.TabForSmkPage(6) == EditorForm.TAB_FX &&
@@ -6705,6 +6754,7 @@ namespace ArbiMouseHelper
                 Pads ep = new Pads(Path.Combine(args[1], "pads.ini"));
                 ep.Load();
                 Helper eh = new Helper(ep);
+                DeckPlugin.Install(eh);                            // (as the Deck: its plugin actions listed)
                 eh.F.Load();
                 int[] a = { 0, 1, 0, 2 };
                 for (int i = 3; i < args.Length && i < 7; i++) a[i - 3] = int.Parse(args[i]);

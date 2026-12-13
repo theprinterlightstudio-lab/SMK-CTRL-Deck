@@ -34,6 +34,7 @@
 #define AM_PP_SEQS 64u
 #define AM_PP_STEPS 16u
 #define AM_PP_TN 8u                                     /* a slot title: 8 characters (0-padded, no terminator kept) */
+#define AM_PP_ACTS 16u                                  /* plugin action slots: the identities ACTION pads / knobs name */
 #define AM_PP_MAGIC 0x5050414Du                         /* "MAPP" */
 #define AM_PS_MAGIC 0x5450414Du                         /* "MAPT" */
 #define AM_PP_VER 1u
@@ -48,9 +49,10 @@ enum { AM_PPR_PAGES = 1, AM_PPR_POOL = 2 };
 /* a pad: t (AM_PK_*), cp (channel 0..3, port 4..5 AM_PT_*, 6 TOGGLE, 7 AT ITS POINT), a b c, col (0 the pad's
  * colour, 1..16 pad n's), x y (0..32767, little-endian), 2 spare */
 enum { AM_PK_NONE, AM_PK_CC, AM_PK_NOTE, AM_PK_MOVE, AM_PK_CLICK, AM_PK_RIGHT, AM_PK_MIDDLE, AM_PK_KEY, AM_PK_TEXT,
-       AM_PK_APP, AM_PK_MULTI, AM_PK_DRAG, AM_PK_SYSEX, AM_PK_N };   /* DRAG: a click and drag from a point to
+       AM_PK_APP, AM_PK_MULTI, AM_PK_DRAG, AM_PK_SYSEX, AM_PK_ACTION, AM_PK_N };   /* DRAG: a click and drag from a point to
                                                          * another, its sequence (a) as the helper writes it (BTNDN ..
-                                                         * BTNUP); SYSEX: a SysEx message, its sequence of SX steps */
+                                                         * BTNUP); SYSEX: a SysEx message, its sequence of SX steps;
+                                                         * ACTION: a helper plugin's action, slot a (am_v2.c) */
 #define AM_PC_TOGGLE 0x40u
 #define AM_PC_POINT 0x80u
 #define AM_PC_WIN 0x40u                                 /* MOVE / CLICK: its point in a window: sequence a (SPOT ..) */
@@ -59,7 +61,8 @@ typedef struct { uint8_t t, cp, a, b, c, col, x[2], y[2], res[2]; } am_ppad_t;
  * neither: by its kind, MIDI an encoder), a b c d, col */
 #define AM_KV_ENC 0x40u
 #define AM_KV_ARROWS 0x80u
-enum { AM_KT_NONE, AM_KT_CC, AM_KT_MOUSE, AM_KT_CWMIDI, AM_KT_CWKEY, AM_KT_MDRAG, AM_KT_CDRAG, AM_KT_CSNAP, AM_KT_N };
+enum { AM_KT_NONE, AM_KT_CC, AM_KT_MOUSE, AM_KT_CWMIDI, AM_KT_CWKEY, AM_KT_MDRAG, AM_KT_CDRAG, AM_KT_CSNAP, AM_KT_ACTION,
+       AM_KT_N };                                      /* ACTION: a helper plugin's action, slot a: each detent a TURN */
 /* the drags: a the axis (0 L R, 1 UP DN), b the speed 1..16, c (CDRAG, CSNAP) the spot (the helper's list; 0xFF not
  * set), d the button (1 LEFT, 2 RIGHT, 4 MIDDLE). MDRAG: the button down where the pointer is, each detent moves it
  * (the relative mouse); CDRAG: the pointer to the spot first (the helper says where), then the same (absolute);
@@ -102,7 +105,8 @@ typedef struct {
     uint32_t seq;
     uint32_t res;
     char t[AM_PP_PAGES * AM_PP_SLOTS][AM_PP_TN];
-    uint8_t reserved[4096u - 16u - AM_PP_PAGES * AM_PP_SLOTS * AM_PP_TN - 4u];
+    char act[AM_PP_ACTS][2][AM_V2_ID];                  /* (V2) plugin id, action id; was reserved: 0s, none */
+    uint8_t reserved[4096u - 16u - AM_PP_PAGES * AM_PP_SLOTS * AM_PP_TN - AM_PP_ACTS * 2u * AM_V2_ID - 4u];
     uint32_t crc;
 } am_psrec_t;
 _Static_assert(sizeof(am_pprec_t) == 4096u && sizeof(am_psrec_t) == 4096u, "one sector each");
@@ -120,6 +124,7 @@ static struct {
     am_ppage_t pg[AM_PP_PAGES];
     am_pstep_t pool[AM_PP_SEQS][AM_PP_STEPS];
     char st[AM_PP_PAGES * AM_PP_SLOTS][AM_PP_TN];
+    char act[AM_PP_ACTS][2][AM_V2_ID];                  /* the plugin action slots (kept with the titles) */
     int8_t sec[3];                                      /* the live sector of PAGES (sec[1]) / POOL (sec[2]); -1 none */
     uint32_t seq;                                       /* the newest record's sequence number */
     uint32_t pg_ms, pl_ms, st_ms;                       /* a change waiting to be saved (fm1_ms | 1) */
@@ -195,6 +200,8 @@ static int am_pp_pad_ok(const am_ppad_t *p)
          ((p->t == AM_PK_MOVE || p->t == AM_PK_CLICK || p->t == AM_PK_RIGHT || p->t == AM_PK_MIDDLE) &&
           (p->cp & AM_PC_WIN))) && p->a >= AM_PP_SEQS)
         return 0;
+    if (p->t == AM_PK_ACTION && p->a >= AM_PP_ACTS)
+        return 0;
     return 1;
 }
 static int am_pp_knob_ok(const am_pknob_t *k)
@@ -209,6 +216,8 @@ static int am_pp_knob_ok(const am_pknob_t *k)
         return 0;
     if ((k->t == AM_KT_MDRAG || k->t == AM_KT_CDRAG || k->t == AM_KT_CSNAP) &&
         (k->a > 1u || k->b < 1u || k->b > 16u || (k->d != 1u && k->d != 2u && k->d != 4u)))
+        return 0;
+    if (k->t == AM_KT_ACTION && k->a >= AM_PP_ACTS)
         return 0;
     return 1;
 }
@@ -272,6 +281,7 @@ static int am_psrec_valid(const am_psrec_t *r)
     return r->magic == AM_PS_MAGIC && r->ver == AM_PP_VER && r->size == 4096u && r->crc == am_crc32(r, 4096u - 4u);
 }
 static uint32_t am_pp_st_crc(void) { return am_crc32(apt.st, sizeof apt.st); }
+static uint32_t am_pp_act_crc(void) { return am_crc32(apt.act, sizeof apt.act); }
 /* the newest valid PAGES and POOL records (or nothing set), the slots' titles (or none) */
 static void am_pp_load(void)
 {
@@ -299,9 +309,14 @@ static void am_pp_load(void)
         }
     }
     memset(apt.st, 0, sizeof apt.st);
+    memset(apt.act, 0, sizeof apt.act);
     apt.st_ok = 0;
     if (!am_fl_read(AM_PS_LO, &am_pp_buf.s, 4096u) && am_psrec_valid(&am_pp_buf.s)) {
         memcpy(apt.st, am_pp_buf.s.t, sizeof apt.st);
+        memcpy(apt.act, am_pp_buf.s.act, sizeof apt.act);
+        for (k = 0; k < AM_PP_ACTS; k++)                /* (a slot not two valid identities: empty) */
+            if (!am_v2_id((const uint8_t *)apt.act[k][0], AM_V2_ID) || !am_v2_id((const uint8_t *)apt.act[k][1], AM_V2_ID))
+                memset(apt.act[k], 0, sizeof apt.act[k]);
         apt.st_ok = 1;
     }
     apt.up_st = 0xFFFFu;
@@ -351,6 +366,7 @@ static int am_pp_save_titles(void)
     am_pp_buf.s.size = 4096u;
     am_pp_buf.s.seq = apt.seq;
     memcpy(am_pp_buf.s.t, apt.st, sizeof apt.st);
+    memcpy(am_pp_buf.s.act, apt.act, sizeof apt.act);
     am_pp_buf.s.crc = am_crc32(&am_pp_buf.s, 4096u - 4u);
     apt.st_ok = 0;                                      /* (until it is read back whole) */
     if (am_fl_erase(AM_PS_LO) || am_fl_prog(AM_PS_LO, &am_pp_buf.s, 4096u) || am_pp_readback(AM_PS_LO, &am_pp_buf.s)) {
@@ -644,11 +660,54 @@ static void am_pp_key_name(uint32_t mods, uint32_t key, char *b, uint32_t n)   /
     if (str_len(b) && b[str_len(b) - 1u] == '+')
         b[str_len(b) - 1u] = 0;
 }
+/* a plugin action slot: what its card says (the plugin's FEEDBACK text, else the action id; "NO ACTION") */
+static void am_pp_act_name(uint32_t s, char *b, uint32_t n)
+{
+    uint32_t h;
+    s %= AM_PP_ACTS;
+    if (!apt.act[s][0][0]) {
+        str_cpy(b, "NO ACTION", n);
+        return;
+    }
+    h = am_v2_find(apt.act[s][0], apt.act[s][1]);
+    str_cpy(b, h < AM_V2_N && am_v2.a[h].text[0] ? am_v2.a[h].text : apt.act[s][1], n);
+}
+static int am_pp_act_led(uint32_t s)                   /* the plugin's FEEDBACK LED for slot s */
+{
+    uint32_t h;
+    s %= AM_PP_ACTS;
+    h = apt.act[s][0][0] ? am_v2_find(apt.act[s][0], apt.act[s][1]) : AM_V2_N;
+    return h < AM_V2_N && am_v2.a[h].led && am_v2.a[h].state != AM_V2S_UNAVAIL;
+}
+/* an ACTION pad / knob used: its slot's plugin action triggered (am_v2.c); why not, in the footer */
+static void am_pp_act(uint32_t s, uint32_t type, int32_t v, uint32_t kind, uint32_t pg, uint32_t idx)
+{
+    uint32_t h;
+    const char *why = 0;
+    s %= AM_PP_ACTS;
+    h = apt.act[s][0][0] ? am_v2_find(apt.act[s][0], apt.act[s][1]) : AM_V2_N;
+    if (!apt.act[s][0][0])
+        why = "NO ACTION SET";
+    else if (!amm.linked)
+        why = "NO HELPER";
+    else if (!am_v2.on)
+        why = "HELPER NOT V2";
+    else if (h >= AM_V2_N || am_v2.a[h].state == AM_V2S_UNAVAIL)
+        why = "PLUGIN NOT THERE";
+    if (why) {
+        if (type != AM_V2T_RELEASE)
+            am_say(why, 0);
+        return;
+    }
+    am_v2_trigger(h, type, v, kind, pg, idx);          /* (the ring full: this one lost, as a MIDI message would be) */
+}
 static void am_pp_pad_does(const am_ppad_t *p, char *b, uint32_t n)
 {
     static const char *const K[AM_PK_N] = {"-", "CC", "NOTE", "MOVE", "CLICK", "RIGHT", "MIDDLE", "", "TEXT", "APP",
-                                          "MULTI", "DRAG", "SYSEX"};
+                                          "MULTI", "DRAG", "SYSEX", ""};
     str_cpy(b, K[p->t % AM_PK_N], n);
+    if (p->t == AM_PK_ACTION)
+        am_pp_act_name(p->a, b, n);
     if (p->t == AM_PK_CC || p->t == AM_PK_NOTE) {
         str_cpy(b + str_len(b), " ", n - str_len(b));
         fmt_int(b + str_len(b), p->a);
@@ -754,6 +813,9 @@ static void am_pp_pad(uint32_t p, uint32_t vel)
             am_pp_midi(q->cp, AM_M_CC, q->a, on ? q->b : q->c);
         else
             am_pp_midi(q->cp, on ? AM_M_NOTE_ON : AM_M_NOTE_OFF, q->a, on ? (q->b ? q->b : vel) : 0u);
+        break;
+    case AM_PK_ACTION:
+        am_pp_act(q->a, vel ? AM_V2T_PRESS : AM_V2T_RELEASE, (int32_t)vel, 5, pg, p);
         break;
     case AM_PK_MOVE:
         if (vel && (q->cp & AM_PC_WIN))
@@ -915,6 +977,9 @@ static void am_pp_knob(uint32_t i, int32_t d)
         }
         break;
     }
+    case AM_KT_ACTION:
+        am_pp_act(k->a, AM_V2T_TURN, d, 6, apt.page, i & 7u);
+        break;
     case AM_KT_MOUSE: {
         int32_t m = d * (int32_t)k->b;
         m = m > 127 ? 127 : m < -127 ? -127 : m;
@@ -1185,6 +1250,28 @@ static void am_pp_vh_in(const uint8_t *m)
         apt.up_seqs |= (uint64_t)1u << s;
         break;
     }
+    case AM_VH_PP_ACT: {                                /* slot, plugin_id NUL action_id NUL (empty: cleared) */
+        char t[2][AM_V2_ID];
+        uint32_t lp = 0, la = 0;
+        if (m[2] >= AM_PP_ACTS)
+            break;
+        memset(t, 0, sizeof t);
+        if (m[3]) {
+            lp = am_v2_id(m + 3, AM_VH_N - 3u);
+            la = lp ? am_v2_id(m + 3 + lp, AM_VH_N - 3u - lp) : 0u;
+            if (!la)
+                break;
+            memcpy(t[0], m + 3, lp);
+            memcpy(t[1], m + 3 + lp, la);
+        }
+        if (memcmp(apt.act[m[2]], t, sizeof t)) {
+            memcpy(apt.act[m[2]], t, sizeof t);
+            apt.st_ms = fm1_ms | 1u;                    /* (saved with the titles) */
+            apt.up_info = 1;
+            am.dirty |= AM_D_CARDS | AM_D_PADS;
+        }
+        break;
+    }
     case AM_VH_PP_STITLES: {                            /* first (16-bit), n (1..7), n x 8: A-Z 0-9 space, 0-padded */
         uint32_t first = am_pp_u16(m + 2), k;
         n = m[4] > 7u ? 7u : m[4];
@@ -1234,7 +1321,12 @@ static void am_pp_upload(void)
         a[5] = (uint8_t)(c >> 24);
         a[6] = am.page == AM_PG_PATCH;
         a[7] = AM_PP_VER;
-        if (am_vh_send(AM_VH_PP_INFO_UP, a, 8))
+        c = am_pp_act_crc();                            /* (V2: the plugin action slots; an older helper reads 8) */
+        a[8] = (uint8_t)c;
+        a[9] = (uint8_t)(c >> 8);
+        a[10] = (uint8_t)(c >> 16);
+        a[11] = (uint8_t)(c >> 24);
+        if (am_vh_send(AM_VH_PP_INFO_UP, a, 12))
             apt.up_info = 0;
         return;
     }
@@ -1297,6 +1389,16 @@ static void am_pp_poll(void)
         apt.last_ms = 0;
         am.dirty |= AM_D_STRIP | AM_D_FOOT;
     }
+    if (am_v2.said) {                                   /* (V2) a trigger's result not SUCCESS: said */
+        static const char *const R[] = {"PLUGIN OK", "PLUGIN FAILED", "PLUGIN BUSY", "PLUGIN UNAVAILABLE",
+                                        "PLUGIN BAD PARAMS", "PLUGIN TIMEOUT", "PLUGIN UNSUPPORTED"};
+        am_v2.said = 0;
+        am_say(R[am_v2.said_code <= AM_V2R_UNSUPPORTED ? am_v2.said_code : AM_V2R_FAILED], 0);
+    }
+    if (am_v2.fb_new) {                                 /* (V2) FEEDBACK: the cards and the LEDs */
+        am_v2.fb_new = 0;
+        am.dirty |= AM_D_CARDS | AM_D_PADS;
+    }
     if (apt.kd.on && fm1_ms - apt.kd.ms >= (apt.kd.wait ? AM_PP_SPOT_MS : am_mouse_rel_ms())) {
         if (apt.kd.wait)
             am_say("NO WINDOW ANSWER", 0);
@@ -1336,6 +1438,9 @@ static void am_pp_cards(am_card_t *out)
         case AM_KT_CSNAP:
             str_cpy(v, k->t == AM_KT_MDRAG ? "DRAG" : k->t == AM_KT_CDRAG ? "CLK DRAG" : "SNAP", sizeof v);
             str_cpy(u, k->a ? "UP DN" : "L R", sizeof u);
+            break;
+        case AM_KT_ACTION:
+            am_pp_act_name(k->a, v, sizeof v);
             break;
         default:
             str_cpy(v, "-", sizeof v);
@@ -1418,7 +1523,8 @@ static void am_pp_pad_led(uint32_t p, uint8_t *rgb)     /* a pad's LED on the PA
     }
     if (!apt.pg[apt.page].pad[p].t)
         return;
-    if ((apt.held >> p) & 1u || ((apt.latch[apt.page] >> p) & 1u)) {
+    if ((apt.held >> p) & 1u || ((apt.latch[apt.page] >> p) & 1u) ||
+        (apt.pg[apt.page].pad[p].t == AM_PK_ACTION && am_pp_act_led(apt.pg[apt.page].pad[p].a))) {
         rgb[0] = rgb[1] = rgb[2] = 240;
         return;
     }
