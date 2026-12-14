@@ -84,6 +84,7 @@ namespace ArbiMouseHelper
         // knobs' values (bank * 8 + knob) and the 16 faders' (bank * 4 + fader, 0xFF none), as played or set by the DAW
         public const byte VALUES_UP = 0x38;
         public const byte PAD_GO = 0x20, PAD_SAVE = 0x21, PAD_ACTION = 0x22, PAD_CLEAR = 0x23, HELLO = 0x30;
+        public const byte SCREEN_CHUNK = 0x50;  // Screen framebuffer chunk
         public const byte MAP = 0x80, PING = 0x81, SNAP_ACK = 0x90, PAD_RESULT = 0x91;
         public const byte WIN = 0x80;                              // the action byte's mode bit
         public const byte VOL_SET = 0x40, VOL_STEP = 0x41, VOL_GET = 0x42, VOL = 0x82;   // [2] 0 output, 1 input
@@ -2797,12 +2798,13 @@ namespace ArbiMouseHelper
         ComboBox beh, mode;
         NumericUpDown nx, ny;
         Label lx, ly, lwin;
-        Button pickWin, test, clear, save, revert, tabFx, tabPads;
+        Button pickWin, test, clear, save, revert, tabFx, tabPads, screenToggle;
         CheckBox auto;
         TreeView lib;
         ClickHook hook = new ClickHook();
         Form tip;
         Label tipText;
+        ScreenForm screenForm;
         System.Windows.Forms.Timer tick = new System.Windows.Forms.Timer();
         bool loading, pickingWindow;
         public bool NoHook;                                        // (--editor-shot: no hook, no timer)
@@ -3047,6 +3049,9 @@ namespace ArbiMouseHelper
             dirty.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             hint = L(this, "", 320, 714, 500, DIM, 9f, false);
             hint.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            screenToggle = B(this, "📺 SMK Screen", 16, 708, 120, 34, delegate { ToggleScreenForm(); });
+            screenToggle.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+
             auto = new CheckBox();
             auto.Text = "Auto-send";
             auto.ForeColor = TXT;
@@ -4425,6 +4430,54 @@ namespace ArbiMouseHelper
                 }
                 f.hook.Dispose();
             }
+        }
+
+        void ToggleScreenForm()
+        {
+            if (screenForm == null || screenForm.IsDisposed)
+            {
+                screenForm = new ScreenForm();
+                screenForm.StartPosition = FormStartPosition.Manual;
+                screenForm.Location = new Point(this.Right + 10, this.Top);
+                screenForm.Show();
+                screenToggle.Text = "📺 SMK Screen ON";
+                screenToggle.BackColor = Color.FromArgb(60, 100, 60);
+
+                // Send test pattern
+                SendTestScreen();
+            }
+            else
+            {
+                screenForm.Close();
+                screenForm.Dispose();
+                screenForm = null;
+                screenToggle.Text = "📺 SMK Screen";
+                screenToggle.BackColor = KEY;
+            }
+        }
+
+        void SendTestScreen()
+        {
+            if (screenForm == null || screenForm.IsDisposed)
+                return;
+
+            // Create test pattern: cyan/magenta/yellow gradient
+            ushort[] testData = new ushort[240 * 240];
+            for (int y = 0; y < 240; y++)
+            {
+                for (int x = 0; x < 240; x++)
+                {
+                    byte r = (byte)(x);
+                    byte g = (byte)(y);
+                    byte b = (byte)(255 - ((x + y) / 2));
+
+                    // Convert RGB888 to RGB565
+                    ushort rgb565 = (ushort)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+                    testData[y * 240 + x] = rgb565;
+                }
+            }
+
+            screenForm.UpdateScreen(testData);
         }
     }
 
