@@ -2,6 +2,7 @@ build/
 ../arbi-midi/
 __pycache__/
 *.fwsc
+!SMK-CTRL-Deck-Release/dist/*.fwsc
 tools/arbi-mouse-helper/*.exe
 tools/arbi-mouse-helper/bin/
 tools/arbi-mouse-helper/obj/
