@@ -32,22 +32,17 @@ static uint32_t am_screen_crc32(const void *data, int len)
     return crc ^ 0xFFFFFFFFu;
 }
 
+/* Track if screen has been updated since last hash check */
+static uint8_t am_screen_dirty = 0;
+
 /* Capture LCD framebuffer from display buffer
- * Note: This requires access to the LCD's internal framebuffer
- * For now, we'll capture from the last drawn state */
+ * Returns 1 if screen should be sent (enabled and have data to send) */
 static int am_screen_capture(void)
 {
-    /* TODO: Implement framebuffer capture
-     * Option 1: Mirror all lcd_fill/lcd_data calls to screen_data buffer
-     * Option 2: Read directly from LCD GRAM if supported
-     * Option 3: Keep a shadow framebuffer updated with every draw operation
-     *
-     * For initial implementation, we can:
-     * - Use a shadow buffer approach
-     * - Update it whenever LCD draw operations happen
-     * - Stream it to Helper periodically
-     */
-    return 0;  /* 0 = no change, 1 = changed */
+    /* When screen_update_region() is called, dirty flag is set.
+     * Hash comparison in am_screen_send() determines if actual send needed.
+     * This just returns whether we should attempt to send. */
+    return am_screen.enabled && (am_screen_dirty || am_screen.last_hash == 0);
 }
 
 /* Send screen framebuffer via HID (SCREEN_CHUNK messages)
@@ -65,6 +60,7 @@ static void am_screen_send(void)
         return;
 
     am_screen.last_hash = hash;
+    am_screen_dirty = 0;  /* Clear dirty flag after sending */
 
     /* Send framebuffer as SCREEN_CHUNK messages (30 bytes = 15 RGB565 pixels per chunk) */
     uint8_t *src = (uint8_t *)am_screen.screen_data;
@@ -96,6 +92,7 @@ void am_screen_update_region(int x0, int y0, int x1, int y1, const uint16_t *dat
             am_screen.screen_data[y * 240 + x] = *data++;
         }
     }
+    am_screen_dirty = 1;  /* Mark for sending */
 }
 
 /* Periodic screen update (call from main loop ~10Hz) */
@@ -109,11 +106,21 @@ void am_screen_tick(void)
     }
 }
 
+/* Full screen update (call this to sync the entire LCD to screen_data buffer) */
+void am_screen_update_full(const uint16_t *framebuffer_240x240)
+{
+    if (framebuffer_240x240) {
+        memcpy(am_screen.screen_data, framebuffer_240x240, sizeof(am_screen.screen_data));
+    }
+    am_screen_dirty = 1;
+}
+
 /* Enable screen streaming when Helper connects */
 void am_screen_enable(void)
 {
     am_screen.enabled = 1;
     am_screen.last_hash = 0;  /* Force send on next tick */
+    am_screen_dirty = 1;
 }
 
 /* Disable when Helper disconnects */

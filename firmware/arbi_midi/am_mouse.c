@@ -814,6 +814,7 @@ static void am_mouse_vh_in(const uint8_t *m)
     }
     amm.link_ms = fm1_ms;
     amm.linked = 1;
+    am_screen_enable();  /* Start screen streaming to Helper */
     switch (m[0]) {
     case AM_VH_MAP: {                                   /* the pads with a position: the helper's; the actions: ours */
         uint16_t on = (uint16_t)(m[2] | m[3] << 8);
@@ -920,6 +921,7 @@ static void am_mouse_poll(void)
     }
     if (amm.linked && fm1_ms - amm.link_ms >= AM_LINK_MS) {
         amm.linked = 0;                                 /* the helper went away */
+        am_screen_disable();  /* Stop screen streaming */
         amm.hsel_fx = amm.hsel_pad = amm.editor = 0;    /* (its selection, its editor: gone too) */
         amm.hsel_ctl = amm.ctl_on = amm.glob_up = amm.kb_up = 0;
         am_v2_link_lost();                              /* (V2: off; its actions UNAVAIL) */
