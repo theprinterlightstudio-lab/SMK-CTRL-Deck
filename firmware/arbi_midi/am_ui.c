@@ -1481,8 +1481,8 @@ static void am_ui_frame(void)
 static void am_ui_boot(void)                            /* the power-on screen */
 {
     lcd_fill(0, 0, 240, 240, UX_HEAD);
-    draw_text_line(0, 84, 240, &AF_L, "ARBI MIDI", RGB(250, 250, 250), UX_HEAD, 1);
+    draw_text_line(0, 84, 240, &AF_L, "SMK CTRL DECK", RGB(250, 250, 250), UX_HEAD, 1);
     draw_text_line(0, 124, 240, &AF_S, "SMK-37 ELITE CONTROLLER", UX_NAME, UX_HEAD, 1);
-    draw_text_line(0, 142, 240, &AF_S, "STAGE 3: FM1 REMOTE", RGB(160, 160, 160), UX_HEAD, 1);
+    draw_text_line(0, 142, 240, &AF_S, "STREAM DECK STYLE CONTROL", RGB(160, 160, 160), UX_HEAD, 1);
     lcd_fill(0, 236, 240, 4, UX_BAND);
 }

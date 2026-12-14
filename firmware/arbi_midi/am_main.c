@@ -46,7 +46,7 @@ static void fm1_fault(const fm1_crash_t *c)
     char b[12];
     uint32_t t0;
     lcd_fill(0, 0, 240, 240, RGB(120, 0, 0));
-    draw_text_line(0, 8, 240, &AF_M, "ARBI MIDI CRASH", RGB(250, 250, 250), RGB(120, 0, 0), 1);
+    draw_text_line(0, 8, 240, &AF_M, "SMK CTRL DECK CRASH", RGB(250, 250, 250), RGB(120, 0, 0), 1);
     am_hex(b, c->vec);
     draw_text_line(10, 40, 220, &AF_M, b, RGB(250, 250, 250), RGB(120, 0, 0), 0);
     am_hex(b, c->pc);
