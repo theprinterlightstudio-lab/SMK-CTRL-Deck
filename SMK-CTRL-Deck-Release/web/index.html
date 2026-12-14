@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SMK CTRL Deck Firmware &amp; Helper Installer</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f5f5f5; padding: 20px; }
+        .container { max-width: 900px; margin: 0 auto; background: white; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); padding: 30px; }
+        h1 { color: #333; margin-bottom: 10px; }
+        .subtitle { color: #666; margin-bottom: 20px; font-size: 14px; }
+        .section { margin: 30px 0; }
+        .section h2 { color: #2c3e50; font-size: 18px; margin-bottom: 15px; border-bottom: 2px solid #3498db; padding-bottom: 8px; }
+        .info-box { background: #ecf0f1; border-left: 4px solid #3498db; padding: 15px; margin: 15px 0; border-radius: 4px; }
+        .warning-box { background: #fff3cd; border-left: 4px solid #ffc107; padding: 15px; margin: 15px 0; border-radius: 4px; }
+        .success-box { background: #d4edda; border-left: 4px solid #28a745; padding: 15px; margin: 15px 0; border-radius: 4px; }
+        button { background: #3498db; color: white; border: none; padding: 12px 24px; border-radius: 4px; cursor: pointer; font-size: 14px; margin-top: 10px; }
+        button:hover { background: #2980b9; }
+        button:disabled { background: #95a5a6; cursor: not-allowed; }
+        .file-input { display: none; }
+        .file-label { background: #34495e; color: white; padding: 10px 20px; border-radius: 4px; cursor: pointer; display: inline-block; margin-top: 10px; }
+        .file-label:hover { background: #2c3e50; }
+        .status { margin-top: 15px; padding: 15px; border-radius: 4px; display: none; }
+        .status.show { display: block; }
+        .status.error { background: #f8d7da; color: #721c24; border: 1px solid #f5c6cb; }
+        .status.info { background: #d1ecf1; color: #0c5460; border: 1px solid #bee5eb; }
+        .status.success { background: #d4edda; color: #155724; border: 1px solid #c3e6cb; }
+        .progress { width: 100%; background: #ecf0f1; border-radius: 4px; height: 6px; margin-top: 10px; overflow: hidden; }
+        .progress-bar { background: #3498db; height: 100%; transition: width 0.3s; width: 0%; }
+        code { background: #f4f4f4; padding: 2px 6px; border-radius: 3px; font-family: 'Courier New', monospace; }
+        .steps { counter-reset: step-counter; }
+        .step { counter-increment: step-counter; margin: 15px 0; padding-left: 40px; position: relative; }
+        .step::before { content: counter(step-counter); position: absolute; left: 0; top: -2px; background: #3498db; color: white; width: 30px; height: 30px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-weight: bold; }
+        .tab-buttons { display: flex; gap: 10px; margin-bottom: 20px; }
+        .tab-btn { padding: 10px 20px; background: #ecf0f1; border: 2px solid #95a5a6; border-radius: 4px; cursor: pointer; }
+        .tab-btn.active { background: #3498db; color: white; border-color: #3498db; }
+        .tab-content { display: none; }
+        .tab-content.active { display: block; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🎹 SMK CTRL Deck</h1>
+        <p class="subtitle">SMK-37 Elite MIDI Controller Firmware &amp; Helper Application Installer</p>
+
+        <div class="tab-buttons">
+            <button class="tab-btn active" data-tab="firmware">Firmware Installer</button>
+            <button class="tab-btn" data-tab="helper">Helper Setup</button>
+            <button class="tab-btn" data-tab="guide">User Guide</button>
+        </div>
+
+        <!-- FIRMWARE INSTALLER TAB -->
+        <div id="firmware" class="tab-content active">
+            <div class="section">
+                <h2>Firmware Installation</h2>
+                <div class="warning-box">
+                    ⚠️ <strong>Prerequisites:</strong> Python 3 with mido and python-rtmidi installed (see Helper Setup tab for Windows instructions)
+                </div>
+
+                <div class="steps">
+                    <div class="step">
+                        <strong>Connect your SMK-37 Elite</strong> via USB to your computer
+                    </div>
+                    <div class="step">
+                        <strong>Download the firmware package</strong>
+                        <button onclick="downloadFile('dist/arbi-midi-smk37-elite.fwsc', 'arbi-midi-smk37-elite.fwsc')">📥 Download FWSC Package</button>
+                    </div>
+                    <div class="step">
+                        <strong>Install the firmware</strong> using the Python installer:
+                        <div style="background: #f4f4f4; padding: 15px; margin-top: 10px; border-radius: 4px;">
+                            <code style="display: block; margin-bottom: 8px;">py -m pip install mido python-rtmidi</code>
+                            <code style="display: block; margin-bottom: 8px;">py tools/fm1_install.py --info</code>
+                            <code style="display: block;">py tools/fm1_install.py arbi-midi-smk37-elite.fwsc</code>
+                        </div>
+                        <p style="margin-top: 10px; color: #666; font-size: 13px;">The installer will show your SMK's port and identity, then upload the firmware.</p>
+                    </div>
+                    <div class="step">
+                        <strong>Verify installation</strong> — you should see the ARBI MIDI splash screen on the SMK's display
+                    </div>
+                </div>
+
+                <div class="success-box">
+                    ✅ <strong>Recovery:</strong> To restore stock firmware, hold OCTAVE- + OCTAVE+ for 5 seconds (enter UBOOT) and use the official SMK updater
+                </div>
+
+                <div id="fw-status" class="status"></div>
+            </div>
+        </div>
+
+        <!-- HELPER SETUP TAB -->
+        <div id="helper" class="tab-content">
+            <div class="section">
+                <h2>Helper Application Setup</h2>
+                <p style="margin-bottom: 15px; color: #666;">The SMK CTRL Deck helper is a Windows desktop application for editing and syncing PATCH pages with your SMK-37 Elite.</p>
+
+                <h3 style="margin-top: 20px; margin-bottom: 10px;">📋 Requirements</h3>
+                <ul style="margin-left: 20px; color: #555;">
+                    <li>.NET Framework 4.0 or later (built-in on Windows 7+)</li>
+                    <li>Windows 7, 8, 10, or 11</li>
+                    <li>ARBI MIDI firmware installed on SMK-37 Elite</li>
+                </ul>
+
+                <h3 style="margin-top: 20px; margin-bottom: 10px;">📥 Installation</h3>
+                <div class="steps">
+                    <div class="step">
+                        <strong>Download the Helper</strong>
+                        <button onclick="downloadFile('dist/SMKCtrlDeck.exe', 'SMKCtrlDeck.exe')">📥 Download SMKCtrlDeck.exe</button>
+                    </div>
+                    <div class="step">
+                        <strong>Run the application</strong> — no installation needed, it's portable
+                    </div>
+                    <div class="step">
+                        <strong>Connect your SMK-37</strong> to your computer via USB
+                    </div>
+                    <div class="step">
+                        <strong>The Helper will auto-detect</strong> your SMK and show its current PATCH page settings
+                    </div>
+                </div>
+
+                <h3 style="margin-top: 20px; margin-bottom: 10px;">💾 Profile Management</h3>
+                <div class="info-box">
+                    The Helper can save and load <strong>patch profiles</strong> as <code>.ini</code> files. This lets you:<br>
+                    • <strong>Save</strong> your current PATCH page configuration to a file<br>
+                    • <strong>Load</strong> previously saved profiles to quickly restore settings<br>
+                    • <strong>Share</strong> profiles with other SMK users
+                </div>
+
+                <h3 style="margin-top: 20px; margin-bottom: 10px;">📖 First Run</h3>
+                <div class="info-box">
+                    When you first open the Helper with your SMK connected:<br>
+                    1. It will show the current PATCH page from your SMK<br>
+                    2. You can edit any control type (CC, NOTE, MOUSE, PLUGIN ACTION, etc.)<br>
+                    3. Click <strong>SYNC</strong> to send changes back to the SMK<br>
+                    4. The SMK will display your changes immediately
+                </div>
+            </div>
+        </div>
+
+        <!-- USER GUIDE TAB -->
+        <div id="guide" class="tab-content">
+            <div class="section">
+                <h2>User Guide: SMK CTRL Deck</h2>
+
+                <h3 style="margin-top: 20px; color: #2c3e50;">🎛️ Modes and Pages</h3>
+                <p style="margin-bottom: 15px;">The SMK-37 Elite with ARBI MIDI firmware has several operational modes, each with its own pages:</p>
+
+                <div style="margin: 20px 0;">
+                    <div style="background: #ecf0f1; padding: 15px; margin-bottom: 15px; border-radius: 4px;">
+                        <strong style="color: #2c3e50;">KNOBS Mode</strong><br>
+                        <span style="color: #555;">8 rotary encoders as MIDI controllers</span>
+                        <ul style="margin: 10px 0 0 20px; color: #666; font-size: 14px;">
+                            <li>Each knob sends CC or PITCH messages</li>
+                            <li>Bank switching changes message range</li>
+                            <li>Press OCTAVE+ to see knobs only (2×4 grid with metadata)</li>
+                            <li>Press OCTAVE- to return to full page</li>
+                        </ul>
+                    </div>
+
+                    <div style="background: #ecf0f1; padding: 15px; margin-bottom: 15px; border-radius: 4px;">
+                        <strong style="color: #2c3e50;">FADERS Mode</strong><br>
+                        <span style="color: #555;">8 faders/sliders as MIDI controllers</span>
+                        <ul style="margin: 10px 0 0 20px; color: #666; font-size: 14px;">
+                            <li>Each fader sends CC or VOLUME messages</li>
+                            <li>Sends note-on when touched, note-off when released</li>
+                            <li>Bank switching available</li>
+                        </ul>
+                    </div>
+
+                    <div style="background: #ecf0f1; padding: 15px; margin-bottom: 15px; border-radius: 4px;">
+                        <strong style="color: #2c3e50;">GLOBAL Mode</strong><br>
+                        <span style="color: #555;">System and pad drum settings</span>
+                        <ul style="margin: 10px 0 0 20px; color: #666; font-size: 14px;">
+                            <li>Configure 16 pads as drum pads (Channel 10 MIDI)</li>
+                            <li>Set octave transpose</li>
+                            <li>Adjust velocity and dynamics</li>
+                        </ul>
+                    </div>
+
+                    <div style="background: #ecf0f1; padding: 15px; margin-bottom: 15px; border-radius: 4px;">
+                        <strong style="color: #2c3e50;">FX Mode</strong><br>
+                        <span style="color: #555;">Effects control page</span>
+                        <ul style="margin: 10px 0 0 20px; color: #666; font-size: 14px;">
+                            <li>Control effects parameters</li>
+                            <li>Assign knobs to effect sends</li>
+                        </ul>
+                    </div>
+
+                    <div style="background: #ecf0f1; padding: 15px; margin-bottom: 15px; border-radius: 4px;">
+                        <strong style="color: #2c3e50;">KEYS Mode</strong><br>
+                        <span style="color: #555;">Keybed note output</span>
+                        <ul style="margin: 10px 0 0 20px; color: #666; font-size: 14px;">
+                            <li>Map keyboard to MIDI notes</li>
+                            <li>Set octave range</li>
+                            <li>Choose MIDI channel</li>
+                        </ul>
+                    </div>
+
+                    <div style="background: #ecf0f1; padding: 15px; border-radius: 4px;">
+                        <strong style="color: #2c3e50;">PATCH Mode</strong><br>
+                        <span style="color: #555;">Advanced programmable page (editable in Helper)</span>
+                        <ul style="margin: 10px 0 0 20px; color: #666; font-size: 14px;">
+                            <li>8 programmable knobs (2×4 grid)</li>
+                            <li>16 programmable pads (bottom section)</li>
+                            <li>Each control can send CC, NOTE, MOUSE, keyboard shortcuts, or run PLUGIN ACTIONS</li>
+                            <li>Multi-action sequences: press one knob/pad to trigger multiple events</li>
+                            <li>Fully customizable in the SMK CTRL Deck Helper</li>
+                        </ul>
+                    </div>
+                </div>
+
+                <h3 style="margin-top: 30px; color: #2c3e50;">🎯 Working with PATCH Page</h3>
+                <p style="margin-bottom: 15px;">The PATCH page is the most powerful feature. Here's how to customize it:</p>
+
+                <div style="background: #f4f4f4; padding: 15px; margin: 15px 0; border-radius: 4px;">
+                    <strong>Basic Control Types:</strong>
+                    <ul style="margin: 10px 0 0 20px;">
+                        <li><code>CC</code> — Send continuous controller value (CC#0-127)</li>
+                        <li><code>NOTE</code> — Send note-on/off messages</li>
+                        <li><code>MOUSE</code> — Move mouse cursor or click</li>
+                        <li><code>TEXT/SEQUENCE</code> — Type text or trigger key sequences</li>
+                        <li><code>PLUGIN ACTION</code> — Run actions from installed plugins (media keys, volume, etc.)</li>
+                    </ul>
+                </div>
+
+                <h3 style="margin-top: 20px; color: #2c3e50;">📝 Example: Adding a CC Control</h3>
+                <ol style="margin-left: 20px; color: #555;">
+                    <li>Open <strong>SMKCtrlDeck.exe</strong></li>
+                    <li>Navigate to <strong>PATCH page</strong></li>
+                    <li>Click on a knob or pad you want to configure</li>
+                    <li>In the editor, select <strong>CC</strong> from the Type dropdown</li>
+                    <li>Set the <strong>CC# (0-127)</strong> for your controller</li>
+                    <li>Set the <strong>MIDI Channel (1-16)</strong></li>
+                    <li>Click <strong>SYNC</strong> to send to the SMK</li>
+                    <li>Test by turning the knob or pressing the pad — you should see MIDI output</li>
+                </ol>
+
+                <h3 style="margin-top: 20px; color: #2c3e50;">📝 Example: Adding a Multi-Action</h3>
+                <ol style="margin-left: 20px; color: #555;">
+                    <li>Open <strong>SMKCtrlDeck.exe</strong></li>
+                    <li>Navigate to <strong>PATCH page</strong></li>
+                    <li>Click on a pad</li>
+                    <li>In the editor, select <strong>MULTI-ACTION</strong> (or <strong>SEQUENCE</strong>)</li>
+                    <li>Add actions by clicking <strong>Add Action</strong>:</li>
+                    <li style="margin-left: 20px;">
+                        • First action: <code>CC# 7 CHANNEL 1</code> (volume up)<br>
+                        • Second action: <code>CC# 10 CHANNEL 1</code> (pan right)<br>
+                        • Third action: <code>WAIT 100ms</code> then <code>NOTE C4 CHANNEL 10</code> (play drum note)
+                    </li>
+                    <li>Click <strong>SYNC</strong></li>
+                    <li>Press the pad once — all actions execute in sequence</li>
+                </ol>
+
+                <h3 style="margin-top: 20px; color: #2c3e50;">🔌 Built-in Plugin: com.arbi.deck</h3>
+                <p style="margin-bottom: 15px; color: #555;">The Helper comes with a built-in plugin for media control:</p>
+                <ul style="margin-left: 20px; color: #666;">
+                    <li><strong>media.playpause</strong> — Play/pause (press or turn)</li>
+                    <li><strong>media.next</strong> — Next track (press or turn)</li>
+                    <li><strong>media.prev</strong> — Previous track (press or turn)</li>
+                    <li><strong>volume</strong> — Adjust system volume (turn knob: ±2% per detent; press: toggle mute). Shows volume% on knob card.</li>
+                </ul>
+
+                <div class="info-box" style="margin-top: 20px;">
+                    <strong>📌 Tip:</strong> To use a plugin action on a PATCH knob or pad, select <strong>PLUGIN ACTION</strong> as the type, then choose from the available actions in the dropdown.
+                </div>
+
+                <h3 style="margin-top: 30px; color: #2c3e50;">🔄 Page Synchronization</h3>
+                <div class="info-box">
+                    <strong>Auto-Sync Feature:</strong> When you open the Helper or change the PATCH page on your SMK, the Helper automatically shows the current page from the SMK. This keeps editor and device in sync.
+                </div>
+            </div>
+        </div>
+
+        <div style="margin-top: 40px; padding-top: 20px; border-top: 1px solid #ecf0f1; color: #999; font-size: 12px;">
+            <strong>SMK CTRL Deck v1.0</strong> — <a href="https://github.com/arbibarbarona/smk-ctrl-deck" style="color: #3498db; text-decoration: none;">GitHub Repository</a><br>
+            ARBI MIDI Firmware &amp; SMK CTRL Deck Helper • GPL-3.0 License
+        </div>
+    </div>
+
+    <script>
+        // Tab switching
+        document.querySelectorAll('.tab-btn').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                const tabName = e.target.dataset.tab;
+                document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+                document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+                document.getElementById(tabName).classList.add('active');
+                e.target.classList.add('active');
+            });
+        });
+
+        // File download
+        function downloadFile(url, filename) {
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = filename;
+            link.click();
+        }
+
+        // Firmware installation (can be extended to use fm1ota.js and fm1pkg.js)
+    </script>
+</body>
+</html>
