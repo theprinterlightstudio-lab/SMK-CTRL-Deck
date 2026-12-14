@@ -64,20 +64,40 @@ namespace ArbiMouseHelper
 
             try
             {
-                // Convert RGB565 to Bitmap using SetPixel (safe, slower but simple)
+                // Create new bitmap for fast rendering
+                if (screenBuffer != null)
+                    screenBuffer.Dispose();
+
+                screenBuffer = new Bitmap(240, 240, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+
+                // Lock for direct pixel access (much faster than SetPixel)
+                var bd = screenBuffer.LockBits(
+                    new System.Drawing.Rectangle(0, 0, 240, 240),
+                    System.Drawing.Imaging.ImageLockMode.WriteOnly,
+                    System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+
+                int stride = bd.Stride;
+                byte[] pixelData = new byte[stride * 240];
+
                 for (int y = 0; y < 240; y++)
                 {
                     for (int x = 0; x < 240; x++)
                     {
                         ushort rgb565 = screenData[y * 240 + x];
-                        // RGB565: RRRRRGGGGGGBBBBB
                         byte r = (byte)((rgb565 >> 11) << 3);
                         byte g = (byte)(((rgb565 >> 5) & 0x3F) << 2);
                         byte b = (byte)((rgb565 & 0x1F) << 3);
 
-                        screenBuffer.SetPixel(x, y, Color.FromArgb(r, g, b));
+                        int idx = y * stride + x * 4;
+                        pixelData[idx + 0] = b;      // BGR order
+                        pixelData[idx + 1] = g;
+                        pixelData[idx + 2] = r;
+                        pixelData[idx + 3] = 255;    // Alpha
                     }
                 }
+
+                System.Runtime.InteropServices.Marshal.Copy(pixelData, 0, bd.Scan0, pixelData.Length);
+                screenBuffer.UnlockBits(bd);
 
                 screen.Image = screenBuffer;
             }
