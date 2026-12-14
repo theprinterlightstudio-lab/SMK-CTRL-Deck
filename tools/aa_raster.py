@@ -119,7 +119,7 @@ def raster_font(spec, px, chars, tracking=0.0, gamma=1.0, tabular=True, kern_min
     pad = px                                   # canvas margin around the glyph (overhang, accents)
     cw, chh = px * 3, asc + desc + 2 * pad
     base = pad + asc                           # baseline row of the canvas
-    feats = ["tnum"] if tabular else None
+    feats = None  # ["tnum"] if tabular else None
     glyphs, adv, nat = {}, {}, {}
     for ch in chars:
         f = feats if ch.isdigit() else None
@@ -178,3 +178,4 @@ def c_array(name, ctype, values, per_line=16, fmt="{}"):
         lines.append("    " + ", ".join(fmt.format(v) for v in values[i:i + per_line]) + ",")
     lines.append("};")
     return "\n".join(lines)
+
