@@ -3045,12 +3045,12 @@ namespace ArbiMouseHelper
             };
             Controls.Add(lib);
 
-            dirty = L(this, "", 16, 712, 300, SEL, 10f, true);
+            screenToggle = B(this, "📺 SMK Screen", 16, 708, 120, 34, delegate { ToggleScreenForm(); });
+            screenToggle.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            dirty = L(this, "", 150, 712, 300, SEL, 10f, true);
             dirty.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             hint = L(this, "", 320, 714, 500, DIM, 9f, false);
             hint.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-            screenToggle = B(this, "📺 SMK Screen", 16, 708, 120, 34, delegate { ToggleScreenForm(); });
-            screenToggle.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
 
             auto = new CheckBox();
             auto.Text = "Auto-send";
