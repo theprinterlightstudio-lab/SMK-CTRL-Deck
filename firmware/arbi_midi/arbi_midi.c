@@ -121,6 +121,7 @@ _Static_assert(AM_TT_LO == AM_ST_WIN_LO && AM_TT_HI == AM_ST_LO && AM_ST_HI == A
 #include "am_play.c"             /* the KEYS page: chords, their feel, the arpeggiator (stage 2o) */
 #include "am_mouse.c"
 #include "am_v2.c"               /* V2: the plugin action transport over the helper link */
+#include "am_screen.c"           /* SMK screen streaming to Helper */
 #include "am_personality.c"
 #include "am_patch.c"            /* the PATCH pages (stage 2p) */
 _Static_assert(AM_PP_LO == AM_PP_WIN_LO && AM_PP_HI == AM_PP_WIN_HI && AM_PS_LO == AM_PS_WIN_LO && AM_PS_HI == AM_PS_WIN_HI,
