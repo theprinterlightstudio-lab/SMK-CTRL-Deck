@@ -195,7 +195,7 @@
 <body>
     <div class="container">
         <h1>🎹 SMK CTRL Deck</h1>
-        <p class="subtitle">SMK-37 Elite MIDI Controller Firmware &amp; Helper Application Installer</p>
+        <p class="subtitle">SMK-37 MIDI Controller Firmware &amp; Helper Application Installer</p>
 
         <div class="tab-buttons">
             <button class="tab-btn active" data-tab="firmware">Firmware Installer</button>
@@ -211,23 +211,37 @@
                     ⚠️ <strong>Prerequisites:</strong> Python 3 with mido and python-rtmidi installed (see Helper Setup tab for Windows instructions)
                 </div>
 
+                <h3 style="margin-top: 20px; margin-bottom: 10px;">📋 Select Your SMK-37 Variant</h3>
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 15px; margin-bottom: 20px;">
+                    <div style="background: rgba(0, 255, 255, 0.1); border: 2px solid #00ffff; border-radius: 8px; padding: 15px; text-align: center;">
+                        <div style="color: #00ffff; font-weight: bold; margin-bottom: 10px;">🎹 SMK-37 Elite</div>
+                        <button onclick="window.location.href='https://github.com/theprinterlightstudio-lab/SMK-CTRL-Deck/releases/download/v1.0/arbi-midi-smk37-elite.fwsc'" style="width: 100%; margin-top: 0;">📥 Download</button>
+                    </div>
+                    <div style="background: rgba(255, 102, 0, 0.1); border: 2px solid #ff6600; border-radius: 8px; padding: 15px; text-align: center;">
+                        <div style="color: #ff6600; font-weight: bold; margin-bottom: 10px;">🎹 SMK-37 Pro</div>
+                        <button onclick="window.location.href='https://github.com/theprinterlightstudio-lab/SMK-CTRL-Deck/releases/download/v1.0/arbi-midi-smk37-pro.fwsc'" style="width: 100%; margin-top: 0;">📥 Download</button>
+                    </div>
+                    <div style="background: rgba(0, 255, 136, 0.1); border: 2px solid #00ff88; border-radius: 8px; padding: 15px; text-align: center;">
+                        <div style="color: #00ff88; font-weight: bold; margin-bottom: 10px;">🎹 SMK-37 MKE</div>
+                        <button onclick="window.location.href='https://github.com/theprinterlightstudio-lab/SMK-CTRL-Deck/releases/download/v1.0/arbi-midi-smk37-mke.fwsc'" style="width: 100%; margin-top: 0;">📥 Download</button>
+                    </div>
+                </div>
+
                 <div class="steps">
                     <div class="step">
-                        <strong>Connect your SMK-37 Elite</strong> via USB to your computer
+                        <strong>Connect your SMK-37</strong> via USB to your computer
                     </div>
                     <div class="step">
-                        <strong>Download the firmware package</strong>
-                        <button onclick="window.location.href='https://github.com/theprinterlightstudio-lab/SMK-CTRL-Deck/releases/download/v1.0/arbi-midi-smk37-elite.fwsc'">📥 Download FWSC Package</button>
-                        <p style="margin-top: 8px; color: #666; font-size: 13px;">Direct download from GitHub releases</p>
+                        <strong>Download the firmware package</strong> for your specific variant (Elite, Pro, or MKE)
                     </div>
                     <div class="step">
                         <strong>Install the firmware</strong> using the Python installer:
                         <div style="background: #f4f4f4; padding: 15px; margin-top: 10px; border-radius: 4px;">
                             <code style="display: block; margin-bottom: 8px;">py -m pip install mido python-rtmidi</code>
                             <code style="display: block; margin-bottom: 8px;">py tools/fm1_install.py --info</code>
-                            <code style="display: block;">py tools/fm1_install.py arbi-midi-smk37-elite.fwsc</code>
+                            <code style="display: block;">py tools/fm1_install.py arbi-midi-smk37-[variant].fwsc</code>
                         </div>
-                        <p style="margin-top: 10px; color: #666; font-size: 13px;">The installer will show your SMK's port and identity, then upload the firmware.</p>
+                        <p style="margin-top: 10px; color: #666; font-size: 13px;">Replace [variant] with elite, pro, or mke. The installer will show your SMK's port and identity, then upload the firmware.</p>
                     </div>
                     <div class="step">
                         <strong>Verify installation</strong> — you should see the ARBI MIDI splash screen on the SMK's display
@@ -246,7 +260,7 @@
         <div id="helper" class="tab-content">
             <div class="section">
                 <h2>Helper Application Setup</h2>
-                <p style="margin-bottom: 15px; color: #666;">The SMK CTRL Deck helper is a Windows desktop application for editing and syncing PATCH pages with your SMK-37 Elite.</p>
+                <p style="margin-bottom: 15px; color: #b3e5fc;">The SMK CTRL Deck helper is a Windows desktop application for editing and syncing PATCH pages with your SMK-37.</p>
 
                 <h3 style="margin-top: 20px; margin-bottom: 10px;">📋 Requirements</h3>
                 <ul style="margin-left: 20px; color: #555;">
@@ -295,139 +309,145 @@
         <!-- USER GUIDE TAB -->
         <div id="guide" class="tab-content">
             <div class="section">
-                <h2>User Guide: SMK CTRL Deck</h2>
+                <h2>User Guide: SMK CTRL Deck v1.0</h2>
 
-                <h3 style="margin-top: 20px; color: #2c3e50;">🎛️ Modes and Pages</h3>
-                <p style="margin-bottom: 15px;">The SMK-37 Elite with ARBI MIDI firmware has several operational modes, each with its own pages:</p>
-
-                <div style="margin: 20px 0;">
-                    <div style="background: #ecf0f1; padding: 15px; margin-bottom: 15px; border-radius: 4px;">
-                        <strong style="color: #2c3e50;">KNOBS Mode</strong><br>
-                        <span style="color: #555;">8 rotary encoders as MIDI controllers</span>
-                        <ul style="margin: 10px 0 0 20px; color: #666; font-size: 14px;">
-                            <li>Each knob sends CC or PITCH messages</li>
-                            <li>Bank switching changes message range</li>
-                            <li>Press OCTAVE+ to see knobs only (2×4 grid with metadata)</li>
-                            <li>Press OCTAVE- to return to full page</li>
-                        </ul>
-                    </div>
-
-                    <div style="background: #ecf0f1; padding: 15px; margin-bottom: 15px; border-radius: 4px;">
-                        <strong style="color: #2c3e50;">FADERS Mode</strong><br>
-                        <span style="color: #555;">8 faders/sliders as MIDI controllers</span>
-                        <ul style="margin: 10px 0 0 20px; color: #666; font-size: 14px;">
-                            <li>Each fader sends CC or VOLUME messages</li>
-                            <li>Sends note-on when touched, note-off when released</li>
-                            <li>Bank switching available</li>
-                        </ul>
-                    </div>
-
-                    <div style="background: #ecf0f1; padding: 15px; margin-bottom: 15px; border-radius: 4px;">
-                        <strong style="color: #2c3e50;">GLOBAL Mode</strong><br>
-                        <span style="color: #555;">System and pad drum settings</span>
-                        <ul style="margin: 10px 0 0 20px; color: #666; font-size: 14px;">
-                            <li>Configure 16 pads as drum pads (Channel 10 MIDI)</li>
-                            <li>Set octave transpose</li>
-                            <li>Adjust velocity and dynamics</li>
-                        </ul>
-                    </div>
-
-                    <div style="background: #ecf0f1; padding: 15px; margin-bottom: 15px; border-radius: 4px;">
-                        <strong style="color: #2c3e50;">FX Mode</strong><br>
-                        <span style="color: #555;">Effects control page</span>
-                        <ul style="margin: 10px 0 0 20px; color: #666; font-size: 14px;">
-                            <li>Control effects parameters</li>
-                            <li>Assign knobs to effect sends</li>
-                        </ul>
-                    </div>
-
-                    <div style="background: #ecf0f1; padding: 15px; margin-bottom: 15px; border-radius: 4px;">
-                        <strong style="color: #2c3e50;">KEYS Mode</strong><br>
-                        <span style="color: #555;">Keybed note output</span>
-                        <ul style="margin: 10px 0 0 20px; color: #666; font-size: 14px;">
-                            <li>Map keyboard to MIDI notes</li>
-                            <li>Set octave range</li>
-                            <li>Choose MIDI channel</li>
-                        </ul>
-                    </div>
-
-                    <div style="background: #ecf0f1; padding: 15px; border-radius: 4px;">
-                        <strong style="color: #2c3e50;">PATCH Mode</strong><br>
-                        <span style="color: #555;">Advanced programmable page (editable in Helper)</span>
-                        <ul style="margin: 10px 0 0 20px; color: #666; font-size: 14px;">
-                            <li>8 programmable knobs (2×4 grid)</li>
-                            <li>16 programmable pads (bottom section)</li>
-                            <li>Each control can send CC, NOTE, MOUSE, keyboard shortcuts, or run PLUGIN ACTIONS</li>
-                            <li>Multi-action sequences: press one knob/pad to trigger multiple events</li>
-                            <li>Fully customizable in the SMK CTRL Deck Helper</li>
-                        </ul>
-                    </div>
-                </div>
-
-                <h3 style="margin-top: 30px; color: #2c3e50;">🎯 Working with PATCH Page</h3>
-                <p style="margin-bottom: 15px;">The PATCH page is the most powerful feature. Here's how to customize it:</p>
-
-                <div style="background: #f4f4f4; padding: 15px; margin: 15px 0; border-radius: 4px;">
-                    <strong>Basic Control Types:</strong>
-                    <ul style="margin: 10px 0 0 20px;">
-                        <li><code>CC</code> — Send continuous controller value (CC#0-127)</li>
-                        <li><code>NOTE</code> — Send note-on/off messages</li>
-                        <li><code>MOUSE</code> — Move mouse cursor or click</li>
-                        <li><code>TEXT/SEQUENCE</code> — Type text or trigger key sequences</li>
-                        <li><code>PLUGIN ACTION</code> — Run actions from installed plugins (media keys, volume, etc.)</li>
-                    </ul>
-                </div>
-
-                <h3 style="margin-top: 20px; color: #2c3e50;">📝 Example: Adding a CC Control</h3>
-                <ol style="margin-left: 20px; color: #555;">
-                    <li>Open <strong>SMKCtrlDeck.exe</strong></li>
-                    <li>Navigate to <strong>PATCH page</strong></li>
-                    <li>Click on a knob or pad you want to configure</li>
-                    <li>In the editor, select <strong>CC</strong> from the Type dropdown</li>
-                    <li>Set the <strong>CC# (0-127)</strong> for your controller</li>
-                    <li>Set the <strong>MIDI Channel (1-16)</strong></li>
-                    <li>Click <strong>SYNC</strong> to send to the SMK</li>
-                    <li>Test by turning the knob or pressing the pad — you should see MIDI output</li>
-                </ol>
-
-                <h3 style="margin-top: 20px; color: #2c3e50;">📝 Example: Adding a Multi-Action</h3>
-                <ol style="margin-left: 20px; color: #555;">
-                    <li>Open <strong>SMKCtrlDeck.exe</strong></li>
-                    <li>Navigate to <strong>PATCH page</strong></li>
-                    <li>Click on a pad</li>
-                    <li>In the editor, select <strong>MULTI-ACTION</strong> (or <strong>SEQUENCE</strong>)</li>
-                    <li>Add actions by clicking <strong>Add Action</strong>:</li>
-                    <li style="margin-left: 20px;">
-                        • First action: <code>CC# 7 CHANNEL 1</code> (volume up)<br>
-                        • Second action: <code>CC# 10 CHANNEL 1</code> (pan right)<br>
-                        • Third action: <code>WAIT 100ms</code> then <code>NOTE C4 CHANNEL 10</code> (play drum note)
-                    </li>
-                    <li>Click <strong>SYNC</strong></li>
-                    <li>Press the pad once — all actions execute in sequence</li>
-                </ol>
-
-                <h3 style="margin-top: 20px; color: #2c3e50;">🔌 Built-in Plugin: com.arbi.deck</h3>
-                <p style="margin-bottom: 15px; color: #555;">The Helper comes with a built-in plugin for media control:</p>
-                <ul style="margin-left: 20px; color: #666;">
-                    <li><strong>media.playpause</strong> — Play/pause (press or turn)</li>
-                    <li><strong>media.next</strong> — Next track (press or turn)</li>
-                    <li><strong>media.prev</strong> — Previous track (press or turn)</li>
-                    <li><strong>volume</strong> — Adjust system volume (turn knob: ±2% per detent; press: toggle mute). Shows volume% on knob card.</li>
-                </ul>
-
-                <div class="info-box" style="margin-top: 20px;">
-                    <strong>📌 Tip:</strong> To use a plugin action on a PATCH knob or pad, select <strong>PLUGIN ACTION</strong> as the type, then choose from the available actions in the dropdown.
-                </div>
-
-                <h3 style="margin-top: 30px; color: #2c3e50;">🔄 Page Synchronization</h3>
+                <h3 style="margin-top: 20px; margin-bottom: 10px;">✨ Core Features</h3>
                 <div class="info-box">
-                    <strong>Auto-Sync Feature:</strong> When you open the Helper or change the PATCH page on your SMK, the Helper automatically shows the current page from the SMK. This keeps editor and device in sync.
+                    🖱️ <strong>Mouse Control:</strong> Move, click, drag, and scroll<br>
+                    ⌨️ <strong>Keyboard Shortcuts:</strong> Assign any key combination<br>
+                    📍 <strong>Mouse Pinning:</strong> Save and jump to screen coordinates<br>
+                    📝 <strong>Text Strings:</strong> Type predefined text with one button<br>
+                    🎼 <strong>MIDI Integration:</strong> CC, notes, and SysEx support<br>
+                    🔗 <strong>Multi-Action Macros:</strong> Combine multiple commands
+                </div>
+
+                <h3 style="margin-top: 30px; margin-bottom: 10px;">🔄 Operating Modes</h3>
+                <p>Cycle through modes with GLOBE + KNOB BANK</p>
+                <div style="margin: 20px 0;">
+                    <div class="info-box">
+                        <strong>1️⃣ CTRL DECK MODE</strong><br>
+                        Main control surface with mouse and keyboard
+                    </div>
+                    <div class="info-box">
+                        <strong>2️⃣ FM REMOTE MODE</strong><br>
+                        Dedicated FM1 MPE synthesizer control (WIP)
+                    </div>
+                    <div class="info-box">
+                        <strong>3️⃣ DAW MODE</strong><br>
+                        Professional DAW control (Mackie Control Surface)
+                    </div>
+                </div>
+
+                <h3 style="margin-top: 30px; margin-bottom: 10px;">🎚️ Transport Controls (CTRL DECK)</h3>
+                <table>
+                    <thead><tr><th>Button</th><th>Function</th></tr></thead>
+                    <tbody>
+                        <tr><td>PATCH</td><td>Return to Zero</td></tr>
+                        <tr><td>PARA</td><td>Rewind</td></tr>
+                        <tr><td>FX</td><td>Forward</td></tr>
+                        <tr><td>SEQ</td><td>Stop</td></tr>
+                        <tr><td>SEQ PLAY</td><td>Play/Stop</td></tr>
+                        <tr><td>SEQ REC</td><td>Record</td></tr>
+                    </tbody>
+                </table>
+
+                <h3 style="margin-top: 30px; margin-bottom: 10px;">🎚️ DAW MODE: Page 1 - Fader Page</h3>
+                <table>
+                    <thead><tr><th>Pads</th><th>Function</th><th>Knobs</th></tr></thead>
+                    <tbody>
+                        <tr><td>1-8</td><td>MUTE tracks 1-8</td><td>8 Faders</td></tr>
+                        <tr><td>9-16</td><td>SOLO tracks 1-8</td><td></td></tr>
+                        <tr><td>9-16 (hold)</td><td>ARM track 1-8</td><td></td></tr>
+                    </tbody>
+                </table>
+
+                <h3 style="margin-top: 30px; margin-bottom: 10px;">🎚️ DAW MODE: Page 2 - V-Pot Page</h3>
+                <table>
+                    <thead><tr><th>Control</th><th>Function</th></tr></thead>
+                    <tbody>
+                        <tr><td>KNOB 1-8</td><td>V-Pot 1-8 (Pan, EQ, Sends, etc.)</td></tr>
+                        <tr><td>PAD 1-8</td><td>V-Pot Select 1-8</td></tr>
+                        <tr><td>PAD 9-16</td><td>V-Pot Assign Mode</td></tr>
+                        <tr><td>PAD 15</td><td>FLIP mode</td></tr>
+                    </tbody>
+                </table>
+
+                <h3 style="margin-top: 30px; margin-bottom: 10px;">🎚️ DAW MODE: Page 3 - Navigation Page</h3>
+                <table>
+                    <thead><tr><th>Knob</th><th>Function</th></tr></thead>
+                    <tbody>
+                        <tr><td>Knob 1</td><td>JOG</td></tr>
+                        <tr><td>Knob 2</td><td>Zoom Timeline</td></tr>
+                        <tr><td>Knob 3</td><td>Zoom Vertical</td></tr>
+                        <tr><td>Knob 4</td><td>Track Select</td></tr>
+                        <tr><td>Knob 5</td><td>Marker Select</td></tr>
+                        <tr><td>Knob 6</td><td>Nudge</td></tr>
+                        <tr><td>Knob 7</td><td>Bank</td></tr>
+                        <tr><td>Knob 8</td><td>Channel Select</td></tr>
+                    </tbody>
+                </table>
+
+                <h3 style="margin-top: 30px; margin-bottom: 10px;">🖱️ Mouse Pad Controls (PARA Button)</h3>
+                <table>
+                    <thead><tr><th>Knob</th><th>Function</th></tr></thead>
+                    <tbody>
+                        <tr><td>K1</td><td>Mouse Click Drag Snap (Left ↔ Right)</td></tr>
+                        <tr><td>K2</td><td>Mouse Click Drag Snap (Up ↕ Down)</td></tr>
+                        <tr><td>K3</td><td>Mouse Click Drag (Left ↔ Right)</td></tr>
+                        <tr><td>K4</td><td>Mouse Click Drag (Up ↕ Down)</td></tr>
+                        <tr><td>K5</td><td>Mouse Move (Left ↔ Right)</td></tr>
+                        <tr><td>K6</td><td>Mouse Move (Up ↕ Down)</td></tr>
+                        <tr><td>K7</td><td>Mouse Scroll (Left ↔ Right)</td></tr>
+                        <tr><td>K8</td><td>Mouse Scroll (Up ↕ Down)</td></tr>
+                    </tbody>
+                </table>
+
+                <h3 style="margin-top: 30px; margin-bottom: 10px;">📍 Saving Mouse Coordinates</h3>
+                <div class="info-box">
+                    <strong>How to save a coordinate:</strong><br>
+                    1. Hold PARA + Pad (1-16)<br>
+                    2. Move mouse to desired position<br>
+                    3. Coordinate is saved and editable in Helper app<br><br>
+                    <strong>Coordinate Modes:</strong><br>
+                    • Screen Relative: Fixed position on screen<br>
+                    • Window Relative: Position inside a specific window
+                </div>
+
+                <h3 style="margin-top: 30px; margin-bottom: 10px;">🎚️ FX Page - Coordinate Assignment</h3>
+                <div class="info-box">
+                    <strong>How to assign coordinates to knobs:</strong><br>
+                    1. Navigate to FX Page (Pads control pages)<br>
+                    2. Hover mouse to desired coordinate (plugin knob, fader, etc.)<br>
+                    3. Hold FX and rotate the target knob<br>
+                    4. Coordinate is assigned to that knob<br>
+                    5. Repeat for all knobs you want to assign
+                </div>
+
+                <h3 style="margin-top: 30px; margin-bottom: 10px;">💡 Tips & Tricks</h3>
+                <div class="success-box">
+                    🎯 Use GLOBE + KNOB BANK to cycle through modes smoothly<br><br>
+                    📌 Save frequently used screen positions for quick access<br><br>
+                    🔧 Edit all assignments in Helper app for maximum flexibility<br><br>
+                    ⚙️ DAW Mode works with any DAW supporting Mackie Control Protocol
+                </div>
+
+                <h3 style="margin-top: 30px; margin-bottom: 10px;">🚀 Coming Soon</h3>
+                <div class="warning-box">
+                    <strong>Planned Features:</strong><br>
+                    • DAW API Plugins: Direct application integration<br>
+                    • DaVinci Resolve Support: Color grading controller<br>
+                    • Web Installer: Easy one-click firmware installation<br>
+                    • macOS Helper: Extended platform support<br><br>
+                    <strong>Future Use Cases:</strong><br>
+                    • Stream Deck replacement<br>
+                    • DAW control surface (MCU/HUI compatible)<br>
+                    • Video editing color grading controller
                 </div>
             </div>
         </div>
 
-        <div style="margin-top: 40px; padding-top: 20px; border-top: 1px solid #ecf0f1; color: #999; font-size: 12px;">
-            <strong>SMK CTRL Deck v1.0</strong> — <a href="https://github.com/arbibarbarona/smk-ctrl-deck" style="color: #3498db; text-decoration: none;">GitHub Repository</a><br>
+        <div style="margin-top: 40px; padding-top: 20px; border-top: 1px solid rgba(0, 255, 255, 0.2); color: #999; font-size: 12px;">
+            <strong>SMK CTRL Deck v1.0</strong> — <a href="https://github.com/theprinterlightstudio-lab/SMK-CTRL-Deck" style="color: #00ffff; text-decoration: none;">GitHub Repository</a> | <a href="SMK-CTRL-DECK-GUIDE.html" style="color: #00ffff; text-decoration: none;">Full Guide PDF</a><br>
             ARBI MIDI Firmware &amp; SMK CTRL Deck Helper • GPL-3.0 License
         </div>
     </div>
