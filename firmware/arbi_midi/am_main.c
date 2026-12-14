@@ -316,7 +316,7 @@ static void am_main(void)
     am_pads_dark();
     {
         uint32_t t0 = fm1_ms;
-        while (fm1_ms - t0 < 1200u) {                   /* the boot screen a moment; USB enumerates meanwhile */
+        while (fm1_ms - t0 < 1500u) {                   /* the neon splash: 1500ms; USB enumerates meanwhile */
             fm1_wdt_feed();
             usb_retry(fm1_ms);
         }

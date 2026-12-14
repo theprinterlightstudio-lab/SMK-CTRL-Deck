@@ -22,6 +22,7 @@ so usb.c itself stays as it is.
 """
 import importlib.util
 import hashlib
+import os
 import re
 import subprocess
 import sys
@@ -37,8 +38,20 @@ FW = fb.FW
 AM = FW / "arbi_midi"
 OUT = SRC.parent / "arbi-midi"        # SMK37/arbi-midi, beside the repo: objects, gen, loader
 GEN = OUT / "gen"
-PKG = fb.OUT / "arbi-midi-smk37-elite.fwsc"
-MODEL = "SMK-37 Elite"
+
+# Support MODEL environment variable for multi-variant builds
+_model_env = os.environ.get("MODEL", "elite").lower()
+if _model_env == "pro":
+    MODEL = "SMK-37 Pro"
+    MODEL_STEM = "pro"
+elif _model_env == "mke":
+    MODEL = "SMK-37 MKE"
+    MODEL_STEM = "mke"
+else:
+    MODEL = "SMK-37 Elite"
+    MODEL_STEM = "elite"
+
+PKG = fb.OUT / f"arbi-midi-smk37-{MODEL_STEM}.fwsc"
 STEM = "arbi-midi"
 
 # usb.c's SMK product string, replaced in the generated copy (must be found exactly once)
