@@ -227,21 +227,56 @@
                     </div>
                 </div>
 
+                <h3 style="margin-top: 20px; margin-bottom: 10px;">⚡ Method 1: M-FLASHER (Recommended)</h3>
+                <p style="margin-bottom: 15px; color: #b3e5fc;">The easiest way to flash firmware using the M-Flasher web tool.</p>
                 <div class="steps">
+                    <div class="step">
+                        <strong>Download the firmware</strong> for your SMK-37 variant (Elite, Pro, or MKE) using the buttons above
+                    </div>
                     <div class="step">
                         <strong>Connect your SMK-37</strong> via USB to your computer
                     </div>
                     <div class="step">
-                        <strong>Download the firmware package</strong> for your specific variant (Elite, Pro, or MKE)
+                        <strong>Open the M-Flasher tool:</strong>
+                        <button onclick="window.location.href='https://jvitkauskas.github.io/m-apps/flasher/'" style="margin-top: 10px;">🔧 Open M-FLASHER</button>
+                        <p style="margin-top: 10px; color: #666; font-size: 13px;">This opens the web-based FM1/SMK flasher tool</p>
                     </div>
                     <div class="step">
-                        <strong>Install the firmware</strong> using the Python installer:
+                        <strong>In M-Flasher:</strong>
+                        <ul style="margin-left: 20px; color: #b3e5fc; margin-top: 10px;">
+                            <li>Select your SMK-37 from the connected devices list</li>
+                            <li>Click <strong>FLASH FIRMWARE</strong> button</li>
+                            <li>Select the downloaded <code>.fwsc</code> file for your variant</li>
+                            <li>Wait for the flash process to complete</li>
+                        </ul>
+                    </div>
+                    <div class="step">
+                        <strong>Verify installation</strong> — you should see the ARBI MIDI splash screen on the SMK's display
+                    </div>
+                </div>
+
+                <h3 style="margin-top: 30px; margin-bottom: 10px;">💻 Method 2: Python Installer</h3>
+                <p style="margin-bottom: 15px; color: #b3e5fc;">Alternative method using Python command-line tools.</p>
+                <div class="steps">
+                    <div class="step">
+                        <strong>Download the firmware</strong> for your SMK-37 variant (Elite, Pro, or MKE)
+                    </div>
+                    <div class="step">
+                        <strong>Connect your SMK-37</strong> via USB to your computer
+                    </div>
+                    <div class="step">
+                        <strong>Install Python dependencies:</strong>
                         <div style="background: #f4f4f4; padding: 15px; margin-top: 10px; border-radius: 4px;">
-                            <code style="display: block; margin-bottom: 8px;">py -m pip install mido python-rtmidi</code>
+                            <code style="display: block;">py -m pip install mido python-rtmidi</code>
+                        </div>
+                    </div>
+                    <div class="step">
+                        <strong>Flash the firmware:</strong>
+                        <div style="background: #f4f4f4; padding: 15px; margin-top: 10px; border-radius: 4px;">
                             <code style="display: block; margin-bottom: 8px;">py tools/fm1_install.py --info</code>
                             <code style="display: block;">py tools/fm1_install.py arbi-midi-smk37-[variant].fwsc</code>
                         </div>
-                        <p style="margin-top: 10px; color: #666; font-size: 13px;">Replace [variant] with elite, pro, or mke. The installer will show your SMK's port and identity, then upload the firmware.</p>
+                        <p style="margin-top: 10px; color: #666; font-size: 13px;">Replace [variant] with elite, pro, or mke</p>
                     </div>
                     <div class="step">
                         <strong>Verify installation</strong> — you should see the ARBI MIDI splash screen on the SMK's display
