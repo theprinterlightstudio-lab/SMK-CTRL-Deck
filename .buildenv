@@ -1,0 +1,32 @@
+# ARBI MIDI Build Environment Configuration
+# Source this file to set up the build environment automatically
+
+# Python interpreter (use 'py' on Windows, 'python3' on Linux/Mac)
+# Auto-detect: set to 'auto' to detect automatically
+export PYTHON_CMD=${PYTHON_CMD:-auto}
+
+# JieLi Toolchain location
+# Default: ~/.jieli/toolchain
+# Can be overridden via environment: JIELI_TOOLCHAIN=/path/to/toolchain
+export JIELI_TOOLCHAIN=${JIELI_TOOLCHAIN:-}
+
+# AC79 SDK location
+# Default: ~/ac79 or ~/fw-AC79_AIoT_SDK-release-AC79NN_SDK_V1.2.0
+# Can be overridden via environment: AC79_SDK=/path/to/sdk
+export AC79_SDK=${AC79_SDK:-}
+
+# Firmware model to build (elite, pro, mke)
+# Default: elite
+export MODEL=${MODEL:-elite}
+
+# Build output directory
+export BUILD_DIR=${BUILD_DIR:-./build}
+
+# Enable verbose output (true/false)
+export VERBOSE=${VERBOSE:-false}
+
+# Docker support (true/false) - use Docker if native build fails
+export DOCKER_SUPPORT=${DOCKER_SUPPORT:-true}
+
+# Number of parallel build jobs
+export BUILD_JOBS=${BUILD_JOBS:-4}
