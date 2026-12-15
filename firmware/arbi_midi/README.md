@@ -682,6 +682,34 @@ it is held does nothing; a key already sounding before the button ends as usual.
 - Link: `AM_VH_MODES` (0x97) / `AM_VH_MODES_UP` (0x44), CTRL_GET bit 3 (am_hid.h); `AM_VH_PP_PADS` / `PADS_UP` first
   16, n 1 for a page's pedal (an older Deck ignores it). The Deck: GLOBAL > MODES + ZONES and CALIBRATE (DeckModes.cs).
 
+### Modes: the 800 ms splash; DAW MODE's ABLETON PUSH and FL STUDIO; SMK SCREEN
+
+- **Splash**: every mode entered (GLOBE + KNOB BANK: MIDI CTRL, FM1 REMOTE, DAW MODE; GLOBE + FADER BANK: the DAW
+  flavours) shows its name on the whole screen for 800 ms, then its page.
+- **GLOBE + FADER BANK** in DAW MODE: MACKIE CONTROL > HUI > ABLETON PUSH > FL STUDIO > MACKIE (kept: the record's
+  `mkproto`, 0 / 1 as before, 2 ABLETON PUSH, 3 FL STUDIO).
+- **FL STUDIO**: FL's own Mackie Control support (Options > MIDI Settings: the ARBI MACKIE input and output, controller
+  type *Mackie Control Universal*); the SMK speaks MCU, as MACKIE CONTROL, under FL's name.
+- **ABLETON PUSH** (`am_ableton.c`): the SMK drives the "Ableton Live Pro SD Plus" remote script (`css_sideshowfx`,
+  Control Surface Studio; its mode 1), on ARBI MACKIE (Live: Control Surface css_sideshowfx, input and output ARBI
+  MACKIE). The controls are the script's own (channels as the script counts them, 0-based):
+
+  | SMK | Script control |
+  | --- | --- |
+  | K1-K8, KNOB BANK cycles | TRACKS: vol 1-4 (ch 10 CC 0-3), pan 1-4 (CC 4-7) · DEVICE: param 1-8 (ch 11 CC 0-7) · SELECTED: vol, pan, send A, send B, master vol, master pan (ch 9 CC 7, 10, 12, 13, 14, 16) |
+  | F1-F4 | vol 1-4 |
+  | pads, top row | play, stop, record (ch 9 CC 66, 65, 67), metronome, tap, loop, punch in, punch out (ch 10 CC 40, 42-45) |
+  | pads, lower row | mute 1-4 (ch 10 CC 8-11), solo 1-4 (CC 12-15) |
+  | SEQ REC held + pads | device 1-8 (ch 8 CC 1-8); arm 1-4 (ch 15 CC 114-117), scene up / down, track < > (ch 9 CC 80-83) |
+  | < > · FADER BANK · PATCH · SEQ PLAY · SEQ | previous / next track (ch 9 CC 69 / 70) · parameter bank > (SEQ REC: <; ch 11 CC 9 / 8) · device on / off (ch 11 CC 10) · play · stop |
+
+  Knobs send absolute values; buttons 127 pressed, 0 let go. The script's feedback lights the pads (cyan; the SEQ REC
+  layer orange) and sets the knobs. The keys, wheels and pedal play as in DAW MODE (ARBI KEYS). The `push_mode_fork/`
+  and `fl_studio_fork/` sketches were not merged as code (their MIDI sends were commented out, nothing was wired to the
+  SMK's controls, and their presets would have overwritten the settings at 0xF2000); their maps were checked against
+  the script and used here.
+- **SMK SCREEN** (the Deck's window, live): `FIRMWARE_SCREEN_INTEGRATION.md`.
+
 ### The Deck's FX PAGES tab
 
 Arbi chose the earlier pad style for FX PAGES (8 knob keys on top, the 16 FX pages as coloured pads under them); the

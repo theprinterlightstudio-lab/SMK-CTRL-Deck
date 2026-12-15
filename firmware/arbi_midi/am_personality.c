@@ -47,6 +47,13 @@
  *    or a key. A fader at rest wobbling 1 step (ADC jitter) is ignored: am_ctrl_event's fader filter. */
 
 static const char *const AM_PERS_NAME[AM_P_COUNT] = {"MIDI CTRL", "FM1 REMOTE", "DAW MODE"};
+/* DAW MODE's flavours (GLOBE + FADER BANK: the next; kept in the record's mkproto, 0 / 1 as before): MACKIE CONTROL and
+ * HUI (am_proto_mcu.c), ABLETON PUSH (am_ableton.c: the SD Plus remote script's controls), FL STUDIO (FL's own Mackie
+ * Control support: the MCU protocol) */
+enum { AM_DW_MCU, AM_DW_HUI, AM_DW_ABL, AM_DW_FL, AM_DW_N };
+static const char *const AM_DW_NAME[AM_DW_N] = {"MACKIE CONTROL", "HUI", "ABLETON PUSH", "FL STUDIO"};
+#define AM_SPLASH_MS 800u                               /* a mode's name on the whole screen before its page */
+static uint8_t am_splash_on = 1;                        /* (the host test: off but where it looks at it) */
 #define AM_KEYS 37u
 #define AM_MSG_MS 1500u
 #define AM_SAVE_LEARN_MS 1000u                          /* a learn is saved this long after SEQ REC's release */
@@ -98,6 +105,13 @@ static void am_wcal_start(void);
 static void am_wcal_auto(void);
 static int32_t am_kx_step(int32_t v, int32_t d, int32_t lo, int32_t hi);
 static int am_pp_pedal(uint32_t on);                    /* (v13, am_patch.c) the pedal as a PATCH page's slot */
+static void am_abl_start(void);                         /* (am_ableton.c) DAW MODE's ABLETON PUSH */
+static void am_abl_stop(void);
+static int am_abl_event(const am_ev_t *e);
+static void am_abl_rx(const uint8_t *p);
+static void am_abl_title(char *b, uint32_t n);
+static void am_abl_cards(am_card_t *out);
+#define AM_ABL() (am.pers == AM_P_MCU && am.dawm == AM_DW_ABL)
 
 static struct {
     uint8_t pers, dirty;
@@ -238,8 +252,10 @@ static struct {
     uint16_t wc[6];                                     /* .. bend low, centre, high; mod rest, low, high (raw) */
     uint8_t ped_pg;                                     /* a PATCH pedal held: its page + 1 (0 none) */
     char bn_t[16], bn_v[24];                            /* the mode takeover (am_show): its title, its value */
-    uint32_t bn_ms;                                     /* .. shown since (| 1), 0 none; AM_BANNER_MS, then the page */
+    uint32_t bn_ms;                                     /* .. shown since (| 1), 0 none; bn_len ms, then the page */
+    uint16_t bn_len;                                    /* .. AM_BANNER_MS (a setting), AM_SPLASH_MS (a mode) */
     uint8_t bn_new;                                     /* .. to be drawn */
+    uint8_t dawm;                                       /* DAW MODE's flavour (AM_DW_*) */
 } am;
 #define AM_BANNER_MS 500u
 enum { AM_D_HEAD = 1, AM_D_CARDS = 2, AM_D_STRIP = 4, AM_D_FOOT = 8, AM_D_BODY = 16, AM_D_PADS = 32, AM_D_ALL = 63 };
@@ -268,6 +284,19 @@ static void am_show(const char *title, const char *val)
     str_cpy(am.bn_t, title, sizeof am.bn_t);
     str_cpy(am.bn_v, val ? val : "", sizeof am.bn_v);
     am.bn_ms = fm1_ms | 1u;
+    am.bn_len = AM_BANNER_MS;
+    am.bn_new = 1;
+}
+/* a mode entered (GLOBE + KNOB BANK, GLOBE + FADER BANK): its name on the whole screen for AM_SPLASH_MS, then its page */
+static void am_splash(const char *name)
+{
+    am_say(name, 0);
+    if (!am_splash_on)
+        return;
+    str_cpy(am.bn_t, "MODE", sizeof am.bn_t);
+    str_cpy(am.bn_v, name, sizeof am.bn_v);
+    am.bn_ms = fm1_ms | 1u;
+    am.bn_len = AM_SPLASH_MS;
     am.bn_new = 1;
 }
 static void am_show_num(const char *title, int32_t v)
@@ -1227,7 +1256,7 @@ static void am_save_now(void)
     r->dpmode = am.dpmode;
     memcpy(r->fader_ch, am.fch, sizeof r->fader_ch);
     r->padport = am.sport[AM_SRC_PADS] == AM_PT_KEYS;
-    r->mkproto = am_mk.proto;
+    r->mkproto = am.dawm;                               /* (0 MCU, 1 HUI as before; v13: 2 ABLETON PUSH, 3 FL STUDIO) */
     r->kx = am.kx;
     r->kchm = am.kchm;
     r->swing = am.swing;
@@ -1654,6 +1683,33 @@ static void am_ctl_upload(void)
     }
 }
 
+/* DAW MODE left (or its flavour changed): what it holds let go, its adapter stopped, its LEDs off */
+static void am_daw_leave(void)
+{
+    if (am.dawm == AM_DW_ABL) {
+        am_abl_stop();
+    } else {
+        am_mk_pads_release();
+        am_mk_send_end();
+        memset(am.mksend_pos, 0, sizeof am.mksend_pos);
+        if (am.mkplay) {
+            am_mk_fn(am.mkplay - 1u, 0);
+            am.mkplay = 0;
+        }
+        am_tx(&AM_PROTO_MCU, AM_M_ACTIVATE, 0, 0, 0, 0);
+    }
+    memset(fm1_led, 0, sizeof fm1_led);                 /* (the DAW's button LEDs off) */
+    am.pads_held = 0;
+}
+static void am_daw_enter(void)                          /* DAW MODE's flavour started: MCU / HUI / FL the Mackie adapter */
+{
+    if (am.dawm == AM_DW_ABL) {
+        am_abl_start();
+        return;
+    }
+    am_mk_set_proto(am.dawm == AM_DW_HUI ? AM_MK_HUI : AM_MK_MCU);
+    am_tx(&AM_PROTO_MCU, AM_M_ACTIVATE, 0, 0, 0, 1);
+}
 static void am_pers_set(uint32_t p)
 {
     am_learn_end();
@@ -1683,18 +1739,8 @@ static void am_pers_set(uint32_t p)
     am.globe_down = 0;
     if (am.pers == AM_P_REMOTE)
         am_tx(&AM_PROTO_PANEL, AM_M_ACTIVATE, 0, 0, 0, 0);
-    if (am.pers == AM_P_MCU) {
-        am_mk_pads_release();
-        am_mk_send_end();
-        memset(am.mksend_pos, 0, sizeof am.mksend_pos);
-        if (am.mkplay) {
-            am_mk_fn(am.mkplay - 1u, 0);
-            am.mkplay = 0;
-        }
-        am_tx(&AM_PROTO_MCU, AM_M_ACTIVATE, 0, 0, 0, 0);
-        memset(fm1_led, 0, sizeof fm1_led);             /* (the DAW's button LEDs off) */
-        am.pads_held = 0;
-    }
+    if (am.pers == AM_P_MCU)
+        am_daw_leave();
     am.pers = (uint8_t)(p % AM_P_COUNT);
     am.panel_btns = 0;
     am.rpads = 0;                                       /* (the FM-1 keys: let go with ACTIVATE 0) */
@@ -1704,9 +1750,19 @@ static void am_pers_set(uint32_t p)
     if (am.pers == AM_P_REMOTE)
         am_tx(&AM_PROTO_PANEL, AM_M_ACTIVATE, 0, 0, 0, 1);
     if (am.pers == AM_P_MCU)
-        am_tx(&AM_PROTO_MCU, AM_M_ACTIVATE, 0, 0, 0, 1);
+        am_daw_enter();
     am.dirty = AM_D_ALL;
-    am_say(AM_PERS_NAME[am.pers], 0);
+    am_splash(am.pers == AM_P_MCU ? AM_DW_NAME[am.dawm % AM_DW_N] : AM_PERS_NAME[am.pers]);
+}
+/* DAW MODE's flavour d (GLOBE + FADER BANK): the one before let go, the new one started, kept, its name shown */
+static void am_daw_set(uint32_t d)
+{
+    am_daw_leave();
+    am.dawm = (uint8_t)(d % AM_DW_N);
+    am_daw_enter();
+    am_save_later(AM_SAVE_NAV_MS);
+    am.dirty = AM_D_ALL;
+    am_splash(AM_DW_NAME[am.dawm]);
 }
 
 static void am_pers_init(void)                          /* (am_store_load before: the flash or the defaults) */
@@ -1754,7 +1810,8 @@ static void am_pers_init(void)                          /* (am_store_load before
     am.dped = am_st.cur.dped < AM_DP_ALL ? am_st.cur.dped : AM_DP_PLAYSTOP;
     am.dpmode = am_st.cur.dpmode < AM_DPM_N ? am_st.cur.dpmode : AM_DPM_TAP;
     memcpy(am.fch, am_st.cur.fader_ch, sizeof am.fch);
-    am_mk.proto = (uint8_t)(am_st.cur.mkproto & 1u);
+    am.dawm = am_st.cur.mkproto < AM_DW_N ? am_st.cur.mkproto : AM_DW_MCU;
+    am_mk.proto = am.dawm == AM_DW_HUI ? AM_MK_HUI : AM_MK_MCU;
     am.kx = am_st.cur.kx;
     if (!am_kx_ok(&am.kx))
         am_kx_defaults(&am.kx);
@@ -3517,17 +3574,9 @@ static int am_mcu_event(const am_ev_t *e)
         return 1;
     case AM_EV_BTN: {
         uint32_t on = e->val != 0;
-        if (e->id == AM_B_FADER_BANK) {
-            if (on && am_btn_held(AM_B_GLOBE)) {
-                am.globe_used = 1;
-                am_mk_pads_release();
-                am_mk_set_proto(am_mk.proto ^ 1u);
-                am_save_later(AM_SAVE_NAV_MS);
-                am_say(am_mk.proto == AM_MK_HUI ? "HUI" : "MACKIE CONTROL", 0);
-                am.dirty |= AM_D_ALL;
-            } else if (on) {
-                am_say("GLOBE + FADER BANK: MCU / HUI", 0);
-            }
+        if (e->id == AM_B_FADER_BANK) {                 /* (GLOBE + FADER BANK: am_pers_event) */
+            if (on)
+                am_say("GLOBE + FADER BANK: NEXT DAW", 0);
             return 1;
         }
         switch (e->id) {
@@ -3700,10 +3749,20 @@ static void am_pers_event(const am_ev_t *e)
         am_pers_set(am.pers + 1u);                     /* GLOBE + KNOB BANK: the next personality */
         return;
     }
+    if (e->kind == AM_EV_BTN && e->id == AM_B_FADER_BANK && e->val && am_btn_held(AM_B_GLOBE) && am.pers == AM_P_MCU) {
+        am.globe_used = 1;                              /* GLOBE + FADER BANK in DAW MODE: MACKIE > HUI > ABLETON PUSH >
+                                                         * FL STUDIO */
+        am_daw_set(am.dawm + 1u);
+        return;
+    }
+    if (AM_ABL() && e->kind != AM_EV_PEDAL && am_abl_event(e))
+        return;                                         /* (ABLETON PUSH: its controls; the keys, wheels, pedal as
+                                                         * DAW MODE's) */
     if (e->kind == AM_EV_PEDAL && am.pers == AM_P_DUMB && am_pp_pedal(e->val != 0))
         return;                                         /* (v13) a PATCH page's pedal slot: its action, no CC 64 */
     if (e->kind == AM_EV_PEDAL) {                       /* the sustain pedal: CC 64 (any personality) */
-        if (am.pers == AM_P_MCU && am.dped != AM_DP_OFF && !am.pedal) {   /* (stage 2s) DAW MODE: a DAW function */
+        if (am.pers == AM_P_MCU && !AM_ABL() && am.dped != AM_DP_OFF && !am.pedal) {   /* (stage 2s) DAW MODE: a DAW
+                                                                                    * function (not ABLETON: CC 64) */
             am_mk_pedal(e->val != 0);
             return;
         }
@@ -3933,7 +3992,9 @@ static void am_pers_rx_cable(const uint8_t *p, uint32_t cable)
         return;
     }
     if (cable == AM_CBL_MACKIE) {
-        if (am.pers == AM_P_MCU)
+        if (AM_ABL())
+            am_abl_rx(p);                               /* (ABLETON PUSH: the script's feedback) */
+        else if (am.pers == AM_P_MCU)
             AM_PROTO_MCU.on_rx(p, 3);
         return;
     }
@@ -3944,7 +4005,7 @@ static void am_pers_rx_short(const uint8_t *p) { am_pers_rx_cable(p, AM_CBL_MIDI
 /* a SysEx frame from the Mackie cable (am_usbmidi.h's ring): MCU / HUI only */
 static void am_pers_rx_mackie_sx(const uint8_t *p, uint32_t n)
 {
-    if (am.pers == AM_P_MCU)
+    if (am.pers == AM_P_MCU && !AM_ABL())
         AM_PROTO_MCU.on_rx(p, n);
 }
 static void am_pers_rx_sysex(const uint8_t *p, uint32_t n)
@@ -3963,7 +4024,7 @@ static void am_pers_poll(void)
     AM_PROTO_PANEL.poll();
     AM_PROTO_MIDI.poll();
     AM_PROTO_MCU.poll();
-    if (am.bn_ms && fm1_ms - (am.bn_ms & ~1u) >= AM_BANNER_MS) {
+    if (am.bn_ms && fm1_ms - (am.bn_ms & ~1u) >= (am.bn_len ? am.bn_len : AM_BANNER_MS)) {
         am.bn_ms = 0;                                   /* (the mode takeover over: the page again, all of it) */
         am.dirty |= AM_D_ALL;
     }
@@ -3977,7 +4038,7 @@ static void am_pers_poll(void)
             am.dirty |= AM_D_CARDS;
         }
     }
-    if (am.pers == AM_P_MCU) {                          /* DAW MODE: the host's state redrawn (25 / s at most), the
+    if (am.pers == AM_P_MCU && !AM_ABL()) {             /* DAW MODE: the host's state redrawn (25 / s at most), the
                                                          * meters falling; the button LEDs from the DAW's */
         uint32_t i;
         if (fm1_ms - am.mkdraw_ms >= 40u && (am.mkgen != am_mk.gen || am_mk_vu_any())) {
@@ -4260,6 +4321,10 @@ static void am_pers_cards(am_card_t *out)
 {
     uint32_t i, b = am.kbank;
     char l[10], v[10], u[6];
+    if (AM_ABL()) {                                     /* ABLETON PUSH: its page's 8 knobs */
+        am_abl_cards(out);
+        return;
+    }
     if (am.pers == AM_P_DUMB && am.page == AM_PG_PATCH) {   /* (stage 2p) the PATCH page's knobs */
         am_pp_cards(out);
         return;
@@ -4481,6 +4546,14 @@ static void am_pers_cards(am_card_t *out)
 /* the header's right side: the page and bank in MIDI CTRL, else the personality's name */
 static void am_pers_title(char *b, uint32_t n)
 {
+    if (AM_ABL()) {
+        am_abl_title(b, n);
+        return;
+    }
+    if (am.pers == AM_P_MCU && am.dawm == AM_DW_FL) {
+        str_cpy(b, "FL STUDIO", n);
+        return;
+    }
     if (am.pers == AM_P_DUMB) {
         if (am.page == AM_PG_GLOBAL) {                  /* "GLOBAL"; (v13) the other tabs: "MODES", "ZONES", "CALIBRATE" */
             str_cpy(b, am.gtab ? AM_GT_NAME[am.gtab % AM_GT_N] : "GLOBAL", n);
@@ -4536,6 +4609,10 @@ static void am_pers_foot(char *b, uint32_t n)
 {
     if (am.msg_ms) {
         str_cpy(b, am.msg, n);
+        return;
+    }
+    if (AM_ABL()) {
+        str_cpy(b, "KNOB BANK: PAGE   GLOBE + FADER BANK: DAW", n);
         return;
     }
     if (am.pers == AM_P_DUMB && am.page == AM_PG_MOUSE) {

@@ -915,7 +915,11 @@ static void am_draw_strip(void)
 {
     char b[16], n[8];
     cv_begin(240, AM_STRIP_H, T_BG);
-    if (am.pers == AM_P_MCU) {                          /* DAW MODE: the transport card */
+    if (AM_ABL()) {                                     /* ABLETON PUSH: what the pads do (SEQ REC: the other layer) */
+        cv_text_in(0, CAP_IN(S, AM_STRIP_H), 240, &AF_S, am_btn_held(AM_B_SEQ_REC) ? "PADS: DEVICE 1-8 / ARM, SCENE, TRACK"
+                                                                                    : "PADS: TRANSPORT / MUTE 1-4 SOLO 1-4",
+                   T_MID, T_BG);
+    } else if (am.pers == AM_P_MCU) {                   /* DAW MODE: the transport card */
         am_mk_transport();
     } else if (am.pers == AM_P_DUMB && am.page == AM_PG_MOUSE && !am.wstrip_ms) {   /* Mouse Mode: the button, else the map */
         const char *t = amm.snap ? "SNAP: LEFT DOWN, BACK ON RELEASE"
@@ -1004,6 +1008,10 @@ static void am_draw_pads(void)                          /* MIDI CTRL: dim, a pad
                 padled_set(p, 24, 24, 24);
             else
                 padled_set(p, 0, 0, 0);
+        } else if (AM_ABL() && p < 16u) {               /* ABLETON PUSH: the script's LEDs */
+            uint8_t c[3];
+            am_abl_pad_rgb(p, c);
+            padled_set(p, c[0], c[1], c[2]);
         } else if (am.pers == AM_P_MCU && p < 16u) {           /* DAW MODE: the page's strip buttons / functions, the DAW's
                                                          * LEDs (a blinking one blinks) */
             uint32_t k, fn = am_mk_pad_led(am.mkpage, p, &k);
@@ -1464,7 +1472,7 @@ static void am_ui_frame(void)
     am_vshown_ok = 0;
     if ((d & AM_D_HEAD) || act != am_head_act)
         am_draw_head();
-    if (am.pers == AM_P_MCU) {
+    if (am.pers == AM_P_MCU && !AM_ABL()) {             /* (ABLETON PUSH: knob cards, as MIDI CTRL's) */
         if (d & (AM_D_BODY | AM_D_CARDS))
             am_draw_daw();
     } else if (am.pers == AM_P_DUMB && (am.page == AM_PG_GLOBAL || (am.page == AM_PG_KEYS && am.gcurve))) {

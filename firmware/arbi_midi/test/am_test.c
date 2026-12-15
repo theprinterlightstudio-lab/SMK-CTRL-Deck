@@ -144,6 +144,7 @@ static int am_fl_prog(uint32_t off, const void *src, uint32_t n)
 #include "am_v2.c"
 #include "am_personality.c"
 #include "am_patch.c"
+#include "am_ableton.c"
 #include "am_ui.c"
 /* the Deck's side of SMK SCREEN, as TIMER5 + the PC would: the report ring's SCREEN_UP pieces taken, put back
  * together, the RECTs decoded (FM Buddy's Big Screen v2) into scr_fb; the other reports dropped */
@@ -321,6 +322,7 @@ static void chord(const char *want, int n, const int *notes)
 
 int main(int argc, char **argv)
 {
+    am_splash_on = 0;                                   /* (a mode's splash: only where the test looks at it) */
     int ch, d1, d2;
     if (argc > 1) dir = argv[1];
     memset(nor, 0xFF, sizeof nor);
@@ -5997,6 +5999,100 @@ int main(int argc, char **argv)
         press(AM_B_KNOB_BANK);
         frame();
 #undef SCR_RUN
+    }
+
+    /* ===== a mode's 800 ms splash; DAW MODE's flavours (GLOBE + FADER BANK: MACKIE > HUI > ABLETON PUSH > FL STUDIO);
+     * ABLETON PUSH's controls (the SD Plus script's CCs on ARBI MACKIE), its feedback; FL STUDIO = the MCU protocol ===== */
+    {
+#define SENT_IS(i, st, d1_, d2_) (((sent[i] >> 8) & 0xFFu) == (st) && ((sent[i] >> 16) & 127u) == (d1_) && \
+                                  ((sent[i] >> 24) & 127u) == (d2_) && ((sent[i] >> 4) & 15u) == AM_CBL_MACKIE)
+#define GLOBE_WITH(b) do { ev(AM_EV_BTN, AM_B_GLOBE, 1); press(b); ev(AM_EV_BTN, AM_B_GLOBE, 0); } while (0)
+        char t[24];
+        uint8_t fb3[3];
+        boot();
+        am.dawm = AM_DW_MCU;
+        am_mk.proto = AM_MK_MCU;
+        am_splash_on = 1;
+        am_pers_set(AM_P_DUMB);
+        CHECK(am.bn_ms && am.bn_len == AM_SPLASH_MS && !strcmp(am.bn_t, "MODE") && !strcmp(am.bn_v, "MIDI CTRL"));
+        redraw();
+        dump("splash_midi_ctrl");
+        run_ms(790);
+        CHECK(am.bn_ms != 0);
+        run_ms(20);
+        CHECK(am.bn_ms == 0);
+        GLOBE_WITH(AM_B_KNOB_BANK);
+        CHECK(am.pers == AM_P_REMOTE && !strcmp(am.bn_v, "FM1 REMOTE"));
+        GLOBE_WITH(AM_B_KNOB_BANK);
+        CHECK(am.pers == AM_P_MCU && !strcmp(am.bn_v, "MACKIE CONTROL") && am_mk.active && am_mk.proto == AM_MK_MCU);
+        GLOBE_WITH(AM_B_FADER_BANK);
+        CHECK(am.dawm == AM_DW_HUI && am_mk.proto == AM_MK_HUI && am_mk.active && !strcmp(am.bn_v, "HUI"));
+        GLOBE_WITH(AM_B_FADER_BANK);
+        CHECK(am.dawm == AM_DW_ABL && !am_mk.active && !strcmp(am.bn_v, "ABLETON PUSH") && AM_ABL());
+        redraw();
+        dump("splash_ableton");
+        run_ms(810);
+        /* ABLETON PUSH: K1 (TRACKS: VOL 1 = script ch 10 CC 0), the page, F2, the pads (both layers), < > */
+        nsent = 0;
+        turn(0, 5, 100);
+        CHECK(nsent == 5 && SENT_IS(4, 0xBAu, 0u, 5u) && abl.v[AM_ABP_TRACKS][0] == 5);
+        press(AM_B_KNOB_BANK);
+        am_pers_title(t, sizeof t);
+        CHECK(abl.page == AM_ABP_DEVICE && !strcmp(t, "PUSH DEVICE"));
+        nsent = 0;
+        turn(2, 3, 100);
+        CHECK(SENT_IS(nsent - 1, 0xBBu, 2u, 3u));
+        nsent = 0;
+        ev(AM_EV_FADER, 1, 90);
+        CHECK(nsent == 1 && SENT_IS(0, 0xBAu, 1u, 90u) && abl.v[AM_ABP_TRACKS][1] == 90);
+        nsent = 0;
+        ev(AM_EV_PAD, 0, 100);
+        ev(AM_EV_PAD, 0, 0);
+        CHECK(nsent == 2 && SENT_IS(0, 0xB9u, 66u, 127u) && SENT_IS(1, 0xB9u, 66u, 0u));   /* PLAY */
+        nsent = 0;
+        ev(AM_EV_BTN, AM_B_SEQ_REC, 1);
+        ev(AM_EV_PAD, 8, 100);                          /* (SEQ REC: ARM 1 = script ch 15 CC 114) */
+        ev(AM_EV_BTN, AM_B_SEQ_REC, 0);
+        ev(AM_EV_PAD, 8, 0);                            /* (let go in the layer it was pressed in) */
+        CHECK(nsent == 2 && SENT_IS(0, 0xBFu, 114u, 127u) && SENT_IS(1, 0xBFu, 114u, 0u));
+        nsent = 0;
+        press(AM_B_LEFT);
+        press(AM_B_FADER_BANK);
+        CHECK(nsent == 4 && SENT_IS(0, 0xB9u, 69u, 127u) && SENT_IS(2, 0xBBu, 9u, 127u));
+        nsent = 0;                                      /* the keys: notes, as DAW MODE's (not the script's) */
+        ev(AM_EV_KEY, 0, 100);
+        ev(AM_EV_KEY, 0, 0);
+        CHECK(count_msg(0x90) == 1 && ((sent[0] >> 4) & 15u) != AM_CBL_MACKIE);
+        /* the script's feedback: MUTE 1 lit, PARAM 1 = 100 */
+        nsent = am_mk.n_rx;                             /* (the Mackie adapter gets none of it) */
+        fb3[0] = 0xBA; fb3[1] = 8; fb3[2] = 127;
+        am_pers_rx_cable(fb3, AM_CBL_MACKIE);
+        fb3[0] = 0xBB; fb3[1] = 0; fb3[2] = 100;
+        am_pers_rx_cable(fb3, AM_CBL_MACKIE);
+        CHECK((abl.led >> 8) & 1u && abl.v[AM_ABP_DEVICE][0] == 100 && am_mk.n_rx == nsent);
+        nsent = 0;
+        redraw();
+        CHECK(padled_rgb[8] == (0u << 16 | 200u << 8 | 255u) && padled_rgb[9] != padled_rgb[8]);
+        dump("ableton_device");
+        /* kept: the flavour (record mkproto 2) */
+        am_save_now();
+        CHECK(am_st.cur.mkproto == AM_DW_ABL);
+        boot();
+        CHECK(am.dawm == AM_DW_ABL && am_mk.proto == AM_MK_MCU);
+        am_pers_set(AM_P_MCU);
+        run_ms(810);
+        GLOBE_WITH(AM_B_FADER_BANK);                    /* FL STUDIO: the Mackie adapter, MCU */
+        am_pers_title(t, sizeof t);
+        CHECK(am.dawm == AM_DW_FL && am_mk.active && am_mk.proto == AM_MK_MCU && !strcmp(am.bn_v, "FL STUDIO") &&
+              !strcmp(t, "FL STUDIO"));
+        GLOBE_WITH(AM_B_FADER_BANK);
+        CHECK(am.dawm == AM_DW_MCU);
+        am_pers_set(AM_P_DUMB);
+        run_ms(810);
+        am_save_now();
+        am_splash_on = 0;
+#undef GLOBE_WITH
+#undef SENT_IS
     }
 
     printf("%d checks, %d failed\n", checks, fails);

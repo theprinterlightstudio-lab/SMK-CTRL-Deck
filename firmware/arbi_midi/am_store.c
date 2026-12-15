@@ -150,7 +150,8 @@ typedef struct {
     am_kb_t kb;                                         /* v9: the keybed */
     uint8_t fbmode;                                     /* v9 (stage 2l): DAW FEEDBACK, AM_FB_ON / PALETTE / OFF */
     uint8_t padport;                                    /* v9 (stage 2m): the pads' USB port, 0 ARBI MIDI / 1 KEYS */
-    uint8_t mkproto;                                    /* v9 (stage 2m): DAW MODE's protocol, 0 MCU / 1 HUI */
+    uint8_t mkproto;                                    /* v9 (stage 2m): DAW MODE's protocol, 0 MCU / 1 HUI; v13: 2
+                                                         * ABLETON PUSH, 3 FL STUDIO */
     am_kx_t kx;                                         /* v10 (stage 2o): CHORD, ARP, NOTE REPEAT, SCALE */
     uint8_t sport[8];                                   /* v11 (stage 2q): each source's USB port (AM_SRC_*: AM_PT_*); [7] 0.
                                                          * (padport: kept as sport[AM_SRC_PADS] == KEYS for v9 readers) */
@@ -362,7 +363,7 @@ static int am_rec_v45_valid(const am_rec_t *r, uint32_t ver)
     if (ver >= 7u && r->pmode_def != 0u && r->pmode_def != AM_PA_WIN)
         return 0;
     if (ver >= 9u && (!am_kb_ok(&r->kb) || r->fbmode >= AM_FBM_N || r->padport > 1u ||
-                      r->mkproto > 1u))
+                      r->mkproto > (ver >= 13u ? 3u : 1u)))   /* (v13: + ABLETON PUSH, FL STUDIO) */
         return 0;
     if (ver >= 10u && !am_kx_ok(&r->kx))
         return 0;
