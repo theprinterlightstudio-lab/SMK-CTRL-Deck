@@ -49,7 +49,7 @@
 static const char *const AM_PERS_NAME[AM_P_COUNT] = {"MIDI CTRL", "FM1 REMOTE", "DAW MODE"};
 /* DAW MODE's flavours: MCU or HUI (am_proto_mcu.c; GLOBE + KNOB BANK's DAW MODE, the protocol as the GLOBAL page's DAW
  * PROTOCOL row has it), ABLETON PUSH (am_ableton.c: the SD Plus remote script's controls) and FL STUDIO (FL's own Mackie
- * Control support: the MCU protocol): GLOBE + FADER BANK from any mode ABLETON PUSH, again FL STUDIO, again ABLETON PUSH.
+ * Control support: the MCU protocol): GLOBE + FADER BANK cycles through MCU -> HUI -> ABLETON PUSH -> FL STUDIO.
  * Kept in the record's mkproto: bits 0..1 the flavour (0 / 1 as before), bit 2 DAW PROTOCOL HUI */
 enum { AM_DW_MCU, AM_DW_HUI, AM_DW_ABL, AM_DW_FL, AM_DW_N };
 static const char *const AM_DW_NAME[AM_DW_N] = {"MCU", "HUI", "ABLETON PUSH", "FL STUDIO"};
@@ -3327,7 +3327,7 @@ static int am_ctrl_event(const am_ev_t *e)
  *   OCTAVE- / +       BANK < >                      < >           the previous / next track selected
  *   SEQ REC           RECORD                        SEQ PLAY      PLAY, or STOP while the DAW's PLAY LED is lit
  *   PATCH             RETURN TO ZERO                PARA / FX     REWIND / FAST FWD
- *   SEQ STOP, SCALE CYCLE, CHORD MARKER, BT UNDO, ARP SAVE, NOTE REPEAT CLICK; GLOBE + FADER BANK: MCU <-> HUI
+ *   SEQ STOP, SCALE CYCLE, CHORD MARKER, BT UNDO, ARP SAVE, NOTE REPEAT CLICK; GLOBE + FADER BANK: MCU -> HUI -> ABLETON PUSH -> FL STUDIO
  *   F1 the selected track's fader, F4 MASTER (MCU fader 9), F2 / F3 the selected track's sends (not yet: proposed);
  *   picked up against the DAW's value (no motors)
  *   page 1 FADERS     K1..K8 track faders 1-8 (relative: touch at the first detent, released 300 ms after the last);
@@ -3764,14 +3764,11 @@ static void am_pers_event(const am_ev_t *e)
         return;
     }
     if (e->kind == AM_EV_BTN && e->id == AM_B_FADER_BANK && e->val && am_btn_held(AM_B_GLOBE)) {
-        am.globe_used = 1;                              /* GLOBE + FADER BANK, any mode: ABLETON PUSH; again FL STUDIO,
-                                                         * again ABLETON PUSH */
-        if (am.pers == AM_P_MCU && (am.dawm == AM_DW_ABL || am.dawm == AM_DW_FL)) {
-            am_daw_set(am.dawm == AM_DW_ABL ? AM_DW_FL : AM_DW_ABL);
-        } else if (am.pers == AM_P_MCU) {
-            am_daw_set(AM_DW_ABL);
+        am.globe_used = 1;                              /* GLOBE + FADER BANK: cycle DAW modes MCU -> HUI -> ABLETON PUSH -> FL STUDIO */
+        if (am.pers == AM_P_MCU) {
+            am_daw_set((am.dawm + 1u) % AM_DW_N);        /* cycle to next DAW mode */
         } else {
-            am.dawm = AM_DW_ABL;
+            am.dawm = AM_DW_MCU;                         /* from other personalities, start at MCU */
             am_pers_set(AM_P_MCU);
         }
         return;
