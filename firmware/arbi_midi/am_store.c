@@ -363,7 +363,7 @@ static int am_rec_v45_valid(const am_rec_t *r, uint32_t ver)
     if (ver >= 7u && r->pmode_def != 0u && r->pmode_def != AM_PA_WIN)
         return 0;
     if (ver >= 9u && (!am_kb_ok(&r->kb) || r->fbmode >= AM_FBM_N || r->padport > 1u ||
-                      r->mkproto > (ver >= 13u ? 3u : 1u)))   /* (v13: + ABLETON PUSH, FL STUDIO) */
+                      r->mkproto > (ver >= 13u ? 7u : 1u)))   /* (v13: + ABLETON PUSH, FL STUDIO; bit 2 HUI) */
         return 0;
     if (ver >= 10u && !am_kx_ok(&r->kx))
         return 0;

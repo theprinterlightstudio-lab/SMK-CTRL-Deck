@@ -3447,17 +3447,16 @@ int main(int argc, char **argv)
         mk_in(0x90, 94, 0x00);
         mk_in(0x90, 86, 0x00);
         mk_in(0x90, 101, 0x00);
-        /* GLOBE + FADER BANK: HUI (one protocol at a time; kept); a touch held released first */
+        /* DAW PROTOCOL HUI (the GLOBAL page; v13: GLOBE + FADER BANK is ABLETON PUSH / FL STUDIO's): one protocol at
+         * a time, kept; a touch held released first */
         ev(AM_EV_FADER, 3, 10);
         i0 = nsent;
-        ev(AM_EV_BTN, AM_B_GLOBE, 1);
-        ev(AM_EV_BTN, AM_B_FADER_BANK, 1);
-        ev(AM_EV_BTN, AM_B_FADER_BANK, 0);
-        ev(AM_EV_BTN, AM_B_GLOBE, 0);
+        am.dawp = AM_DW_HUI;
+        am_daw_set(AM_DW_HUI);
         S(0x80, 0x70, 0x00);
         CHECK(am_mk.proto == AM_MK_HUI && !am_mk_online() && am_mk.lcd[0] == ' ');
         run_ms(3100);
-        CHECK(am_st.cur.mkproto == 1);
+        CHECK(am_st.cur.mkproto == (AM_DW_HUI | 4u));
         CHECK(nsent == i0 + 1);                         /* (no MCU queries in HUI) */
         /* HUI ping: 90 00 00 (Cubase) / 80 00 xx (Pro Tools) -> 90 00 7F */
         i0 = nsent;
@@ -3584,6 +3583,8 @@ int main(int argc, char **argv)
         mk_in(0x90, 0x00, 0x00);
         CHECK(nsent == i0);
         am_mk.proto = AM_MK_MCU;
+        am.dawp = am.dawm = AM_DW_MCU;                  /* (DAW PROTOCOL back to MCU, kept) */
+        am_save_now();
         am_vq_r = am_vq_w;
         am_vr_r = am_vr_w;
         am_hq_r = am_hq_w;
@@ -4153,6 +4154,7 @@ int main(int argc, char **argv)
             CHECK(r.kx.bpm == 99 && am_rec_valid(&r));
             memset(nor, 0xFF, sizeof nor);
             r.ver = 9;
+            r.mkproto &= 1u;                            /* (a v9 record: MCU / HUI only) */
             memset(&r.kx, 0, sizeof r.kx);
             r.kb.root = 5;
             r.seq = 80;
@@ -5724,7 +5726,7 @@ int main(int argc, char **argv)
         CHECK(am.page == AM_PG_GLOBAL && am.gtab == AM_GT_SET && am_grows(r) == 39);
         press(AM_B_OCT_UP);
         am_pers_title(l, sizeof l);
-        CHECK(am.gtab == AM_GT_MODES && am.oct == 0 && am_grows(r) == 8 && r[0] == (AM_GR_OMNI << 2) && !strcmp(l, "MODES"));
+        CHECK(am.gtab == AM_GT_MODES && am.oct == 0 && am_grows(r) == 9 && r[8] == (AM_GR_DAWP << 2) && r[0] == (AM_GR_OMNI << 2) && !strcmp(l, "MODES"));
         redraw();
         dump("global_modes");
         am.grow = 0;
@@ -6021,13 +6023,30 @@ int main(int argc, char **argv)
         CHECK(am.bn_ms != 0);
         run_ms(20);
         CHECK(am.bn_ms == 0);
+        /* GLOBE + FADER BANK from any mode: ABLETON PUSH; again FL STUDIO; again ABLETON PUSH; GLOBE + KNOB BANK: on */
+        GLOBE_WITH(AM_B_FADER_BANK);
+        CHECK(am.pers == AM_P_MCU && am.dawm == AM_DW_ABL && !am_mk.active && !strcmp(am.bn_v, "ABLETON PUSH") && AM_ABL() &&
+              am.page == AM_PG_KNOBS);                  /* (no GLOBAL page at GLOBE's release) */
+        GLOBE_WITH(AM_B_FADER_BANK);
+        CHECK(am.dawm == AM_DW_FL && am_mk.active && am_mk.proto == AM_MK_MCU && !strcmp(am.bn_v, "FL STUDIO"));
+        GLOBE_WITH(AM_B_FADER_BANK);
+        CHECK(am.dawm == AM_DW_ABL && !am_mk.active);
+        GLOBE_WITH(AM_B_KNOB_BANK);
+        CHECK(am.pers == AM_P_DUMB && !strcmp(am.bn_v, "MIDI CTRL"));
         GLOBE_WITH(AM_B_KNOB_BANK);
         CHECK(am.pers == AM_P_REMOTE && !strcmp(am.bn_v, "FM1 REMOTE"));
+        GLOBE_WITH(AM_B_FADER_BANK);                    /* (from FM1 REMOTE too) */
+        CHECK(am.pers == AM_P_MCU && am.dawm == AM_DW_ABL && !strcmp(am.bn_v, "ABLETON PUSH"));
+        am_pers_set(AM_P_REMOTE);
+        GLOBE_WITH(AM_B_KNOB_BANK);                     /* DAW MODE: MCU (its splash: MCU) */
+        CHECK(am.pers == AM_P_MCU && am.dawm == AM_DW_MCU && !strcmp(am.bn_v, "MCU") && am_mk.active &&
+              am_mk.proto == AM_MK_MCU);
+        am.dawp = AM_DW_HUI;                            /* (the GLOBAL page's DAW PROTOCOL HUI) */
         GLOBE_WITH(AM_B_KNOB_BANK);
-        CHECK(am.pers == AM_P_MCU && !strcmp(am.bn_v, "MACKIE CONTROL") && am_mk.active && am_mk.proto == AM_MK_MCU);
-        GLOBE_WITH(AM_B_FADER_BANK);
+        GLOBE_WITH(AM_B_KNOB_BANK);
+        GLOBE_WITH(AM_B_KNOB_BANK);
         CHECK(am.dawm == AM_DW_HUI && am_mk.proto == AM_MK_HUI && am_mk.active && !strcmp(am.bn_v, "HUI"));
-        GLOBE_WITH(AM_B_FADER_BANK);
+        GLOBE_WITH(AM_B_FADER_BANK);                    /* (from DAW MODE: ABLETON PUSH) */
         CHECK(am.dawm == AM_DW_ABL && !am_mk.active && !strcmp(am.bn_v, "ABLETON PUSH") && AM_ABL());
         redraw();
         dump("splash_ableton");
@@ -6076,9 +6095,9 @@ int main(int argc, char **argv)
         dump("ableton_device");
         /* kept: the flavour (record mkproto 2) */
         am_save_now();
-        CHECK(am_st.cur.mkproto == AM_DW_ABL);
+        CHECK(am_st.cur.mkproto == (AM_DW_ABL | 4u));     /* (bit 2: DAW PROTOCOL HUI) */
         boot();
-        CHECK(am.dawm == AM_DW_ABL && am_mk.proto == AM_MK_MCU);
+        CHECK(am.dawm == AM_DW_ABL && am.dawp == AM_DW_HUI && am_mk.proto == AM_MK_MCU);
         am_pers_set(AM_P_MCU);
         run_ms(810);
         GLOBE_WITH(AM_B_FADER_BANK);                    /* FL STUDIO: the Mackie adapter, MCU */
@@ -6086,7 +6105,8 @@ int main(int argc, char **argv)
         CHECK(am.dawm == AM_DW_FL && am_mk.active && am_mk.proto == AM_MK_MCU && !strcmp(am.bn_v, "FL STUDIO") &&
               !strcmp(t, "FL STUDIO"));
         GLOBE_WITH(AM_B_FADER_BANK);
-        CHECK(am.dawm == AM_DW_MCU);
+        CHECK(am.dawm == AM_DW_ABL);
+        am.dawp = AM_DW_MCU;
         am_pers_set(AM_P_DUMB);
         run_ms(810);
         am_save_now();

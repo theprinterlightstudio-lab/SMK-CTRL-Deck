@@ -684,10 +684,12 @@ it is held does nothing; a key already sounding before the button ends as usual.
 
 ### Modes: the 800 ms splash; DAW MODE's ABLETON PUSH and FL STUDIO; SMK SCREEN
 
-- **Splash**: every mode entered (GLOBE + KNOB BANK: MIDI CTRL, FM1 REMOTE, DAW MODE; GLOBE + FADER BANK: the DAW
-  flavours) shows its name on the whole screen for 800 ms, then its page.
-- **GLOBE + FADER BANK** in DAW MODE: MACKIE CONTROL > HUI > ABLETON PUSH > FL STUDIO > MACKIE (kept: the record's
-  `mkproto`, 0 / 1 as before, 2 ABLETON PUSH, 3 FL STUDIO).
+- **Splash**: every mode entered shows its name on the whole screen for 800 ms, then its page: MIDI CTRL, FM1 REMOTE,
+  MCU (or HUI), ABLETON PUSH, FL STUDIO.
+- **GLOBE + KNOB BANK**: MIDI CTRL > FM1 REMOTE > DAW MODE (MCU; HUI when the GLOBAL page's MODES tab says DAW
+  PROTOCOL HUI) > MIDI CTRL.
+- **GLOBE + FADER BANK**, from any mode: ABLETON PUSH; again FL STUDIO; again ABLETON PUSH. Kept: the record's
+  `mkproto` (bits 0..1: 0 MCU, 1 HUI as before, 2 ABLETON PUSH, 3 FL STUDIO; bit 2 DAW PROTOCOL HUI).
 - **FL STUDIO**: FL's own Mackie Control support (Options > MIDI Settings: the ARBI MACKIE input and output, controller
   type *Mackie Control Universal*); the SMK speaks MCU, as MACKIE CONTROL, under FL's name.
 - **ABLETON PUSH** (`am_ableton.c`): the SMK drives the "Ableton Live Pro SD Plus" remote script (`css_sideshowfx`,

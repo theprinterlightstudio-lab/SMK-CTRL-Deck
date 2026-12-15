@@ -47,11 +47,12 @@
  *    or a key. A fader at rest wobbling 1 step (ADC jitter) is ignored: am_ctrl_event's fader filter. */
 
 static const char *const AM_PERS_NAME[AM_P_COUNT] = {"MIDI CTRL", "FM1 REMOTE", "DAW MODE"};
-/* DAW MODE's flavours (GLOBE + FADER BANK: the next; kept in the record's mkproto, 0 / 1 as before): MACKIE CONTROL and
- * HUI (am_proto_mcu.c), ABLETON PUSH (am_ableton.c: the SD Plus remote script's controls), FL STUDIO (FL's own Mackie
- * Control support: the MCU protocol) */
+/* DAW MODE's flavours: MCU or HUI (am_proto_mcu.c; GLOBE + KNOB BANK's DAW MODE, the protocol as the GLOBAL page's DAW
+ * PROTOCOL row has it), ABLETON PUSH (am_ableton.c: the SD Plus remote script's controls) and FL STUDIO (FL's own Mackie
+ * Control support: the MCU protocol): GLOBE + FADER BANK from any mode ABLETON PUSH, again FL STUDIO, again ABLETON PUSH.
+ * Kept in the record's mkproto: bits 0..1 the flavour (0 / 1 as before), bit 2 DAW PROTOCOL HUI */
 enum { AM_DW_MCU, AM_DW_HUI, AM_DW_ABL, AM_DW_FL, AM_DW_N };
-static const char *const AM_DW_NAME[AM_DW_N] = {"MACKIE CONTROL", "HUI", "ABLETON PUSH", "FL STUDIO"};
+static const char *const AM_DW_NAME[AM_DW_N] = {"MCU", "HUI", "ABLETON PUSH", "FL STUDIO"};
 #define AM_SPLASH_MS 800u                               /* a mode's name on the whole screen before its page */
 static uint8_t am_splash_on = 1;                        /* (the host test: off but where it looks at it) */
 #define AM_KEYS 37u
@@ -74,7 +75,7 @@ enum { AM_PG_KNOBS, AM_PG_FADERS, AM_PG_GLOBAL, AM_PG_CONFIG, AM_PG_MOUSE, AM_PG
 enum { AM_KXP_ARP, AM_KXP_RPT, AM_KXP_SCALE, AM_KXP_CHORD };   /* the play pages (button order ARP NOTE REPEAT SCALE CHORD) */
 enum { AM_GR_MODE, AM_GR_FMT, AM_GR_STEP, AM_GR_MCURVE, AM_GR_MREL, AM_GR_MSCROLL, AM_GR_MINVY, AM_GR_PMODE,
        AM_GR_FMODE, AM_GR_KROOT, AM_GR_KSCALE, AM_GR_KMODE, AM_GR_KCURVE, AM_GR_PCURVE, AM_GR_FEEDBACK, AM_GR_PORTB, AM_GR_PORTA, AM_GR_KCH, AM_GR_CHN, AM_GR_DPEDAL, AM_GR_DPMODE, AM_GR_KCHM,
-       AM_GR_OMNI, AM_GR_SPLIT, AM_GR_SPKEY, AM_GR_SWING, AM_GR_WCAL, AM_GR_WRAW, AM_GR_WDEAD, AM_GR_ZNONE,
+       AM_GR_OMNI, AM_GR_SPLIT, AM_GR_SPKEY, AM_GR_SWING, AM_GR_WCAL, AM_GR_WRAW, AM_GR_WDEAD, AM_GR_ZNONE, AM_GR_DAWP,
        AM_GR_Z0 };   /* (v13: the MODES / ZONES / CALIBRATE tabs; ZONES rows: AM_GR_Z0 + field * 4 + channel / 4, bank =
                       * channel % 4; fields AM_ZF_*) */
 enum { AM_ZF_ON, AM_ZF_LO, AM_ZF_HI, AM_ZF_SC };
@@ -256,6 +257,7 @@ static struct {
     uint16_t bn_len;                                    /* .. AM_BANNER_MS (a setting), AM_SPLASH_MS (a mode) */
     uint8_t bn_new;                                     /* .. to be drawn */
     uint8_t dawm;                                       /* DAW MODE's flavour (AM_DW_*) */
+    uint8_t dawp;                                       /* .. GLOBE + KNOB BANK's DAW MODE: AM_DW_MCU / AM_DW_HUI */
 } am;
 #define AM_BANNER_MS 500u
 enum { AM_D_HEAD = 1, AM_D_CARDS = 2, AM_D_STRIP = 4, AM_D_FOOT = 8, AM_D_BODY = 16, AM_D_PADS = 32, AM_D_ALL = 63 };
@@ -915,6 +917,7 @@ static uint32_t am_grows(uint8_t *r)
         r[n++] = AM_GR_SWING << 2;
         r[n++] = AM_GR_DPEDAL << 2;
         r[n++] = AM_GR_DPMODE << 2;
+        r[n++] = AM_GR_DAWP << 2;                       /* (GLOBE + KNOB BANK's DAW MODE: MCU / HUI) */
         return n;
     }
     if (am.gtab == AM_GT_ZONES) {
@@ -1062,6 +1065,9 @@ static void am_grow_text(uint32_t row, char *l, char *v, uint32_t n)
     } else if (k == AM_GR_ZNONE) {
         str_cpy(l, "ZONES", n);
         str_cpy(v, "OMNI OFF", n);
+    } else if (k == AM_GR_DAWP) {
+        str_cpy(l, "DAW PROTOCOL", n);
+        str_cpy(v, am.dawp == AM_DW_HUI ? "HUI" : "MCU", n);
     } else if (k >= AM_GR_Z0 && k < AM_GR_Z0 + 16u) {   /* ZONES: "CH 5 VEL LOW" */
         static const char *const ZL[4] = {" PLAYS", " VEL LOW", " VEL HIGH", " RESCALE"};
         uint32_t f = (k - AM_GR_Z0) / 4u, c = (k - AM_GR_Z0) % 4u * 4u + b;
@@ -1161,6 +1167,8 @@ static const char *am_grow_hint(uint32_t row)          /* the strip under the gl
         return "BEND: CENTRE STEPS THAT SEND 0";
     if (k == AM_GR_ZNONE)
         return "OCT- / OCT+: THE OTHER TABS";
+    if (k == AM_GR_DAWP)
+        return "GLOBE + KNOB BANK'S DAW MODE";
     if (k >= AM_GR_Z0 && k < AM_GR_Z0 + 16u) {
         uint32_t f = (k - AM_GR_Z0) / 4u;
         return f == AM_ZF_ON ? "ITS PAD SWITCHES IT TOO" : f == AM_ZF_SC ? "ON: LOW..HIGH STRETCHED TO 1..127"
@@ -1256,7 +1264,8 @@ static void am_save_now(void)
     r->dpmode = am.dpmode;
     memcpy(r->fader_ch, am.fch, sizeof r->fader_ch);
     r->padport = am.sport[AM_SRC_PADS] == AM_PT_KEYS;
-    r->mkproto = am.dawm;                               /* (0 MCU, 1 HUI as before; v13: 2 ABLETON PUSH, 3 FL STUDIO) */
+    r->mkproto = (uint8_t)(am.dawm | (am.dawp == AM_DW_HUI ? 4u : 0u));   /* (0 MCU, 1 HUI as before; v13: 2 ABLETON
+                                                                         * PUSH, 3 FL STUDIO; bit 2 DAW PROTOCOL HUI) */
     r->kx = am.kx;
     r->kchm = am.kchm;
     r->swing = am.swing;
@@ -1810,7 +1819,8 @@ static void am_pers_init(void)                          /* (am_store_load before
     am.dped = am_st.cur.dped < AM_DP_ALL ? am_st.cur.dped : AM_DP_PLAYSTOP;
     am.dpmode = am_st.cur.dpmode < AM_DPM_N ? am_st.cur.dpmode : AM_DPM_TAP;
     memcpy(am.fch, am_st.cur.fader_ch, sizeof am.fch);
-    am.dawm = am_st.cur.mkproto < AM_DW_N ? am_st.cur.mkproto : AM_DW_MCU;
+    am.dawm = am_st.cur.mkproto & 3u;
+    am.dawp = (am_st.cur.mkproto & 4u) || am.dawm == AM_DW_HUI ? AM_DW_HUI : AM_DW_MCU;
     am_mk.proto = am.dawm == AM_DW_HUI ? AM_MK_HUI : AM_MK_MCU;
     am.kx = am_st.cur.kx;
     if (!am_kx_ok(&am.kx))
@@ -1947,6 +1957,8 @@ static void am_glob_turn(int32_t d)
             return;
         } else if (k == AM_GR_WRAW || k == AM_GR_ZNONE) {
             return;
+        } else if (k == AM_GR_DAWP) {
+            am.dawp = am.dawp == AM_DW_HUI ? AM_DW_MCU : AM_DW_HUI;
         } else if (k == AM_GR_WDEAD) {
             uint32_t w = am_tt.x.wdead ? am_tt.x.wdead : AM_XT_DEAD;
             am_tt.x.wdead = (uint8_t)am_kx_step((int32_t)w, up ? 1 : -1, 1, AM_WDEAD_MAX);
@@ -3746,13 +3758,22 @@ static void am_pers_event(const am_ev_t *e)
     const am_act_t *a;
     if (e->kind == AM_EV_BTN && e->id == AM_B_KNOB_BANK && e->val && am_btn_held(AM_B_GLOBE)) {
         am.globe_used = 1;                              /* (GLOBE's release: no global page) */
+        if ((am.pers + 1u) % AM_P_COUNT == AM_P_MCU)
+            am.dawm = am.dawp;                          /* (DAW MODE: MCU, or HUI as the GLOBAL page has it) */
         am_pers_set(am.pers + 1u);                     /* GLOBE + KNOB BANK: the next personality */
         return;
     }
-    if (e->kind == AM_EV_BTN && e->id == AM_B_FADER_BANK && e->val && am_btn_held(AM_B_GLOBE) && am.pers == AM_P_MCU) {
-        am.globe_used = 1;                              /* GLOBE + FADER BANK in DAW MODE: MACKIE > HUI > ABLETON PUSH >
-                                                         * FL STUDIO */
-        am_daw_set(am.dawm + 1u);
+    if (e->kind == AM_EV_BTN && e->id == AM_B_FADER_BANK && e->val && am_btn_held(AM_B_GLOBE)) {
+        am.globe_used = 1;                              /* GLOBE + FADER BANK, any mode: ABLETON PUSH; again FL STUDIO,
+                                                         * again ABLETON PUSH */
+        if (am.pers == AM_P_MCU && (am.dawm == AM_DW_ABL || am.dawm == AM_DW_FL)) {
+            am_daw_set(am.dawm == AM_DW_ABL ? AM_DW_FL : AM_DW_ABL);
+        } else if (am.pers == AM_P_MCU) {
+            am_daw_set(AM_DW_ABL);
+        } else {
+            am.dawm = AM_DW_ABL;
+            am_pers_set(AM_P_MCU);
+        }
         return;
     }
     if (AM_ABL() && e->kind != AM_EV_PEDAL && am_abl_event(e))
