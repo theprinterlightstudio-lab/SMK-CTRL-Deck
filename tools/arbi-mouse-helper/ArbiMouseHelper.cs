@@ -84,7 +84,6 @@ namespace ArbiMouseHelper
         // knobs' values (bank * 8 + knob) and the 16 faders' (bank * 4 + fader, 0xFF none), as played or set by the DAW
         public const byte VALUES_UP = 0x38;
         public const byte PAD_GO = 0x20, PAD_SAVE = 0x21, PAD_ACTION = 0x22, PAD_CLEAR = 0x23, HELLO = 0x30;
-        public const byte SCREEN_CHUNK = 0x50;  // Screen framebuffer chunk
         public const byte MAP = 0x80, PING = 0x81, SNAP_ACK = 0x90, PAD_RESULT = 0x91;
         public const byte WIN = 0x80;                              // the action byte's mode bit
         public const byte VOL_SET = 0x40, VOL_STEP = 0x41, VOL_GET = 0x42, VOL = 0x82;   // [2] 0 output, 1 input
@@ -2355,6 +2354,9 @@ namespace ArbiMouseHelper
             case Modes.UP:                                 // (v13) MODES / ZONES / CALIBRATE (DeckModes.cs)
                 ModesUp(m);
                 break;
+            case Screen2.UP:                               // the SMK SCREEN window's pictures (ScreenForm.cs)
+                ScreenUp(m);
+                break;
             case Proto.KEYS_UP:
                 KeysUp(m);
                 break;
@@ -3074,12 +3076,12 @@ namespace ArbiMouseHelper
             };
             Controls.Add(lib);
 
-            dirty = L(this, "", 16, 712, 300, SEL, 10f, true);
+            screenToggle = B(this, "📺 SMK Screen", 16, 708, 120, 34, delegate { ToggleScreenForm(); });
+            screenToggle.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            dirty = L(this, "", 150, 712, 300, SEL, 10f, true);
             dirty.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             hint = L(this, "", 320, 714, 500, DIM, 9f, false);
             hint.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-            screenToggle = B(this, "📺 SMK Screen", 16, 708, 120, 34, delegate { ToggleScreenForm(); });
-            screenToggle.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
 
             auto = new CheckBox();
             auto.Text = "Auto-send";
@@ -4483,49 +4485,29 @@ namespace ArbiMouseHelper
         {
             if (screenForm == null || screenForm.IsDisposed)
             {
-                screenForm = new ScreenForm();
+                screenForm = new ScreenForm(h);                // (ScreenForm.cs: the SMK's own screen, live)
                 screenForm.StartPosition = FormStartPosition.Manual;
                 screenForm.Location = new Point(this.Right + 10, this.Top);
+                screenForm.FormClosed += delegate {
+                    screenForm = null;
+                    screenToggle.Text = "📺 SMK Screen";
+                    screenToggle.BackColor = KEY;
+                };
                 screenForm.Show();
                 screenToggle.Text = "📺 SMK Screen ON";
                 screenToggle.BackColor = Color.FromArgb(60, 100, 60);
-
-                // Send test pattern
-                SendTestScreen();
             }
             else
             {
-                screenForm.Close();
-                screenForm.Dispose();
+                ScreenForm sf = screenForm;
                 screenForm = null;
+                sf.Close();                                    // (its FormClosed: the button back)
+                sf.Dispose();
                 screenToggle.Text = "📺 SMK Screen";
                 screenToggle.BackColor = KEY;
             }
         }
 
-        void SendTestScreen()
-        {
-            if (screenForm == null || screenForm.IsDisposed)
-                return;
-
-            // Create test pattern: cyan/magenta/yellow gradient
-            ushort[] testData = new ushort[240 * 240];
-            for (int y = 0; y < 240; y++)
-            {
-                for (int x = 0; x < 240; x++)
-                {
-                    byte r = (byte)(x);
-                    byte g = (byte)(y);
-                    byte b = (byte)(255 - ((x + y) / 2));
-
-                    // Convert RGB888 to RGB565
-                    ushort rgb565 = (ushort)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
-                    testData[y * 240 + x] = rgb565;
-                }
-            }
-
-            screenForm.UpdateScreen(testData);
-        }
     }
 
     // the pointer's tooltip: shown without taking the focus
@@ -6352,6 +6334,29 @@ namespace ArbiMouseHelper
                                 ms[46] = 0; ms[47] = 2;
                                 rh.Handle(Proto.Msg(Modes.UP, 1, ms));
                                 Check(rh.Refused.Count == 0 && rh.Md[2] == 2, "MODES_UP: as sent, nothing refused");
+                                rs.Clear();
+                            }
+                            {                                              // SMK SCREEN: SCREEN_UP pieces put together, decoded
+                                byte[] rect = { 0xF0, 0x7D, (byte)'B', (byte)'S', 2, 10, 0, 20, 0, 3, 0, 2, 0,
+                                                0x70 | (0xF800 >> 14), (0xF800 >> 7) & 127, 0xF800 & 127,   // red
+                                                0x41,                                   // 2 more: 3 red
+                                                0x70, 0, 31,                            // blue
+                                                0x40,                                   // 1 more
+                                                (byte)Screen2.Hash(0xF800),             // red from the cache
+                                                0xF7 };
+                                byte[] p1 = new byte[3 + 10], p2 = new byte[3 + rect.Length - 10];
+                                p1[0] = 1; p1[1] = 10; Array.Copy(rect, 0, p1, 2, 10);
+                                p2[0] = 2; p2[1] = (byte)(rect.Length - 10); Array.Copy(rect, 10, p2, 2, rect.Length - 10);
+                                int fr = rh.ScrFrames;
+                                rh.Handle(Proto.Msg(Screen2.UP, 1, p1));
+                                rh.Handle(Proto.Msg(Screen2.UP, 1, p2));
+                                rh.Handle(Proto.Msg(Screen2.UP, 1, 3, 6, 0xF0, 0x7D, (byte)'B', (byte)'S', 3, 0xF7));
+                                Check(rh.Scr[20 * 240 + 10] == 0xF800 && rh.Scr[20 * 240 + 12] == 0xF800 && rh.Scr[21 * 240 + 10] == 0x001F &&
+                                      rh.Scr[21 * 240 + 11] == 0x001F && rh.Scr[21 * 240 + 12] == 0xF800 && rh.ScrBad == 0 &&
+                                      rh.ScrFrames == fr + 1, "SMK SCREEN: a RECT in 2 pieces drawn, SYNC counted");
+                                rs.Clear();
+                                rh.SendScreenHello(true);
+                                Check(rs.Count == 1 && rs[0][0] == Screen2.HELLO && rs[0][2] == 1, "SMK SCREEN: the hello");
                                 rs.Clear();
                             }
                             {                                              // (v13) the PATCH pages' pedal: slot 16 of a page

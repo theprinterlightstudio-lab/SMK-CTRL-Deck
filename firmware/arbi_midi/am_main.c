@@ -369,6 +369,7 @@ static void am_main(void)
         am_inputs();
         am_pers_poll();
         am_leds();
+        am_screen_tick();                               /* SMK screen streaming to Helper */
         if (fm1_ms - last_draw >= 15u) {                /* ~60 frames/s at most */
             last_draw = fm1_ms;
             am_ui_frame();

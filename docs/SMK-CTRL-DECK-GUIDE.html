@@ -1,0 +1,544 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SMK CTRL Deck v1.0 - Guide</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #0f0c29 0%, #302b63 50%, #24243e 100%);
+            color: #e0e0e0;
+            line-height: 1.6;
+            min-height: 100vh;
+        }
+
+        .presentation {
+            max-width: 1000px;
+            margin: 0 auto;
+            padding: 20px;
+        }
+
+        .slide {
+            background: rgba(20, 20, 30, 0.95);
+            border-radius: 15px;
+            padding: 50px;
+            margin: 30px 0;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+            page-break-after: always;
+        }
+
+        .slide h1 {
+            font-size: 3em;
+            color: #667eea;
+            margin-bottom: 20px;
+            text-align: center;
+        }
+
+        .slide h2 {
+            font-size: 2.5em;
+            color: #667eea;
+            margin: 40px 0 30px 0;
+        }
+
+        .slide h3 {
+            font-size: 1.5em;
+            color: #764ba2;
+            margin: 25px 0 15px 0;
+        }
+
+        .slide p {
+            font-size: 1.1em;
+            margin: 15px 0;
+            line-height: 1.8;
+        }
+
+        .slide ul, .slide ol {
+            margin-left: 30px;
+            margin-top: 15px;
+        }
+
+        .slide li {
+            margin: 10px 0;
+            font-size: 1.05em;
+        }
+
+        .subtitle {
+            font-size: 1.8em;
+            color: #764ba2;
+            text-align: center;
+            margin-top: 20px;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin: 20px 0;
+            background: rgba(0, 0, 0, 0.3);
+            border-radius: 8px;
+            overflow: hidden;
+        }
+
+        table th {
+            background: #667eea;
+            padding: 15px;
+            text-align: left;
+            font-weight: bold;
+            color: white;
+        }
+
+        table td {
+            padding: 12px 15px;
+            border-bottom: 1px solid rgba(100, 150, 255, 0.2);
+        }
+
+        table tr:hover {
+            background: rgba(100, 150, 255, 0.1);
+        }
+
+        .slide img {
+            max-width: 100%;
+            height: auto;
+            border-radius: 10px;
+            margin: 20px 0;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
+        }
+
+        .slide-number {
+            text-align: center;
+            color: rgba(224, 224, 224, 0.5);
+            margin-top: 30px;
+            padding-top: 20px;
+            border-top: 1px solid rgba(100, 150, 255, 0.2);
+        }
+
+        .toc {
+            background: rgba(100, 150, 255, 0.1);
+            border-left: 4px solid #667eea;
+            padding: 20px;
+            border-radius: 8px;
+            margin: 20px 0;
+        }
+
+        @media print {
+            body {
+                background: white;
+            }
+            .slide {
+                page-break-inside: avoid;
+                box-shadow: none;
+                border: 1px solid #ddd;
+            }
+        }
+
+        .downloads-section {
+            max-width: 1000px;
+            margin: 30px auto;
+            background: rgba(20, 20, 30, 0.95);
+            border-radius: 15px;
+            padding: 40px;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+        }
+
+        .downloads-section h2 {
+            color: #667eea;
+            margin-bottom: 25px;
+            font-size: 2em;
+        }
+
+        .download-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+            gap: 20px;
+        }
+
+        .download-card {
+            background: rgba(100, 150, 255, 0.1);
+            border: 2px solid #667eea;
+            border-radius: 10px;
+            padding: 20px;
+            text-align: center;
+            transition: all 0.3s ease;
+        }
+
+        .download-card:hover {
+            background: rgba(100, 150, 255, 0.2);
+            transform: translateY(-5px);
+        }
+
+        .download-card h3 {
+            color: #764ba2;
+            margin-bottom: 10px;
+        }
+
+        .download-card p {
+            font-size: 0.95em;
+            color: rgba(224, 224, 224, 0.8);
+            margin-bottom: 15px;
+        }
+
+        .download-btn {
+            display: inline-block;
+            background: #667eea;
+            color: white;
+            padding: 10px 20px;
+            border-radius: 5px;
+            text-decoration: none;
+            font-weight: bold;
+            transition: background 0.3s ease;
+        }
+
+        .download-btn:hover {
+            background: #764ba2;
+        }
+    </style>
+</head>
+<body>
+    <div class="downloads-section">
+        <h2>🚀 Quick Download</h2>
+        <div class="download-grid">
+            <div class="download-card">
+                <h3>🎹 SMK-37 Elite</h3>
+                <p>Firmware for Elite variant</p>
+                <a href="https://github.com/theprinterlightstudio-lab/SMK-CTRL-Deck/releases/download/V1/arbi-midi-smk37-elite.fwsc" class="download-btn">Download</a>
+            </div>
+            <div class="download-card">
+                <h3>🎹 SMK-37 Pro</h3>
+                <p>Firmware for Pro variant</p>
+                <a href="https://github.com/theprinterlightstudio-lab/SMK-CTRL-Deck/releases/download/V1/arbi-midi-smk37-pro.fwsc" class="download-btn">Download</a>
+            </div>
+            <div class="download-card">
+                <h3>🎹 SMK-37 MKE</h3>
+                <p>Firmware for MKE variant</p>
+                <a href="https://github.com/theprinterlightstudio-lab/SMK-CTRL-Deck/releases/download/V1/arbi-midi-smk37-mke.fwsc" class="download-btn">Download</a>
+            </div>
+            <div class="download-card">
+                <h3>💻 SMK CTRL Deck</h3>
+                <p>Windows Helper Application</p>
+                <a href="https://github.com/theprinterlightstudio-lab/SMK-CTRL-Deck/releases/download/V1/SMKCtrlDeck.exe" class="download-btn">Download</a>
+            </div>
+        </div>
+    </div>
+
+    <div class="presentation">
+<div class="slide">
+<h1>SMK CTRL Deck v1.0</h1>
+<h1>Complete Control Surface Guide for SMK-37</h1>
+<img src="images/slide_1_img.png" alt="Slide image">
+<div class="slide-number">Slide 1</div>
+</div>
+
+<div class="slide">
+<h2>⚡ Quick Start</h2>
+<h2>1. Download firmware for your device (Elite, Pro, or MKE)
+2. Flash using M-flasher
+3. Download and run SMKCtrlDeck.exe (Windows)
+4. Connect SMK-37 to computer via USB
+5. Navigate through Helper UI to explore features
+
+Release SMK CTRL Deck v1.0 · theprinterlightstudio-lab/SMK-CTRL-Deck</h2>
+<img src="images/slide_2_img.png" alt="Slide image">
+<div class="slide-number">Slide 2</div>
+</div>
+
+<div class="slide">
+<h2>✨ Core Features</h2>
+<h2>🖱️ Mouse Control: Move, click, drag, and scroll
+⌨️ Keyboard Shortcuts: Assign any key combination
+📍 Mouse Pinning: Save and jump to screen coordinates
+📝 Text Strings: Type predefined text with one button
+🎼 MIDI Integration: CC, notes, and SysEx support
+🔗 Multi-Action Macros: Combine multiple commands</h2>
+<img src="images/slide_3_img.png" alt="Slide image">
+<div class="slide-number">Slide 3</div>
+</div>
+
+<div class="slide">
+<h2>🔄 Operating Modes</h2>
+<h2>Cycle through modes with GLOBE + KNOB BANK
+
+1️⃣ CTRL DECK MODE
+   Main control surface with mouse and keyboard
+
+2️⃣ FM REMOTE MODE
+   Dedicated FM1 MPE synthesizer control (WIP)
+
+3️⃣ DAW MODE
+   Professional DAW control (Mackie Control Surface)</h2>
+<img src="images/slide_4_img.png" alt="Slide image">
+<img src="images/slide_4_img.png" alt="Slide image">
+<img src="images/slide_4_img.png" alt="Slide image">
+<div class="slide-number">Slide 4</div>
+</div>
+
+<div class="slide">
+<h2>CTRL DECK: Transport Controls</h2>
+<table>
+<thead>
+<tr>
+<th>Button</th>
+<th>Function</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>PATCH</td>
+<td>Return to Zero</td>
+</tr>
+<tr>
+<td>PARA</td>
+<td>Rewind</td>
+</tr>
+<tr>
+<td>FX</td>
+<td>Forward</td>
+</tr>
+<tr>
+<td>SEQ</td>
+<td>Stop</td>
+</tr>
+<tr>
+<td>SEQ PLAY</td>
+<td>Play/Stop</td>
+</tr>
+<tr>
+<td>SEQ REC</td>
+<td>Record</td>
+</tr>
+</tbody>
+</table>
+<img src="images/slide_5_img.png" alt="Slide image">
+<img src="images/slide_5_img.png" alt="Slide image">
+<img src="images/slide_5_img.png" alt="Slide image">
+<img src="images/slide_5_img.png" alt="Slide image">
+<img src="images/slide_5_img.png" alt="Slide image">
+<img src="images/slide_5_img.png" alt="Slide image">
+<div class="slide-number">Slide 5</div>
+</div>
+
+<div class="slide">
+<h2>DAW MODE: Page 1 - Fader Page</h2>
+<table>
+<thead>
+<tr>
+<th>Pads</th>
+<th>Function</th>
+<th>Knobs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1-8</td>
+<td>MUTE tracks 1-8</td>
+<td>8 Faders</td>
+</tr>
+<tr>
+<td>9-16</td>
+<td>SOLO tracks 1-8</td>
+<td></td>
+</tr>
+<tr>
+<td>9-16 (hold)</td>
+<td>ARM track 1-8</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<img src="images/slide_6_img.png" alt="Slide image">
+<img src="images/slide_6_img.png" alt="Slide image">
+<div class="slide-number">Slide 6</div>
+</div>
+
+<div class="slide">
+<h2>DAW MODE: Page 2 - V-Pot Page</h2>
+<table>
+<thead>
+<tr>
+<th>Control</th>
+<th>Function</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>KNOB 1-8</td>
+<td>V-Pot 1-8 (Pan, EQ, Sends, etc.)</td>
+</tr>
+<tr>
+<td>PAD 1-8</td>
+<td>V-Pot Select 1-8</td>
+</tr>
+<tr>
+<td>PAD 9-16</td>
+<td>V-Pot Assign Mode</td>
+</tr>
+<tr>
+<td>PAD 15</td>
+<td>FLIP mode</td>
+</tr>
+</tbody>
+</table>
+<img src="images/slide_7_img.png" alt="Slide image">
+<div class="slide-number">Slide 7</div>
+</div>
+
+<div class="slide">
+<h2>DAW MODE: Page 3 - Navigation Page</h2>
+<table>
+<thead>
+<tr>
+<th>Knob</th>
+<th>Function</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Knob 1</td>
+<td>JOG</td>
+</tr>
+<tr>
+<td>Knob 2</td>
+<td>Zoom Timeline</td>
+</tr>
+<tr>
+<td>Knob 3</td>
+<td>Zoom Vertical</td>
+</tr>
+<tr>
+<td>Knob 4</td>
+<td>Track Select</td>
+</tr>
+<tr>
+<td>Knob 5</td>
+<td>Marker Select</td>
+</tr>
+<tr>
+<td>Knob 6</td>
+<td>Nudge</td>
+</tr>
+<tr>
+<td>Knob 7</td>
+<td>Bank</td>
+</tr>
+<tr>
+<td>Knob 8</td>
+<td>Channel Select</td>
+</tr>
+</tbody>
+</table>
+<img src="images/slide_8_img.png" alt="Slide image">
+<div class="slide-number">Slide 8</div>
+</div>
+
+<div class="slide">
+<h2>🖱️ Mouse Pad Controls (PARA Button)</h2>
+<table>
+<thead>
+<tr>
+<th>Knob</th>
+<th>Function</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>K1</td>
+<td>Mouse Click Drag Snap (Left ↔ Right)</td>
+</tr>
+<tr>
+<td>K2</td>
+<td>Mouse Click Drag Snap (Up ↕ Down)</td>
+</tr>
+<tr>
+<td>K3</td>
+<td>Mouse Click Drag (Left ↔ Right)</td>
+</tr>
+<tr>
+<td>K4</td>
+<td>Mouse Click Drag (Up ↕ Down)</td>
+</tr>
+<tr>
+<td>K5</td>
+<td>Mouse Move (Left ↔ Right)</td>
+</tr>
+<tr>
+<td>K6</td>
+<td>Mouse Move (Up ↕ Down)</td>
+</tr>
+<tr>
+<td>K7</td>
+<td>Mouse Scroll (Left ↔ Right)</td>
+</tr>
+<tr>
+<td>K8</td>
+<td>Mouse Scroll (Up ↕ Down)</td>
+</tr>
+</tbody>
+</table>
+<img src="images/slide_9_img.png" alt="Slide image">
+<img src="images/slide_9_img.png" alt="Slide image">
+<div class="slide-number">Slide 9</div>
+</div>
+
+<div class="slide">
+<h2>📍 Saving Mouse Coordinates</h2>
+<h2>How to save a coordinate:
+
+1. Hold PARA + Pad (1-16)
+2. Move mouse to desired position
+3. Coordinate is saved and editable in Helper app
+
+Coordinate Modes:
+• Screen Relative: Fixed position on screen
+• Window Relative: Position inside a specific window</h2>
+<div class="slide-number">Slide 10</div>
+</div>
+
+<div class="slide">
+<h2>🎚️ FX Page - Coordinate Assignment</h2>
+<h2>How to assign coordinates to knobs:
+
+1. Navigate to FX Page (Pads control pages)
+2. Hover mouse to desired coordinate (plugin knob, fader, etc.)
+3. Hold FX and rotate the target knob
+4. Coordinate is assigned to that knob
+5. Repeat for all knobs you want to assign</h2>
+<img src="images/slide_11_img.png" alt="Slide image">
+<div class="slide-number">Slide 11</div>
+</div>
+
+<div class="slide">
+<h2>🚀 Coming Soon</h2>
+<h2>Planned Features:
+• DAW API Plugins: Direct application integration
+• DaVinci Resolve Support: Color grading controller
+• Web Installer: Easy one-click firmware installation
+• macOS Helper: Extended platform support
+
+Future Use Cases:
+• Stream Deck replacement
+• DAW control surface (MCU/HUI compatible)
+• Video editing color grading controller</h2>
+<div class="slide-number">Slide 12</div>
+</div>
+
+<div class="slide">
+<h2>💡 Tips & Tricks</h2>
+<h2>🎯 Use GLOBE + KNOB BANK to cycle through modes smoothly
+
+📌 Save frequently used screen positions for quick access
+
+🔧 Edit all assignments in Helper app for maximum flexibility
+
+⚙️ DAW Mode works with any DAW supporting Mackie Control Protocol</h2>
+<div class="slide-number">Slide 13</div>
+</div>
+
+
+    </div>
+</body>
+</html>

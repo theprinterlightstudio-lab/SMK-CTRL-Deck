@@ -10,12 +10,16 @@
 static int fails, checks;
 #define CHECK(c) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #c); } } while (0)
 
-/* ---- the screen: a 240 x 240 RGB565 frame ---- */
+/* ---- the screen: a 240 x 240 RGB565 frame; what is drawn also goes to bigscreen.c (the Deck's SMK SCREEN) ---- */
 static uint16_t fb[240 * 240];
 static uint32_t lcd_px, lcd_fills;                      /* (what reaches the screen: pixels sent, areas filled) */
 static void lcd_sync(void) {}
+#define FELUCCA_BIGSCREEN 1
+#define FELUCCA_BT 0
+#include "bigscreen.c"
 static void lcd_blit(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint16_t *px)
 {
+    bs_capture(x, y, w, h, px, 0);
     lcd_px += w * h;
     for (uint32_t j = 0; j < h; j++)
         for (uint32_t i = 0; i < w; i++)
@@ -26,6 +30,8 @@ static void lcd_blit(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint1
 }
 static void lcd_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint16_t c)
 {
+    if (x < 240u && y < 240u)
+        bs_capture(x, y, x + w > 240u ? 240u - x : w, y + h > 240u ? 240u - y : h, 0, c);   /* (as lcd.c clips) */
     lcd_fills++;
     lcd_px += w * h;
     for (uint32_t j = 0; j < h; j++)
@@ -139,6 +145,47 @@ static int am_fl_prog(uint32_t off, const void *src, uint32_t n)
 #include "am_personality.c"
 #include "am_patch.c"
 #include "am_ui.c"
+/* the Deck's side of SMK SCREEN, as TIMER5 + the PC would: the report ring's SCREEN_UP pieces taken, put back
+ * together, the RECTs decoded (FM Buddy's Big Screen v2) into scr_fb; the other reports dropped */
+static uint16_t scr_fb[240 * 240];
+static uint8_t scr_m[256];
+static uint32_t scr_n, scr_infos, scr_syncs, scr_rects, scr_bad;
+static void scr_msg(const uint8_t *b, uint32_t n)
+{
+    uint16_t cache[64] = {0}, prev = 0;
+    uint32_t x, y, w, rows, k = 13, p = 0, i, run;
+    if (n < 6 || b[0] != 0xF0 || b[1] != 0x7D || b[2] != 'B' || b[3] != 'S' || b[n - 1] != 0xF7) {
+        scr_bad++;
+        return;
+    }
+    if (b[4] == 1) { scr_infos++; return; }
+    if (b[4] == 3) { scr_syncs++; return; }
+    if (b[4] != 2 || n < 14) { scr_bad++; return; }
+    x = b[5] | b[6] << 7; y = b[7] | b[8] << 7; w = b[9] | b[10] << 7; rows = b[11] | b[12] << 7;
+    scr_rects++;
+#define SCR_PUT(c) do { if (p < w * rows && x + p % w < 240 && y + p / w < 240) scr_fb[(y + p / w) * 240 + x + p % w] = (c); p++; } while (0)
+    while (k < n - 1) {
+        uint8_t c = b[k++];
+        if (c < 0x40) { prev = cache[c]; SCR_PUT(prev); }
+        else if (c < 0x60) { for (i = 0; i <= (c & 31u); i++) SCR_PUT(prev); }
+        else if (c < 0x70) { run = 33u + ((c & 15u) << 7 | b[k++]); for (i = 0; i < run; i++) SCR_PUT(prev); }
+        else { prev = (uint16_t)((c & 3u) << 14 | b[k] << 7 | b[k + 1]); k += 2; cache[bs_hash(prev)] = prev; SCR_PUT(prev); }
+    }
+#undef SCR_PUT
+    if (p != w * rows) scr_bad++;
+}
+static void scr_take(void)
+{
+    while (am_vq_r != am_vq_w) {
+        const uint8_t *q = am_vq[am_vq_r++ % AM_VQ];
+        if (q[0] != AM_VH_SCREEN_UP) continue;
+        if (q[2] & 1u) scr_n = 0;
+        if (scr_n + q[3] <= sizeof scr_m) { memcpy(scr_m + scr_n, q + 4, q[3]); scr_n += q[3]; }
+        if (q[2] & 2u) { scr_msg(scr_m, scr_n); scr_n = 0; }
+    }
+}
+#define AM_SCR_YIELD() scr_take()
+#include "am_screen.c"
 
 static const char *dir = ".";
 static void dump(const char *name)
@@ -5892,6 +5939,64 @@ int main(int argc, char **argv)
 #undef D1
 #undef ST
 #undef KEY
+    }
+
+    /* ===== the Deck's SMK SCREEN: the hello, a whole redraw, the RECTs over the helper link put back together give
+     * exactly the screen; then only what changes; no hello for 3 s: nothing coded or sent ===== */
+    {
+        uint8_t m[AM_VH_N];
+        uint32_t i, s0, n_;
+        int done;
+        boot();
+        am_pers_set(AM_P_DUMB);
+        am_page_to(AM_PG_KNOBS);
+        fm1_ms += 1000;
+        frame();
+        am_vq_r = am_vq_w;
+        memset(scr_fb, 0, sizeof scr_fb);
+        memset(m, 0, sizeof m);
+        m[0] = AM_VH_SCREEN;
+        m[2] = 1;
+        am_mouse_vh_in(m);
+        CHECK(bs.on && ams.hellos == 1 && amm.linked);
+#define SCR_RUN()                                                                                                      \
+        for (i = 0, done = 0; i < 2000u && !done; i++) {                                                                \
+            am_screen_tick();                                                                                          \
+            frame();                                                                                                   \
+            scr_take();                                                                                                \
+            fm1_ms += 2;                                                                                               \
+            done = scr_syncs > s0 && bs.qr == bs.qw && !bs.lost && !bs.all && ams.at >= ams.n && !am.dirty;            \
+        }
+        s0 = scr_syncs;
+        SCR_RUN();
+        CHECK(done && scr_infos == 1 && ams.redraws >= 1 && scr_bad == 0 && scr_rects > 0);
+        CHECK(memcmp(scr_fb, fb, sizeof fb) == 0);      /* (the Deck sees exactly the screen) */
+        s0 = scr_syncs;
+        i = scr_rects;
+        press(AM_B_FADER_BANK);                         /* a change: what is drawn goes; the picture still the same */
+        SCR_RUN();
+        CHECK(done && scr_rects > i && scr_bad == 0 && memcmp(scr_fb, fb, sizeof fb) == 0);
+        press(AM_B_KNOB_BANK);
+        s0 = scr_syncs;
+        SCR_RUN();
+        CHECK(done && memcmp(scr_fb, fb, sizeof fb) == 0);
+        i = scr_rects;                                  /* nothing drawn: nothing sent (no RECT, no SYNC) */
+        s0 = scr_syncs;
+        am_screen_tick();
+        scr_take();
+        CHECK(scr_rects == i && scr_syncs == s0);
+        fm1_ms += BS_TIMEOUT + 10u;                     /* the window closed (no hello): it stops */
+        am_screen_tick();
+        CHECK(!bs.on);
+        n_ = scr_rects;
+        press(AM_B_FADER_BANK);
+        frame();
+        am_screen_tick();
+        scr_take();
+        CHECK(scr_rects == n_ && bs.qr == bs.qw);
+        press(AM_B_KNOB_BANK);
+        frame();
+#undef SCR_RUN
     }
 
     printf("%d checks, %d failed\n", checks, fails);

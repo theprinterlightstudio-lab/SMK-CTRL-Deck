@@ -20,7 +20,8 @@
 #define FELUCCA_UAC 0            /* no USB audio: no synth here */
 #define FELUCCA_CDC 0
 #define FELUCCA_UART 0           /* (TRS MIDI OUT: TODO, am_proto_midi.c) */
-#define FELUCCA_BIGSCREEN 0      /* bigscreen.c: off (lcd.c's capture hook a no-op) */
+#define FELUCCA_BIGSCREEN 1      /* bigscreen.c: the Deck's SMK SCREEN window (am_screen.c: over the helper link) */
+#define FELUCCA_BT 0
 #define FM1_CPU1_USED 0          /* one core */
 #ifndef FELUCCA_ID
 #define FELUCCA_ID "SMK-37 Elite_900"   /* package identity (build: -DFELUCCA_ID) */
@@ -126,4 +127,5 @@ _Static_assert(AM_TT_LO == AM_ST_WIN_LO && AM_TT_HI == AM_ST_LO && AM_ST_HI == A
 _Static_assert(AM_PP_LO == AM_PP_WIN_LO && AM_PP_HI == AM_PP_WIN_HI && AM_PS_LO == AM_PS_WIN_LO && AM_PS_HI == AM_PS_WIN_HI,
                "am_patch.c's windows");
 #include "am_ui.c"
+#include "am_screen.c"           /* the Deck's SMK SCREEN window: bigscreen.c's pictures over the helper link */
 #include "am_main.c"

@@ -353,6 +353,7 @@ enum {
     AM_VH_CTRL_GET = 0x8B, AM_VH_KEYBED = 0x8C,
     AM_VH_PP_PADS = 0x8D, AM_VH_PP_KNOBS = 0x8E, AM_VH_PP_SEQ = 0x8F, AM_VH_PP_GET = 0x93, AM_VH_PP_STITLES = 0x94,
     AM_VH_PP_SPOT_AT = 0x95, AM_VH_PP_ACT = 0x96, AM_VH_MODES = 0x97, AM_VH_MODES_UP = 0x44,
+    AM_VH_SCREEN = 0x98, AM_VH_SCREEN_UP = 0x45,       /* the Deck's SMK SCREEN window (am_screen.c) */
     AM_VH_SNAP_ACK = 0x90, AM_VH_PAD_RESULT = 0x91, AM_VH_FX_RESULT = 0x92,
     AM_VH_V2 = 0x50,                                    /* both ways: a V2 message inside (am_v2.c: its own header) */
 };

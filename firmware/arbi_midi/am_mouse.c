@@ -136,6 +136,7 @@ static void am_v2_poll(void);
 static void am_v2_link_lost(void);
 static void am_kb_in(const uint8_t *m);
 static void am_modes_in(const uint8_t *m);             /* (v13, am_personality.c) */
+static void am_screen_hello(const uint8_t *m);         /* (am_screen.c: the Deck's SMK SCREEN window) */
 static uint32_t am_mouse_rel_ms(void) { return 10u * amm.rel10; }
 static void am_mouse_say(const char *s, uint32_t pad1)
 {
@@ -818,6 +819,9 @@ static void am_mouse_vh_in(const uint8_t *m)
     amm.link_ms = fm1_ms;
     amm.linked = 1;
     switch (m[0]) {
+    case AM_VH_SCREEN:                                  /* the Deck's SMK SCREEN window open (am_screen.c) */
+        am_screen_hello(m);
+        break;
     case AM_VH_MAP: {                                   /* the pads with a position: the helper's; the actions: ours */
         uint16_t on = (uint16_t)(m[2] | m[3] << 8);
         for (i = 0; i < 16u; i++)                      /* (a pad that lost its position: the default mode) */
@@ -927,7 +931,7 @@ static void am_mouse_poll(void)
         am_titles_save();
     }
     if (amm.linked && fm1_ms - amm.link_ms >= AM_LINK_MS) {
-        amm.linked = 0;                                 /* the helper went away */
+        amm.linked = 0;                                 /* the helper went away (its SMK SCREEN: no hello, stops itself) */
         amm.hsel_fx = amm.hsel_pad = amm.editor = 0;    /* (its selection, its editor: gone too) */
         amm.hsel_ctl = amm.ctl_on = amm.glob_up = amm.kb_up = 0;
         am_v2_link_lost();                              /* (V2: off; its actions UNAVAIL) */
