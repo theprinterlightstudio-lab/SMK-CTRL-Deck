@@ -122,6 +122,8 @@ static struct {
     uint8_t vals_up;                                    /* the knob / fader values changed: VALUES_UP due */
     uint32_t ctl_ups;                                   /* CTRL_UP sent (the tests) */
     uint8_t changed_sel;                                /* the frame moved: the cards redrawn */
+    uint8_t modes_up;                                   /* (v13) MODES_UP due: OMNI, SPLIT, zones, wheels (CTRL_GET bit 3,
+                                                         * a change) */
 } amm;
 
 static void am_mouse_sel_up(uint32_t kind, uint32_t idx);
@@ -133,6 +135,7 @@ static void am_v2_in(const uint8_t *m);                /* (am_v2.c: V2, the plug
 static void am_v2_poll(void);
 static void am_v2_link_lost(void);
 static void am_kb_in(const uint8_t *m);
+static void am_modes_in(const uint8_t *m);             /* (v13, am_personality.c) */
 static uint32_t am_mouse_rel_ms(void) { return 10u * amm.rel10; }
 static void am_mouse_say(const char *s, uint32_t pad1)
 {
@@ -858,9 +861,14 @@ static void am_mouse_vh_in(const uint8_t *m)
             amm.kb_up = 15;                         /* (stage 2o: + the KEYS page) */
         if (m[2] & 1u)
             amm.vals_up = 1;
+        if (m[2] & 8u)
+            amm.modes_up = 1;                           /* (v13) */
         break;
     case AM_VH_KEYBED:
         am_kb_in(m);
+        break;
+    case AM_VH_MODES:
+        am_modes_in(m);
         break;
     case AM_VH_CTRL:
         am_ctl_in(m);

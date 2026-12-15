@@ -10,13 +10,14 @@
  * FEEL: BLOCK all at once; STRUM UP / DOWN one STRUM time apart, low to high / high to low; UP SLOW 3 times as
  * slow; UP/DOWN ALT up, then down on the next chord; HARP ROLL the chord and its octave up, rolled 1.5 times as slow;
  * HUMANIZE LIGHT / HEAVY every note 0..15 / 0..40 ms late and -8..+8 / -20..+20 in velocity.
- * ARP: UP / DOWN / UP DOWN the notes held sorted (no note twice; UP DOWN does not repeat its ends), AS PLAYED in the
- * order played, RANDOM any of them each step; over 1..4 octaves. Its step: the RATE in 24ths of a quarter note
- * (MIDI clock ticks: 1/4 24 .. 1/32T 2), as long as GATE % of it. */
+ * ARP: UP / DOWN / UP DOWN the notes held sorted (no note twice; UP DOWN does not repeat its ends: EXCL), UP DN IN
+ * (INCL: its ends twice), AS PLAYED in the order played, RANDOM any of them each step, REPEAT up with every note twice;
+ * over 1..4 octaves. Its step: the RATE in 24ths of a quarter note (MIDI clock ticks: 1/4 24 .. 1/32T 2), as long as
+ * GATE % of it; SWING (0..25: 50..75 %) starts the 2nd step of each pair late by 2 x SWING % of a step. */
 
 #define AM_KX_NOTES 8u                                  /* a chord's notes at most (HARP ROLL: 4 and their octave) */
 #define AM_ARP_POOL 24u                                 /* the notes the arp holds */
-#define AM_ARP_SEQ 96u                                  /* .. its order over the octaves (24 x 4) */
+#define AM_ARP_SEQ 192u                                 /* .. its order over the octaves (24 x 4, twice: UP DN IN, REPEAT) */
 static const uint8_t AM_CT_IV[AM_CT_N][4] = {          /* (0xFF: none) */
     {0, 0xFF, 0xFF, 0xFF}, {0, 4, 7, 0xFF}, {0, 3, 7, 0xFF}, {0, 3, 6, 0xFF}, {0, 4, 8, 0xFF}, {0, 2, 7, 0xFF},
     {0, 5, 7, 0xFF}, {0, 4, 7, 10}, {0, 4, 7, 11}, {0, 3, 7, 10}};
@@ -26,7 +27,7 @@ static const char *const AM_FL_NAME[AM_FL_N] = {"BLOCK", "STRUM UP", "STRUM DN",
                                                 "HUMAN L", "HUMAN H"};
 static const char *const AM_FL_SHORT[AM_FL_N] = {"BLOCK", "STRUM", "STRUM DN", "SLOW", "ALT", "HARP", "HUM L", "HUM H"};
 static const char *const AM_VO_NAME[AM_VO_N] = {"CLOSE", "OPEN", "DROP 2"};
-static const char *const AM_AR_NAME[AM_AR_N] = {"UP", "DOWN", "UP DN", "RANDOM", "PLAYED"};
+static const char *const AM_AR_NAME[AM_AR_N] = {"UP", "DOWN", "UP DN", "RANDOM", "PLAYED", "UP DN IN", "REPEAT"};
 static const char *const AM_RT_NAME[AM_RT_N] = {"1/4", "1/8", "1/16", "1/32", "1/4T", "1/8T", "1/16T", "1/32T"};
 static const uint8_t AM_RT_TICKS[AM_RT_N] = {24, 12, 6, 3, 16, 8, 4, 2};
 
@@ -181,8 +182,24 @@ static uint32_t am_arp_seq(uint32_t mode, const uint8_t *pool, uint32_t n, uint3
         uint32_t m = L;
         for (i = m - 2u; i >= 1u && L < AM_ARP_SEQ; i--)
             seq[L++] = seq[i];
+    } else if (mode == AM_AR_UPDNI && L > 1u) {         /* up, then down from the top again: each end twice */
+        uint32_t m = L;
+        for (i = m; i-- > 0u && L < AM_ARP_SEQ;)
+            seq[L++] = seq[i];
+    } else if (mode == AM_AR_REPEAT) {                  /* up, every note twice */
+        for (i = L; i-- > 0u;)
+            if (2u * i + 1u < AM_ARP_SEQ) {
+                seq[2u * i + 1u] = seq[i];
+                seq[2u * i] = seq[i];
+            }
+        L = 2u * L < AM_ARP_SEQ ? 2u * L : AM_ARP_SEQ;
     }
     return L;
+}
+/* SWING: how late the 2nd step of a pair starts, in us of a step us long (0..25: 0..50 % of the step) */
+static uint32_t am_arp_swing_us(uint32_t us, uint32_t swing)
+{
+    return (uint32_t)((uint64_t)us * 2u * (swing > AM_SWING_MAX ? AM_SWING_MAX : swing) / 100u);
 }
 /* a step's length in ms at tempo bpm (the internal clock): ticks / 24 of a quarter note, times 1000 */
 static uint32_t am_arp_step_us(uint32_t rate, uint32_t bpm)

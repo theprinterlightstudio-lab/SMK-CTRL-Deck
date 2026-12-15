@@ -293,6 +293,16 @@ static void am_hid_reset(void);
  *                  AM_VH_KEYBED p first n o[n][3]   (p 1 keys 0..18, 2 keys 19..36) per key AM_KO_*, note / CC, CC
  *                                             value (0 velocity, 1 127); one not valid: left as it was
  * SMK -> PC (IN):  AM_VH_KEYBED_UP ..         the same, as the SMK has it (after each KEYBED, at CTRL_GET, on change)
+ * v13, both ways: part 0's byte 18 = 0x80 | KEYS CH FROM (AM_KCHM_*), part 3's byte 16 = 0x80 | the arp's swing
+ *                                             (0..AM_SWING_MAX); 0 from an older helper: left as it was
+ * v13, the GLOBAL tabs MODES / ZONES / CALIBRATE (CTRL_GET bit 3 asks; then changes go up as they happen):
+ * PC -> SMK (OUT): AM_VH_MODES 1 omni split spoint swing kchm wcal wdead omask[2] zlo[16] ztop[16] zsc[2]
+ *                                             (am_store.c AM_OM_*, AM_SPL_*, key 0..36, 0..25, AM_KCHM_*; wcal: bits
+ *                                             kept, the others cleared: AUTOMATIC (measuring is the SMK's); the dead
+ *                                             band 0..40; the pads' channels on; a channel's window 1 + zlo .. 127 -
+ *                                             ztop, RESCALE bits); all or nothing
+ * SMK -> PC (IN):  AM_VH_MODES_UP ..          the same, + blo bmid bhi mrest mmax (16-bit LE, the wheels as measured)
+ * AM_VH_PP_PADS / PADS_UP first 16, n 1: a PATCH page's sustain pedal slot (an older helper: refused / ignored)
  *                  AM_VH_KEYS_UP mask[5] vin vout src hits   the keys sounding (bit each, 37), the last velocity in /
  *                                             through its curve, 0 a key / 1 a pad, a count (the editor's live view)
  * Stage 2l, DAW feedback: AM_VH_GLOBAL / GLOBAL_UP gain [8] the FEEDBACK mode (AM_FBM_*; an older helper's 0: ON);
@@ -342,7 +352,7 @@ enum {
     AM_VH_FX_BEHS = 0x86, AM_VH_PAD_ACTS = 0x87, AM_VH_SELECT = 0x88, AM_VH_CTRL = 0x89, AM_VH_GLOBAL = 0x8A,
     AM_VH_CTRL_GET = 0x8B, AM_VH_KEYBED = 0x8C,
     AM_VH_PP_PADS = 0x8D, AM_VH_PP_KNOBS = 0x8E, AM_VH_PP_SEQ = 0x8F, AM_VH_PP_GET = 0x93, AM_VH_PP_STITLES = 0x94,
-    AM_VH_PP_SPOT_AT = 0x95, AM_VH_PP_ACT = 0x96,
+    AM_VH_PP_SPOT_AT = 0x95, AM_VH_PP_ACT = 0x96, AM_VH_MODES = 0x97, AM_VH_MODES_UP = 0x44,
     AM_VH_SNAP_ACK = 0x90, AM_VH_PAD_RESULT = 0x91, AM_VH_FX_RESULT = 0x92,
     AM_VH_V2 = 0x50,                                    /* both ways: a V2 message inside (am_v2.c: its own header) */
 };

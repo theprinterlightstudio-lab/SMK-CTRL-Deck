@@ -64,7 +64,7 @@ static int ota_wire_send(const uint8_t *p, uint32_t n)
     return 0;
 }
 #define SMK_NPAD 16u
-static struct { uint32_t buttons; uint8_t pad_press[SMK_NPAD]; } fm1_in;
+static struct { uint32_t buttons; uint8_t pad_press[SMK_NPAD]; uint16_t wheel[2]; } fm1_in;   /* (wheel: v13 CALIBRATE) */
 #define SMK_NLED 19u
 static uint8_t fm1_led[SMK_NLED];                      /* (the button LEDs: DAW MODE) */
 #define PADLED_N 16u
@@ -643,7 +643,7 @@ int main(int argc, char **argv)
         uint8_t r[AM_GROWS_MAX];
         am_pers_title(t, sizeof t);
         CHECK(strcmp(t, "GLOBAL") == 0);
-        CHECK(am_grows(r) == 38 && r[24] == (AM_GR_PORTA << 2) && r[23] == (AM_GR_FEEDBACK << 2) && r[22] == (AM_GR_PCURVE << 2) && r[18] == (AM_GR_KROOT << 2) && r[17] == (AM_GR_FMODE << 2) && r[12] == (AM_GR_MCURVE << 2) && r[15] == (AM_GR_MINVY << 2) && r[16] == (AM_GR_PMODE << 2) && r[0] == (AM_GR_MODE << 2 | 0) && r[1] == (AM_GR_FMT << 2 | 0) &&
+        CHECK(am_grows(r) == 39 && r[24] == (AM_GR_PORTA << 2) && r[23] == (AM_GR_FEEDBACK << 2) && r[22] == (AM_GR_PCURVE << 2) && r[18] == (AM_GR_KROOT << 2) && r[17] == (AM_GR_FMODE << 2) && r[12] == (AM_GR_MCURVE << 2) && r[15] == (AM_GR_MINVY << 2) && r[16] == (AM_GR_PMODE << 2) && r[0] == (AM_GR_MODE << 2 | 0) && r[1] == (AM_GR_FMT << 2 | 0) &&
               r[2] == (AM_GR_STEP << 2 | 0) && r[3] == (AM_GR_MODE << 2 | 1));
     }
     press(AM_B_GLOBE);
@@ -677,11 +677,11 @@ int main(int argc, char **argv)
     press(AM_B_RIGHT);                                  /* row 6: KNOBS C MODE */
     turn(4, -1, 100);                                   /* (any knob) left: ABSOLUTE -> CW / CCW */
     CHECK(am.kmode[2][7] == AM_KM_CW && am.kmode[3][0] == AM_KM_ABS && am.kmode[1][0] == AM_KM_REL);
-    for (int i = 0; i < 31; i++) press(AM_B_RIGHT);     /* the last row (37, DAW PEDAL MODE): scrolled */
-    CHECK(am.grow == 37 && am.gtop == 31);
+    for (int i = 0; i < 32; i++) press(AM_B_RIGHT);     /* the last row (38, KEYS CH FROM): scrolled */
+    CHECK(am.grow == 38 && am.gtop == 32);
     press(AM_B_RIGHT);
-    CHECK(am.grow == 37);
-    for (int i = 0; i < 35; i++) press(AM_B_LEFT);       /* row 2: KNOBS A STEP */
+    CHECK(am.grow == 38);
+    for (int i = 0; i < 36; i++) press(AM_B_LEFT);       /* row 2: KNOBS A STEP */
     CHECK(am.grow == 2 && am.gtop == 2);
     turn(0, 1, 100);
     CHECK(am.kfix[0][0] == 1 && am.kfix[0][7] == 1 && am.kfix[1][0] == 0);
@@ -2020,7 +2020,8 @@ int main(int argc, char **argv)
               strcmp(ln[2], "SEND") == 0);                                                     /* long word cut */
         CHECK(am_tt_wrap("ABCDEFGHIJKLMNO", ln) == 3 && strcmp(ln[2], "KLMNO") == 0);         /* 15 */
         CHECK(am_tt_wrap("  DRY   WET ", ln) == 2 && strcmp(ln[0], "DRY") == 0 && strcmp(ln[1], "WET") == 0);
-        CHECK(sizeof(am_trec_t) == 4096u && sizeof(am_titles_t) == 176u * 16u);
+        CHECK(sizeof(am_trec_t) == 4096u && sizeof(am_titles_t) == 176u * 16u + sizeof(am_xt_t) &&
+              __builtin_offsetof(am_titles_t, x) == 176u * 16u);  /* (v13: the extras after the titles, where 0s were) */
     }
 #define TTIN(kind, first, n, a, b, c)                                                                                  \
     do {                                                                                                               \
@@ -2785,7 +2786,7 @@ int main(int argc, char **argv)
         {
             uint8_t r[AM_GROWS_MAX];
             char l[24], v[24];
-            CHECK(am_grows(r) == 38 && r[23] == (AM_GR_FEEDBACK << 2));
+            CHECK(am_grows(r) == 39 && r[23] == (AM_GR_FEEDBACK << 2));
             am_grow_text(r[23], l, v, sizeof l);
             CHECK(strcmp(l, "DAW FEEDBACK") == 0 && strcmp(v, "ON") == 0);
             am_page_to(AM_PG_GLOBAL);
@@ -2944,7 +2945,7 @@ int main(int argc, char **argv)
         {
             uint8_t r[AM_GROWS_MAX];
             char l[24], v[24];
-            CHECK(am_grows(r) == 38 && r[24] == (AM_GR_PORTA << 2) && r[27] == (AM_GR_PORTA << 2 | 3) &&
+            CHECK(am_grows(r) == 39 && r[24] == (AM_GR_PORTA << 2) && r[27] == (AM_GR_PORTA << 2 | 3) &&
                   r[30] == (AM_GR_PORTB << 2 | 2) && r[31] == (AM_GR_KCH << 2) && r[35] == (AM_GR_CHN << 2 | 3));
             am_grow_text(r[30], l, v, sizeof l);
             CHECK(strcmp(l, "PADS PORT") == 0 && strcmp(v, "BOTH") == 0);
@@ -3558,7 +3559,7 @@ int main(int argc, char **argv)
         am_kb_defaults(&kb);
         am_kx_defaults(&x);
         CHECK(am_kx_ok(&x) && x.on == 0 && x.ctype == AM_CT_DIA && x.rate == AM_RT_16 && x.gate == 50 &&
-              x.aoct == 1 && x.bpm == 120 && x.strum == 25 && sizeof(am_kx_t) == 16u && AM_ST_VER == 12u);
+              x.aoct == 1 && x.bpm == 120 && x.strum == 25 && sizeof(am_kx_t) == 16u && AM_ST_VER == 13u);
         /* the chord types on C4 (60) */
         x.ctype = AM_CT_MAJ;  n = am_kx_chord(&kb, &x, 60, c); CHECK(HAS(c, n, 60, 64, 67));
         x.ctype = AM_CT_MIN;  n = am_kx_chord(&kb, &x, 60, c); CHECK(HAS(c, n, 60, 63, 67));
@@ -4080,7 +4081,7 @@ int main(int argc, char **argv)
             am_vr_w++;
             am_pers_poll();
             CHECK(am.kx.bpm == 99);
-            CHECK(am_kb_pack(3, q) == 16 && q[0] == 3 && q[1] == (AM_KXO_CHORD | AM_KXO_RPT) && q[2] == AM_CT_SUS4 &&
+            CHECK(am_kb_pack(3, q) == 17 && q[16] == 0x80 && q[0] == 3 && q[1] == (AM_KXO_CHORD | AM_KXO_RPT) && q[2] == AM_CT_SUS4 &&
                   q[12] == 99 && q[13] == AM_RT_8T);
         }
         HELPER(AM_VH_CTRL_GET, 4, 0, 0);
@@ -4528,7 +4529,8 @@ int main(int argc, char **argv)
             boot();
             CHECK(apt.st_ok && apt.st[0][0] == 'V' && apt.st[1][3] == 'E');
         }
-        /* PP_GET: everything goes up (64 pad blocks, 16 knob pages, 64 sequences, 55 title reports, the info) */
+        /* PP_GET: everything goes up (64 pad blocks + 16 pedals (v13), 16 knob pages, 64 sequences, 55 title reports,
+         * the info) */
         {
             int pads = 0, knobs = 0, seqs = 0, tts = 0, info = 0;
             amm.linked = 1;
@@ -4549,7 +4551,7 @@ int main(int argc, char **argv)
                 amm.link_ms = fm1_ms;
                 am_pers_poll();
             }
-            CHECK(pads == 64 && knobs == 16 && seqs == 64 && tts == 55 && info == 1);
+            CHECK(pads == 64 + 16 && knobs == 16 && seqs == 64 && tts == 55 && info == 1);
         }
         /* a multi-action's CLICK: where the pointer is (the relative report's buttons), after a MOVE: there */
         {
@@ -4833,7 +4835,7 @@ int main(int argc, char **argv)
         /* saved and back after a power cycle */
         am_save_now();
         CHECK(am_st.cur.kdisp[0][0] == AM_KD_TITLE && am_st.cur.kdisp[0][1] == AM_KD_KNOB && am_st.cur.kdisp[0][5] == AM_KD_KNOB &&
-              am_st.cur.ver == 12u);
+              am_st.cur.ver == AM_ST_VER);
         boot();
         CHECK(am.kdisp[0][0] == AM_KD_TITLE && am.kdisp[0][1] == AM_KD_KNOB && am.kdisp[0][2] == AM_KD_FULL);
         /* a v11 record: every card FULL */
@@ -4844,7 +4846,7 @@ int main(int argc, char **argv)
             r.crc = am_crc32(&r, AM_ST_REC - 4u);
             CHECK(am_rec_v45_valid(&r, 11u));
             am_rec_migrate_v45(&m, &r);
-            CHECK(m.ver == 12u && m.kdisp[0][0] == AM_KD_FULL && m.kdisp[3][7] == AM_KD_FULL && m.knob_cc[0][0] == r.knob_cc[0][0]);
+            CHECK(m.ver == AM_ST_VER && m.kdisp[0][0] == AM_KD_FULL && m.kdisp[3][7] == AM_KD_FULL && m.knob_cc[0][0] == r.knob_cc[0][0]);
         }
     }
 
@@ -4900,7 +4902,7 @@ int main(int argc, char **argv)
         CHECK(last_msg(0xB0, &ch, &d1, &d2) && d1 == 64 && d2 == 127);
         ev(AM_EV_PEDAL, 0, 0);
         /* the GLOBAL rows */
-        CHECK(am_grows(r) == 38 && r[36] == (AM_GR_DPEDAL << 2) && r[37] == (AM_GR_DPMODE << 2));
+        CHECK(am_grows(r) == 39 && r[36] == (AM_GR_DPEDAL << 2) && r[37] == (AM_GR_DPMODE << 2));
         am_grow_text(r[36], l, v, sizeof l);
         CHECK(strcmp(l, "DAW PEDAL") == 0 && strcmp(v, "PLAY/STOP") == 0);
         am_page_to(AM_PG_GLOBAL);
@@ -4910,7 +4912,9 @@ int main(int argc, char **argv)
         am_grow_text(r[36], l, v, sizeof l);
         CHECK(strcmp(v, "OFF (CC 64)") == 0);
         am_glob_turn(-1);
-        CHECK(am.dped == AM_DP_DROP);
+        CHECK(am.dped == AM_DP_ALL - 1u);               /* (v13: past DROP, every Mackie button; the last: F8) */
+        am_grow_text(r[36], l, v, sizeof l);
+        CHECK(strcmp(v, "F8") == 0);
         am_glob_turn(1);
         am_glob_turn(1);
         am.grow = 37;
@@ -4933,7 +4937,7 @@ int main(int argc, char **argv)
             m[22] = AM_DPM_TAP;
             am_glob_in(m);
             CHECK(am.dped == AM_DP_UNDO && am.dpmode == AM_DPM_TAP);
-            m[21] = AM_DP_N;
+            m[21] = AM_DP_ALL;
             am_glob_in(m);
             CHECK(am.dped == AM_DP_UNDO);
             m[9] = 1;                                   /* (a 2q editor: the pedal kept) */
@@ -4955,7 +4959,7 @@ int main(int argc, char **argv)
             a.crc = am_crc32(&a, AM_ST_REC - 4u);
             CHECK(am_rec_v45_valid(&a, 11u));
             am_rec_migrate_v45(&b, &a);
-            CHECK(b.ver == 12u && b.dped == AM_DP_PLAYSTOP && b.dpmode == AM_DPM_TAP);
+            CHECK(b.ver == AM_ST_VER && b.dped == AM_DP_PLAYSTOP && b.dpmode == AM_DPM_TAP);
         }
         am.dped = AM_DP_PLAYSTOP;
         am.dpmode = AM_DPM_TAP;
@@ -5252,6 +5256,642 @@ int main(int argc, char **argv)
         run_ms(AM_LINK_MS + 100u);
 #undef V2UP
 #undef V2IN
+    }
+
+    /* ===== v13: the stock SMK-37 shortcuts (GLOBE / ARP / SCALE held + a key), KEYS CH FROM (SMK / HOST), OMNI ===== */
+    {
+#define KEY(k, v) ev(AM_EV_KEY, (k), (v))
+#define TAPK(k) do { KEY((k), 100); KEY((k), 0); } while (0)
+#define WITH(b, k) do { ev(AM_EV_BTN, (b), 1); TAPK(k); ev(AM_EV_BTN, (b), 0); } while (0)
+#define HOLD(b) do { ev(AM_EV_BTN, (b), 1); run_ms(520); ev(AM_EV_BTN, (b), 0); } while (0)
+#define ST(i) ((sent[i] >> 8) & 0xFFu)
+#define D1(i) ((sent[i] >> 16) & 0x7Fu)
+#define BALANCED(from) bal_ok(from)
+        uint8_t q[24], m[64], r[AM_GROWS_MAX], pool[3] = {60, 64, 67}, seq[AM_ARP_SEQ];
+        char l[24], v[24];
+        int ch, d1, d2, n;
+        uint32_t i, from;
+        boot();
+        am_pers_set(AM_P_DUMB);
+        am_page_to(AM_PG_KNOBS);
+        am.oct = 0;
+        fm1_ms += 1000;
+        CHECK(am.kchm == AM_KCHM_SMK && am.swing == 0 && am.omni == AM_OM_OFF && am.kb.ch == 0);
+        /* GLOBE + 48-63: the keys' channel on the fly; no note, no GLOBAL page at GLOBE's release */
+        nsent = 0;
+        WITH(AM_B_GLOBE, 4);                            /* (note 52: channel 5) */
+        CHECK(am.kb.ch == 4 && count_msg(0x90) == 0 && count_msg(0x80) == 0 && am.page == AM_PG_KNOBS &&
+              !strcmp(am.msg, "KEYS CHANNEL 5"));
+        TAPK(10);
+        CHECK(last_msg(0x90, &ch, &d1, &d2) && ch == 4 && d1 == 58 && last_msg(0x80, &ch, 0, 0) && ch == 4);
+        WITH(AM_B_GLOBE, 15);                           /* (note 63: channel 16) */
+        CHECK(am.kb.ch == 15);
+        ev(AM_EV_BTN, AM_B_GLOBE, 1);                   /* a key outside the shortcuts: nothing, still no note */
+        nsent = 0;
+        TAPK(33);                                       /* (note 81) */
+        ev(AM_EV_BTN, AM_B_GLOBE, 0);
+        CHECK(nsent == 0 && am.page == AM_PG_KNOBS && am.omni == AM_OM_OFF);
+        KEY(2, 100);                                    /* a key sounding before GLOBE: its release ends it as usual */
+        ev(AM_EV_BTN, AM_B_GLOBE, 1);
+        KEY(2, 0);
+        ev(AM_EV_BTN, AM_B_GLOBE, 0);
+        CHECK(last_msg(0x80, &ch, &d1, 0) && ch == 15 && d1 == 50 && am.ksc == 0);
+        CHECK(am.page == AM_PG_GLOBAL);                 /* (no shortcut while held: a tap, the GLOBAL page as before) */
+        press(AM_B_GLOBE);
+        CHECK(am.page == AM_PG_KNOBS);
+        /* KEYS CH FROM HOST: the SMK's ways refused, the Deck's taken */
+        am.kchm = AM_KCHM_HOST;
+        WITH(AM_B_GLOBE, 0);
+        CHECK(am.kb.ch == 15 && !strcmp(am.msg, "CHANNEL SET BY HOST"));
+        HOLD(AM_B_SCALE);
+        CHECK(am.page == AM_PG_KEYS && am.kxpage == AM_KXP_SCALE);
+        am_kx_turn(6, 1);
+        CHECK(am.kb.ch == 15);
+        {
+            am_card_t cc[8];
+            am_pers_cards(cc);
+            CHECK(cc[6].dim == 1);
+        }
+        press(AM_B_SCALE);
+        CHECK(am.page == AM_PG_KNOBS);
+        CHECK(am_kb_pack(0, q) == 19 && q[4] == 15 && q[18] == (0x80 | AM_KCHM_HOST));
+        memset(m, 0, sizeof m);
+        m[0] = AM_VH_KEYBED;
+        memcpy(m + 2, q, 19);
+        m[6] = 2;                                       /* the Deck: channel 3 */
+        am_kb_in(m);
+        CHECK(am.kb.ch == 2 && am.kchm == AM_KCHM_HOST);
+        m[20] = 0;                                      /* (an older Deck: KEYS CH FROM kept) */
+        am_kb_in(m);
+        CHECK(am.kchm == AM_KCHM_HOST);
+        m[20] = 0x80 | AM_KCHM_N;                       /* (not valid: all refused) */
+        m[6] = 7;
+        am_kb_in(m);
+        CHECK(am.kb.ch == 2 && am.kchm == AM_KCHM_HOST);
+        m[20] = 0x80 | AM_KCHM_SMK;                     /* the Deck: back to the SMK */
+        am_kb_in(m);
+        CHECK(am.kb.ch == 7 && am.kchm == AM_KCHM_SMK);
+        WITH(AM_B_GLOBE, 0);
+        CHECK(am.kb.ch == 0);
+        /* the GLOBAL row KEYS CH FROM (the last) */
+        CHECK(am_grows(r) == 39 && r[38] == (AM_GR_KCHM << 2));
+        am_grow_text(r[38], l, v, sizeof l);
+        CHECK(!strcmp(l, "KEYS CH FROM") && !strcmp(v, "SMK"));
+        am_page_to(AM_PG_GLOBAL);
+        am.grow = 38;
+        am_glob_turn(1);
+        am_grow_text(r[38], l, v, sizeof l);
+        CHECK(am.kchm == AM_KCHM_HOST && !strcmp(v, "HOST"));
+        am.grow = 31;                                   /* (KEYS CH: refused while HOST) */
+        am_glob_turn(1);
+        CHECK(am.kb.ch == 0 && !strcmp(am_grow_hint(r[31]), "SET BY THE HOST (KEYS CH FROM)"));
+        am.grow = 38;
+        am_glob_turn(1);
+        CHECK(am.kchm == AM_KCHM_SMK);
+        am_page_to(AM_PG_KNOBS);
+        /* ARP + keys: pattern, octaves, latch, gate, tap, swing, tempo, rate; ARP's release neither toggles nor opens */
+        WITH(AM_B_ARP, 2);
+        CHECK(am.kx.arp == AM_AR_UPDNI && !strcmp(am.msg, "ARP UP DN IN") && !am.kx.on && am.page == AM_PG_KNOBS);
+        WITH(AM_B_ARP, 3);
+        CHECK(am.kx.arp == AM_AR_UPDOWN);
+        WITH(AM_B_ARP, 5);
+        CHECK(am.kx.arp == AM_AR_PLAYED);
+        WITH(AM_B_ARP, 6);
+        CHECK(am.kx.arp == AM_AR_REPEAT);
+        WITH(AM_B_ARP, 0);
+        CHECK(am.kx.arp == AM_AR_UP);
+        WITH(AM_B_ARP, 7);
+        CHECK(am.kx.aoct == 2);
+        am.kx.aoct = 4;
+        WITH(AM_B_ARP, 7);
+        CHECK(am.kx.aoct == 1);
+        WITH(AM_B_ARP, 8);
+        CHECK(am.kx.latch == 1);
+        WITH(AM_B_ARP, 8);
+        CHECK(am.kx.latch == 0);
+        WITH(AM_B_ARP, 9);
+        CHECK(am.kx.gate == 60 && !strcmp(am.msg, "ARP GATE 60 %"));
+        WITH(AM_B_ARP, 10);
+        WITH(AM_B_ARP, 10);
+        CHECK(am.kx.gate == 40);
+        ev(AM_EV_BTN, AM_B_ARP, 1);                     /* TAP: two taps 400 ms apart, 150 BPM */
+        TAPK(11);
+        CHECK(!strcmp(am.msg, "TAP") && am.kx.bpm == 120);
+        fm1_ms += 400;
+        TAPK(11);
+        ev(AM_EV_BTN, AM_B_ARP, 0);
+        CHECK(am.kx.bpm == 150 && !strcmp(am.msg, "TEMPO 150") && !am.kx.on);
+        WITH(AM_B_ARP, 14);
+        WITH(AM_B_ARP, 14);
+        WITH(AM_B_ARP, 15);
+        CHECK(am.kx.bpm == 151);
+        for (i = 0; i < 7u; i++) WITH(AM_B_ARP, 12);
+        CHECK(am.swing == AM_SWING_MAX && !strcmp(am.msg, "ARP SWING 75 %"));
+        WITH(AM_B_ARP, 13);
+        CHECK(am.swing == 20);
+        {
+            static const uint8_t RT[8] = {AM_RT_4, AM_RT_4T, AM_RT_8, AM_RT_8T, AM_RT_16, AM_RT_16T, AM_RT_32, AM_RT_32T};
+            for (i = 0; i < 8u; i++) {
+                WITH(AM_B_ARP, 24 + i);
+                CHECK(am.kx.rate == RT[i]);
+            }
+        }
+        CHECK(!strcmp(am.msg, "ARP RATE 1/32T"));
+        /* the new patterns' order; the swing's delay */
+        CHECK(am_arp_seq(AM_AR_UPDNI, pool, 3, 1, seq) == 6 && seq[2] == 67 && seq[3] == 67 && seq[5] == 60);
+        CHECK(am_arp_seq(AM_AR_REPEAT, pool, 3, 1, seq) == 6 && seq[0] == 60 && seq[1] == 60 && seq[4] == 67 && seq[5] == 67);
+        CHECK(am_arp_seq(AM_AR_UPDOWN, pool, 3, 1, seq) == 4 && seq[3] == 64);
+        CHECK(am_arp_swing_us(125000, 25) == 62500 && am_arp_swing_us(6, 25) == 3 && am_arp_swing_us(6, 0) == 0);
+        {                                               /* own clock, 1/16 at 120 BPM (125 ms): the 2nd step at 125 ms
+                                                         * straight, at 187 ms with SWING 75 % */
+            am_kx_t x = am.kx;
+            x.on = AM_KXO_ARP;
+            x.rate = AM_RT_16;
+            x.bpm = 120;
+            x.latch = 0;
+            am_kx_set(&x);
+            for (n = 0; n < 2; n++) {
+                am.swing = n ? AM_SWING_MAX : 0;
+                nsent = 0;
+                KEY(12, 100);
+                run_ms(150);
+                CHECK(count_msg(0x90) == (n ? 1 : 2));
+                run_ms(50);
+                CHECK(count_msg(0x90) == 2);
+                KEY(12, 0);
+                run_ms(200);
+            }
+            x.on = 0;
+            am_kx_set(&x);
+            am.swing = 20;
+        }
+        /* SCALE + 72-83: the root; the scale turned on if it was off */
+        am.kb.scale = AM_SC_CHROM;
+        am.kx.lscale = AM_SC_DOR;
+        WITH(AM_B_SCALE, 31);                           /* (note 79: G) */
+        CHECK(am.kb.root == 7 && am.kb.scale == AM_SC_DOR && !strcmp(am.msg, "SCALE G") && am.page == AM_PG_KNOBS);
+        WITH(AM_B_SCALE, 25);
+        CHECK(am.kb.root == 1 && am.kb.scale == AM_SC_DOR);
+        am.kb.scale = AM_SC_CHROM;
+        am.kb.root = 0;
+        /* GLOBE + 64-71: no presets (told); GLOBE + 84: PANIC on all 16 channels, both ports */
+        nsent = 0;
+        WITH(AM_B_GLOBE, 18);
+        CHECK(nsent == 0 && !strcmp(am.msg, "SYNC PRESET 3: NONE YET"));
+        KEY(5, 100);
+        nsent = 0;
+        WITH(AM_B_GLOBE, 36);
+        for (i = 0, n = 0; i < nsent; i++)
+            n += (ST(i) & 0xF0u) == 0xB0u && D1(i) == 123u;
+        CHECK(n == 32 && !strcmp(am.msg, "RESET ALL NOTES OFF") && count_msg(0x80) == 1 && am.key_note[5] == 0);
+        /* the mode takeover: the whole screen names it for 500 ms, then the page again (all of it) */
+        CHECK(am.bn_ms && !strcmp(am.bn_t, "RESET") && !strcmp(am.bn_v, "ALL NOTES OFF"));
+        redraw();
+        dump("mode_takeover_reset");
+        run_ms(490);
+        CHECK(am.bn_ms != 0);
+        run_ms(20);
+        CHECK(am.bn_ms == 0 && (am.dirty & AM_D_ALL) == AM_D_ALL);
+        frame();        KEY(5, 0);
+        /* OMNI: GLOBE + 72-78; the keys on every channel of the group; faders 1-4 CC 7 on 4 of them, KNOB BANK the
+         * other 4 in 1-8 / 9-16 */
+        WITH(AM_B_GLOBE, 25);
+        CHECK(am.omni == AM_OM_1_4 && !strcmp(am.msg, "OMNI 1-4"));
+        from = nsent;
+        KEY(0, 90);
+        for (i = from, n = 0; i < nsent; i++)
+            n |= (ST(i) & 0xF0u) == 0x90u && D1(i) == 48u ? 1 << (ST(i) & 15u) : 0;
+        CHECK(n == 0xF);
+        WITH(AM_B_GLOBE, 27);                           /* (another group while a key sounds: its notes ended first) */
+        CHECK(am.omni == AM_OM_9_12 && BALANCED(from));
+        KEY(0, 0);
+        from = nsent;
+        TAPK(3);
+        CHECK(BALANCED(from) && last_msg(0x90, &ch, 0, 0) && ch == 11);
+        /* the pads: channel n on / off in the group (pad 10: channel 10 off); outside the group: nothing, no note */
+        KEY(1, 90);
+        from = nsent;
+        ev(AM_EV_PAD, 9, 100);
+        ev(AM_EV_PAD, 9, 0);
+        CHECK(!((am.omask >> 9) & 1u) && !strcmp(am.msg, "CH 10 OFF") && BALANCED(from) == 0 && count_msg(0x80) >= 4);
+        KEY(1, 0);
+        from = nsent;
+        ev(AM_EV_PAD, 0, 100);
+        ev(AM_EV_PAD, 0, 0);
+        CHECK(nsent == from && ((am.omask >> 0) & 1u));
+        TAPK(3);
+        for (i = from, n = 0; i < nsent; i++)
+            n |= (ST(i) & 0xF0u) == 0x90u ? 1 << (ST(i) & 15u) : 0;
+        CHECK(n == ((1 << 8) | (1 << 10) | (1 << 11)) && BALANCED(from));
+        frame();
+#define PADRGB(p) ((uint32_t)AM_PAD_RGB[p][0] << 16 | (uint32_t)AM_PAD_RGB[p][1] << 8 | AM_PAD_RGB[p][2])
+        am.dirty |= AM_D_PADS;
+        frame();
+        CHECK(padled_rgb[0] == 0 && padled_rgb[8] == PADRGB(8) && padled_rgb[9] != PADRGB(9) && padled_rgb[9] != 0);
+#undef PADRGB
+        ev(AM_EV_PAD, 9, 100);
+        ev(AM_EV_PAD, 9, 0);
+        CHECK(((am.omask >> 9) & 1u) && !strcmp(am.msg, "CH 10 ON"));
+        /* the sustain pedal, mod wheel, pitch bend: every channel of the group (switched on); the pedal's release
+         * where it was pressed, whatever OMNI is by then */
+#define CHANS(st, d) do { n = 0; for (i = from; i < nsent; i++) \
+                         if ((ST(i) & 0xF0u) == (st) && ((st) == 0xE0u || D1(i) == (d))) n |= 1 << (ST(i) & 15u); } while (0)
+        ev(AM_EV_PAD, 10, 100);                         /* (channel 11 off) */
+        ev(AM_EV_PAD, 10, 0);
+        from = nsent;
+        ev(AM_EV_PEDAL, 0, 1);
+        CHANS(0xB0u, 64);
+        CHECK(n == ((1 << 8) | (1 << 9) | (1 << 11)));
+        from = nsent;
+        ev(AM_EV_MODW, 0, 70);
+        CHANS(0xB0u, 1);
+        CHECK(n == ((1 << 8) | (1 << 9) | (1 << 11)));
+        from = nsent;
+        ev(AM_EV_BEND, 0, 1000);
+        CHANS(0xE0u, 0);
+        CHECK(n == ((1 << 8) | (1 << 9) | (1 << 11)));
+        ev(AM_EV_BEND, 0, 0);
+        ev(AM_EV_MODW, 0, 0);
+        WITH(AM_B_GLOBE, 25);                           /* OMNI 1-4 while the pedal is down: it ended on 9-12 */
+        from = nsent;
+        ev(AM_EV_PEDAL, 0, 0);
+        CHANS(0xB0u, 64);
+        CHECK(n == 0 && am.pedal == 0);                 /* (am_notes_off at the group change sent its release) */
+        from = nsent;
+        ev(AM_EV_PEDAL, 0, 1);
+        ev(AM_EV_PEDAL, 0, 0);
+        CHANS(0xB0u, 64);
+        CHECK(n == 0x0F);
+        WITH(AM_B_GLOBE, 27);                           /* (back to 9-12 for what follows) */
+        nsent = 0;
+        ev(AM_EV_FADER, 1, 90);
+        CHECK(last_msg(0xB0, &ch, &d1, &d2) && ch == 9 && d1 == 7 && d2 == 90 && !strcmp(am.msg, "VOL CH 10 90"));
+        WITH(AM_B_GLOBE, 29);                           /* OMNI 1-8: faders ch 1-4, KNOB BANK: 5-8 */
+        CHECK(am.omni == AM_OM_1_8 && !strcmp(am.msg, "OMNI 1-8 FADERS 1-4"));
+        ev(AM_EV_FADER, 3, 20);
+        CHECK(last_msg(0xB0, &ch, &d1, &d2) && ch == 3 && d1 == 7 && d2 == 20);
+        press(AM_B_KNOB_BANK);
+        CHECK(am.opage == 1 && am.kbank == 0 && !strcmp(am.msg, "OMNI 1-8 FADERS 5-8"));
+        ev(AM_EV_FADER, 3, 40);
+        CHECK(last_msg(0xB0, &ch, &d1, &d2) && ch == 7 && d2 == 40);
+        from = nsent;
+        TAPK(0);
+        for (i = from, n = 0; i < nsent; i++)
+            n += (ST(i) & 0xF0u) == 0x90u;
+        CHECK(n == 8 && BALANCED(from));
+        WITH(AM_B_GLOBE, 30);                           /* 9-16 */
+        press(AM_B_KNOB_BANK);
+        ev(AM_EV_FADER, 0, 64);
+        CHECK(am.omni == AM_OM_9_16 && last_msg(0xB0, &ch, 0, 0) && ch == 12);
+        /* SPLIT: GLOBE + CHORD + a key: SINGLE (lower ch 1, upper ch 2); the key again: 4 CH (1-4 / 5-8); again: OFF.
+         * ARP / CHORD: the lower zone's; OMNI off; GLOBE + CHORD: no chord on / off, no page */
+#define SPLITK(k) do { ev(AM_EV_BTN, AM_B_GLOBE, 1); ev(AM_EV_BTN, AM_B_CHORD, 1); TAPK(k); run_ms(600); \
+                       ev(AM_EV_BTN, AM_B_CHORD, 0); ev(AM_EV_BTN, AM_B_GLOBE, 0); } while (0)
+        SPLITK(12);                                     /* (note 60: C4) */
+        CHECK(am.split == AM_SPL_SINGLE && am.spoint == 12 && am.omni == AM_OM_OFF && !(am.kx.on & AM_KXO_CHORD) &&
+              am.page == AM_PG_KNOBS && !strcmp(am.msg, "SPLIT C4 CH 1 / 2"));
+        TAPK(11);
+        CHECK(last_msg(0x90, &ch, &d1, 0) && ch == 0 && d1 == 59);
+        TAPK(12);
+        CHECK(last_msg(0x90, &ch, &d1, 0) && ch == 1 && d1 == 60);
+        from = nsent;                                   /* (SPLIT SINGLE: the pedal and wheels on both zones) */
+        ev(AM_EV_PEDAL, 0, 1);
+        ev(AM_EV_PEDAL, 0, 0);
+        CHANS(0xB0u, 64);
+        CHECK(n == 0x3);
+        from = nsent;
+        ev(AM_EV_BEND, 0, -500);
+        ev(AM_EV_BEND, 0, 0);
+        CHANS(0xE0u, 0);
+        CHECK(n == 0x3);
+        {
+            am_kx_t x = am.kx;
+            x.on = AM_KXO_ARP;
+            am_kx_set(&x);
+            nsent = 0;
+            KEY(20, 100);                               /* the upper zone: plain, at once */
+            CHECK(last_msg(0x90, &ch, &d1, 0) && ch == 1 && d1 == 68 && am.apool_n == 0);
+            KEY(2, 100);                                /* the lower zone: the arp's */
+            CHECK(am.apool_n == 1);
+            run_ms(10);
+            CHECK(last_msg(0x90, &ch, &d1, 0) && ch == 0 && d1 == 50);
+            KEY(2, 0);
+            KEY(20, 0);
+            run_ms(300);
+            x.on = 0;
+            am_kx_set(&x);
+        }
+        SPLITK(12);
+        CHECK(am.split == AM_SPL_4CH && !strcmp(am.msg, "SPLIT C4 CH 1-4 / 5-8"));
+        from = nsent;
+        TAPK(0);
+        for (i = from, n = 0; i < nsent; i++)
+            n |= (ST(i) & 0xF0u) == 0x90u ? 1 << (ST(i) & 15u) : 0;
+        CHECK(n == 0x0F && BALANCED(from));
+        ev(AM_EV_PAD, 5, 100);                          /* (pad 6: channel 6 off) */
+        ev(AM_EV_PAD, 5, 0);
+        from = nsent;
+        TAPK(30);
+        for (i = from, n = 0; i < nsent; i++)
+            n |= (ST(i) & 0xF0u) == 0x90u ? 1 << (ST(i) & 15u) : 0;
+        CHECK(n == 0xD0 && BALANCED(from));
+        press(AM_B_KNOB_BANK);
+        ev(AM_EV_FADER, 0, 33);
+        CHECK(am.opage == 1 && last_msg(0xB0, &ch, &d1, &d2) && ch == 4 && d1 == 7 && d2 == 33);
+        CHECK(am.bn_ms && !strcmp(am.bn_t, "SPLIT") && !strcmp(am.bn_v, "FADERS 5-8"));
+        redraw();
+        dump("mode_takeover_split");
+        run_ms(600);
+        SPLITK(20);                                     /* another key: moved, 4 CH kept */
+        CHECK(am.split == AM_SPL_4CH && am.spoint == 20);
+        SPLITK(20);
+        CHECK(am.split == AM_SPL_OFF && !strcmp(am.msg, "SPLIT OFF"));
+        SPLITK(12);
+        WITH(AM_B_GLOBE, 30);                           /* OMNI 9-16: SPLIT off */
+        CHECK(am.split == AM_SPL_OFF && am.omni == AM_OM_9_16);
+        SPLITK(12);                                     /* .. and SPLIT: OMNI off */
+        CHECK(am.split == AM_SPL_SINGLE && am.omni == AM_OM_OFF);
+        am_save_now();
+        CHECK(am_st.cur.split == AM_SPL_SINGLE && am_st.cur.spoint == 12 && am_st.cur.omni == AM_OM_OFF);
+        WITH(AM_B_GLOBE, 30);
+        run_ms(600);
+#undef SPLITK
+#undef CHANS
+        /* saved: KEYS CH FROM, swing, OMNI; a v12 record read with them off */
+        am.kchm = AM_KCHM_HOST;
+        am_save_now();
+        CHECK(am_st.cur.ver == 13u && am_st.cur.kchm == AM_KCHM_HOST && am_st.cur.swing == 20 && am_st.cur.omni == AM_OM_9_16);
+        boot();
+        CHECK(am.kchm == AM_KCHM_HOST && am.swing == 20 && am.omni == AM_OM_9_16 && am.opage == 0);
+        {
+            am_rec_t a = am_st.cur, b;
+            a.ver = 12u;
+            a.kchm = a.swing = a.omni = 0x55;           /* (v12: reserved bytes) */
+            a.crc = am_crc32(&a, AM_ST_REC - 4u);
+            CHECK(am_rec_v45_valid(&a, 12u) && !am_rec_valid(&a));
+            am_rec_migrate_v45(&b, &a);
+            CHECK(b.ver == 13u && b.kchm == AM_KCHM_SMK && b.swing == 0 && b.omni == AM_OM_OFF && b.split == AM_SPL_OFF &&
+                  b.spoint == 0);
+        }
+        am_pers_set(AM_P_DUMB);
+        WITH(AM_B_GLOBE, 24);                           /* OMNI OFF */
+        CHECK(am.omni == AM_OM_OFF && !strcmp(am.msg, "OMNI OFF"));
+        am.kchm = AM_KCHM_SMK;
+        am.swing = 0;
+        am_save_now();
+#undef BALANCED
+#undef D1
+#undef ST
+#undef HOLD
+#undef WITH
+#undef TAPK
+#undef KEY
+    }
+
+    /* ===== v13: the GLOBAL tabs (MODES, ZONES, CALIBRATE), OMNI's velocity zones, the wheels' calibration, DAW PEDAL's
+     * Mackie buttons, the PATCH pages' pedal, the editor link (MODES / MODES_UP) ===== */
+    {
+#define KEY(k, v) ev(AM_EV_KEY, (k), (v))
+#define ST(i) ((sent[i] >> 8) & 0xFFu)
+#define D1(i) ((sent[i] >> 16) & 0x7Fu)
+#define D2(i) ((sent[i] >> 24) & 0x7Fu)
+        uint8_t r[AM_GROWS_MAX], m[AM_VH_N], mo[AM_MODES_N];
+        char l[24], v[24];
+        int ch, d1, d2, n, c;
+        int32_t bb, mw;
+        uint32_t i, from, chans;
+        boot();
+        am_pers_set(AM_P_DUMB);
+        am_page_to(AM_PG_KNOBS);
+        am.oct = 0;
+        fm1_ms += 1000;
+        memset(&am_tt.x, 0, sizeof am_tt.x);
+        am.omni = AM_OM_OFF;
+        am.split = AM_SPL_OFF;
+        am.kb.vc[0][0] = AM_VC_LINEAR;
+        am.spoint = 0;                                  /* (the record keeps an earlier section's split key) */
+        /* the tabs: OCT- / OCT+ on the GLOBAL page (the octave untouched); the header names the tab */
+        press(AM_B_GLOBE);
+        CHECK(am.page == AM_PG_GLOBAL && am.gtab == AM_GT_SET && am_grows(r) == 39);
+        press(AM_B_OCT_UP);
+        am_pers_title(l, sizeof l);
+        CHECK(am.gtab == AM_GT_MODES && am.oct == 0 && am_grows(r) == 8 && r[0] == (AM_GR_OMNI << 2) && !strcmp(l, "MODES"));
+        redraw();
+        dump("global_modes");
+        am.grow = 0;
+        am_glob_turn(1);
+        CHECK(am.omni == AM_OM_1_4);
+        am.grow = 1;
+        am_glob_turn(1);
+        CHECK(am.split == AM_SPL_SINGLE && am.omni == AM_OM_OFF);
+        am.grow = 2;
+        am_glob_turn(1);
+        am_grow_text(r[2], l, v, sizeof l);
+        CHECK(am.spoint == 1 && !strcmp(l, "SPLIT KEY") && !strcmp(v, "C#3"));
+        am.grow = 1;
+        am_glob_turn(-1);
+        CHECK(am.split == AM_SPL_OFF);
+        am.grow = 5;
+        am_glob_turn(1);
+        am_grow_text(r[5], l, v, sizeof l);
+        CHECK(am.swing == 1 && !strcmp(v, "51%"));
+        /* ZONES: OMNI's channels, each on / velocity LOW, HIGH / RESCALE */
+        press(AM_B_OCT_UP);
+        CHECK(am.gtab == AM_GT_ZONES && am_grows(r) == 2 && r[1] == (AM_GR_ZNONE << 2));
+        am.grow = 0;
+        am_glob_turn(1);                                /* OMNI 1-4 */
+        CHECK(am.omni == AM_OM_1_4 && am_grows(r) == 17 && r[2] == ((AM_GR_Z0 + AM_ZF_LO * 4u) << 2 | 0u));
+        am_grow_text(r[3], l, v, sizeof l);
+        CHECK(!strcmp(l, "CH 1 VEL HIGH") && !strcmp(v, "127"));
+        am.grow = 3;
+        for (i = 0; i < 63u; i++) am_glob_turn(-1);     /* ch 1: 1..64 */
+        am.grow = 6;
+        for (i = 0; i < 64u; i++) am_glob_turn(1);      /* ch 2: 65..127, stretched */
+        am.grow = 8;
+        am_glob_turn(1);
+        am_grow_text(r[6], l, v, sizeof l);
+        CHECK(am_tt.x.ztop[0] == 63 && am_tt.x.zlo[1] == 64 && (am_tt.x.zsc & 2u) && !strcmp(l, "CH 2 VEL LOW") &&
+              !strcmp(v, "65") && amm.tt_ms);
+        am.grow = 2;                                    /* (a LOW above HIGH: not past it) */
+        for (i = 0; i < 80u; i++) am_glob_turn(1);
+        CHECK(am_tt.x.zlo[0] == 63 && am_tt.x.ztop[0] == 63);
+        for (i = 0; i < 63u; i++) am_glob_turn(-1);
+        CHECK(am_tt.x.zlo[0] == 0);
+        am_grow_fix();
+        run_ms(510);                                    /* (the takeover gone) */
+        redraw();
+        dump("global_zones");
+        am_page_to(AM_PG_KNOBS);
+        from = nsent;
+        KEY(0, 40);                                     /* soft: ch 1, 3, 4 (ch 2 starts at 65) */
+        for (i = from, chans = 0; i < nsent; i++)
+            if ((ST(i) & 0xF0u) == 0x90u) chans |= 1u << (ST(i) & 15u);
+        CHECK(chans == 0xDu);
+        KEY(0, 0);
+        CHECK(bal_ok(from));
+        from = nsent;
+        KEY(0, 100);                                    /* hard: ch 2 (stretched: 1 + 35 * 126 / 62 = 72), 3, 4 */
+        for (i = from, chans = 0, c = -1; i < nsent; i++)
+            if ((ST(i) & 0xF0u) == 0x90u) {
+                chans |= 1u << (ST(i) & 15u);
+                if ((ST(i) & 15u) == 1u) c = (int)D2(i);
+            }
+        CHECK(chans == 0xEu && c == 72);
+        KEY(0, 0);
+        CHECK(bal_ok(from));
+        run_ms(1100);                                   /* (kept with the titles 1 s later) */
+        memset(&am_tt.x, 0x00, sizeof am_tt.x);
+        am_titles_load();
+        CHECK(am_tt.x.ztop[0] == 63 && am_tt.x.zlo[1] == 64 && (am_tt.x.zsc & 2u));
+        /* CALIBRATE: SEQ REC measures (the wheels at rest: the centres), they move fully, SEQ REC keeps; nothing sent
+         * meanwhile; turned left: AUTOMATIC again */
+        press(AM_B_GLOBE);
+        CHECK(am.page == AM_PG_GLOBAL && am.gtab == AM_GT_ZONES);
+        press(AM_B_OCT_UP);
+        CHECK(am.gtab == AM_GT_CAL && am_grows(r) == 5 && r[0] == (AM_GR_WCAL << 2) && r[3] == (AM_GR_KCURVE << 2));
+        fm1_in.wheel[0] = 512;
+        fm1_in.wheel[1] = 300;
+        am.grow = 0;
+        press(AM_B_SEQ_REC);
+        CHECK(am.wcap == 1 && !am.gcurve);
+        nsent = 0;
+        ev(AM_EV_BEND, 0, 3000);
+        ev(AM_EV_MODW, 0, 90);
+        CHECK(nsent == 0);
+        fm1_in.wheel[0] = 100; run_ms(10);
+        fm1_in.wheel[0] = 900; run_ms(10);
+        fm1_in.wheel[0] = 512; fm1_in.wheel[1] = 900; run_ms(10);
+        fm1_in.wheel[1] = 300; run_ms(10);
+        am_grow_text(r[1], l, v, sizeof l);
+        CHECK(!strcmp(v, "512 / 300"));
+        run_ms(510);
+        redraw();
+        dump("global_calibrate");
+        press(AM_B_SEQ_REC);
+        CHECK(am.wcap == 0 && am_tt.x.wcal == (AM_WC_BEND | AM_WC_MOD) && am_tt.x.blo == 100 && am_tt.x.bmid == 512 &&
+              am_tt.x.bhi == 900 && am_tt.x.mrest == 300 && am_tt.x.mmax == 900 && !strcmp(am.msg, "WHEELS CALIBRATED"));
+        bb = mw = -1;
+        CHECK(am_wcal_map(512, 300, &bb, &mw) == 3u && bb == 0 && mw == 0);
+        CHECK(am_wcal_map(900, 900, &bb, &mw) == 3u && bb == 8191 && mw == 127);
+        CHECK(am_wcal_map(100, 600, &bb, &mw) == 3u && bb == -8192 && mw == 63);
+        CHECK(am_wcal_map(515, 300, &bb, &mw) == 3u && bb == 0);   /* (the dead band) */
+        am.grow = 2;
+        am_glob_turn(1);
+        am_glob_turn(1);
+        CHECK(am_tt.x.wdead == AM_XT_DEAD + 2u);
+        am.grow = 0;                                    /* a wheel barely moved: left as it was */
+        press(AM_B_SEQ_REC);
+        fm1_in.wheel[0] = 530; run_ms(10);
+        press(AM_B_SEQ_REC);
+        CHECK(am_tt.x.blo == 100 && !strcmp(am.msg, "WHEELS NOT MOVED"));
+        am_glob_turn(-1);
+        CHECK(am_tt.x.wcal == 0 && am_wcal_map(900, 900, &bb, &mw) == 0u);
+        press(AM_B_SEQ_REC);                            /* (measuring, then the tab left: dropped) */
+        press(AM_B_OCT_UP);
+        CHECK(am.gtab == AM_GT_SET && am.wcap == 0);
+        press(AM_B_OCT_DN);
+        CHECK(am.gtab == AM_GT_CAL);
+        press(AM_B_GLOBE);
+        CHECK(am.page == AM_PG_KNOBS);
+        /* DAW PEDAL: any Mackie button; TAP a press of it, MOMENTARY held while the pedal is */
+        am_pers_set(AM_P_MCU);
+        am_mk.proto = AM_MK_MCU;
+        am.dped = (uint8_t)(AM_DP_N + AM_MKF_MARKER);
+        am.dpmode = AM_DPM_TAP;
+        nsent = 0;
+        ev(AM_EV_PEDAL, 0, 1);
+        ev(AM_EV_PEDAL, 0, 0);
+        CHECK(nsent == 2 && ((sent[0] >> 16) & 127u) == AM_MK_FN[AM_MKF_MARKER].note && D2(0) == 127u && D2(1) == 0u);
+        am.dped = (uint8_t)(AM_DP_N + AM_MKF_SCRUB);
+        am.dpmode = AM_DPM_MOMENT;
+        nsent = 0;
+        ev(AM_EV_PEDAL, 0, 1);
+        CHECK(nsent == 1 && D1(0) == AM_MK_FN[AM_MKF_SCRUB].note && D2(0) == 127u && !strcmp(am.msg, "PEDAL SCRUB"));
+        ev(AM_EV_PEDAL, 0, 0);
+        CHECK(nsent == 2 && D2(1) == 0u);
+        am_grows(r);
+        am.dped = AM_DP_PLAYSTOP;
+        am.dpmode = AM_DPM_TAP;
+        am_pers_set(AM_P_DUMB);
+        /* the PATCH pages' pedal: a page's slot (helper link: first 16, n 1); on that page the pedal does it, not CC 64;
+         * a page without one, or another page: CC 64 */
+        am_vq_r = am_vq_w;
+        memset(m, 0, sizeof m);
+        m[0] = AM_VH_PP_PADS;
+        m[2] = 0;
+        m[3] = 16;
+        m[4] = 1;
+        m[5] = AM_PK_CC;
+        m[7] = 20;
+        m[8] = 127;
+        am_pp_vh_in(m);
+        CHECK(am_pp_ped(0)->t == AM_PK_CC && am_pp_ped(0)->a == 20 && (apt.up_ped & 1u) && amm.tt_ms);
+        m[5] = AM_PK_N;                                 /* (not valid: refused, the slot kept) */
+        n = (int)apt.refused;
+        am_pp_vh_in(m);
+        CHECK(apt.refused == (uint32_t)n + 1u && am_pp_ped(0)->t == AM_PK_CC);
+        am_page_to(AM_PG_PATCH);
+        apt.page = 0;
+        nsent = 0;
+        ev(AM_EV_PEDAL, 0, 1);
+        CHECK(last_msg(0xB0, &ch, &d1, &d2) && d1 == 20 && d2 == 127 && !strncmp(apt.last, "PEDAL  CC", 9));
+        ev(AM_EV_PEDAL, 0, 0);
+        CHECK(last_msg(0xB0, &ch, &d1, &d2) && d1 == 20 && d2 == 0 && am.pedal == 0);
+        apt.page = 1;
+        ev(AM_EV_PEDAL, 0, 1);
+        CHECK(last_msg(0xB0, &ch, &d1, &d2) && d1 == 64 && d2 == 127);
+        ev(AM_EV_PEDAL, 0, 0);
+        am_page_to(AM_PG_KNOBS);
+        apt.page = 0;
+        ev(AM_EV_PEDAL, 0, 1);
+        CHECK(last_msg(0xB0, &ch, &d1, &d2) && d1 == 64 && d2 == 127);
+        ev(AM_EV_PEDAL, 0, 0);
+        for (i = 0; i < 300u && apt.up_ped; i++) {      /* (up as first 16, n 1) */
+            fm1_ms++;
+            amm.linked = 1;
+            amm.link_ms = fm1_ms;
+            am_pers_poll();
+        }
+        for (i = 0, n = 0; i < am_vq_w - am_vq_r; i++) {
+            const uint8_t *q = am_vq[(am_vq_r + i) % AM_VQ];
+            if (q[0] == AM_VH_PP_PADS_UP && q[3] == 16 && q[4] == 1 && q[5] == AM_PK_CC && q[7] == 20)
+                n++;
+        }
+        CHECK(n == 1);
+        /* the editor link: MODES_UP as the SMK has it; MODES sets all or nothing */
+        am_modes_pack(mo);
+        CHECK(mo[0] == 1 && mo[1] == AM_OM_1_4 && mo[4] == 1 && mo[26] == 63 && mo[11] == 64 && mo[42] == 2);
+        memset(m, 0, sizeof m);
+        m[0] = AM_VH_MODES;
+        memcpy(m + 2, mo, AM_MODES_N);
+        m[2 + 1] = AM_OM_5_8;
+        m[2 + 10 + 4] = 10;                             /* ch 5: 11..127 */
+        am_modes_in(m);
+        CHECK(am.omni == AM_OM_5_8 && am_tt.x.zlo[4] == 10 && amm.modes_up);
+        m[2 + 2] = AM_SPL_SINGLE;                       /* (OMNI and SPLIT both: refused) */
+        am_modes_in(m);
+        CHECK(am.omni == AM_OM_5_8 && am.split == AM_SPL_OFF);
+        m[2 + 2] = 0;
+        m[2 + 10 + 4] = 100;                            /* (LOW above HIGH: refused) */
+        m[2 + 26 + 4] = 100;
+        am_modes_in(m);
+        CHECK(am_tt.x.zlo[4] == 10);
+        am_tt.x.wcal = 3;
+        m[2 + 10 + 4] = 10;
+        m[2 + 26 + 4] = 0;
+        m[2 + 6] = AM_WC_MOD;                           /* (the editor: bend back to AUTOMATIC) */
+        am_modes_in(m);
+        CHECK(am_tt.x.wcal == AM_WC_MOD);
+        /* (left as found) */
+        am_omni_set(AM_OM_OFF);
+        memset(&am_tt.x, 0, sizeof am_tt.x);
+        am_titles_save();
+        am.swing = 0;
+        run_ms(600);
+#undef D2
+#undef D1
+#undef ST
+#undef KEY
     }
 
     printf("%d checks, %d failed\n", checks, fails);

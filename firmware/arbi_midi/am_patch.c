@@ -159,6 +159,8 @@ static struct {
     uint16_t up_st;                                     /* the next slot title to send; 0xFFFF none */
     uint8_t up_info;
     uint32_t sets, refused, runs_app;
+    uint8_t ped_dn, ped_pg;                             /* (v13) the pedal held as a PATCH slot, on that page */
+    uint16_t ped_latch, up_ped;                         /* .. TOGGLE pedals on (bit per page); pedals to send up */
 } apt;
 static void am_pp_kd_end(void);
 static union {
@@ -770,7 +772,11 @@ static void am_pp_fired(uint32_t p, const am_ppad_t *q)   /* the footer: "P5 COP
     char t[AM_PP_TN + 1], d[16];
     str_cpy(apt.last, "P", sizeof apt.last);
     fmt_int(apt.last + 1, (int32_t)p + 1);
-    am_pp_title(apt.page, p, t);
+    if (p == AM_PP_PADS)                                /* (v13: the pedal; no title) */
+        str_cpy(apt.last, "PEDAL", sizeof apt.last);
+    t[0] = 0;
+    if (p < AM_PP_PADS)
+        am_pp_title(apt.page, p, t);
     if (t[0]) {
         str_cpy(apt.last + str_len(apt.last), " ", sizeof apt.last - str_len(apt.last));
         str_cpy(apt.last + str_len(apt.last), t, sizeof apt.last - str_len(apt.last));
@@ -781,11 +787,15 @@ static void am_pp_fired(uint32_t p, const am_ppad_t *q)   /* the footer: "P5 COP
     apt.last_ms = fm1_ms | 1u;
     am.dirty |= AM_D_STRIP | AM_D_FOOT;
 }
+/* (v13) the sustain pedal on the PATCH pages: each page's own slot (am_tt.x.ped, kept with the titles), as a pad: the
+ * slot AM_PP_PED on the helper link (AM_VH_PP_PADS first 16, n 1) */
+#define AM_PP_PED AM_PP_PADS
+static am_ppad_t *am_pp_ped(uint32_t pg) { return (am_ppad_t *)(void *)am_tt.x.ped[pg % AM_PP_PAGES]; }
+_Static_assert(sizeof(am_ppad_t) == AM_XT_PPAD, "a PATCH pedal is a pad slot");
+static void am_pp_do(const am_ppad_t *q, uint32_t pg, uint32_t p, uint32_t vel);
 static void am_pp_pad(uint32_t p, uint32_t vel)
 {
-    uint32_t pg = vel ? apt.page : apt.held_pg[p], on;
-    const am_ppad_t *q = &apt.pg[pg].pad[p];
-    uint32_t btn = q->t == AM_PK_CLICK ? 1u : q->t == AM_PK_RIGHT ? 2u : q->t == AM_PK_MIDDLE ? 4u : 0u;
+    uint32_t pg = vel ? apt.page : apt.held_pg[p];
     if (vel) {
         if ((apt.held >> p) & 1u)
             return;
@@ -798,14 +808,39 @@ static void am_pp_pad(uint32_t p, uint32_t vel)
             return;
         apt.held &= (uint16_t)~(1u << p);
     }
+    am_pp_do(&apt.pg[pg].pad[p], pg, p, vel);
+}
+/* the pedal down (1) / up (0) on a PATCH page: 1 = taken (the page's slot has an action; else CC 64 as anywhere) */
+static int am_pp_pedal(uint32_t on)
+{
+    uint32_t pg = on ? apt.page : apt.ped_pg;
+    if (on) {
+        if (am.page != AM_PG_PATCH || apt.ped_dn || !am_pp_ped(pg)->t)
+            return 0;
+        apt.ped_dn = 1;
+        apt.ped_pg = (uint8_t)pg;
+    } else {
+        if (!apt.ped_dn)
+            return 0;
+        apt.ped_dn = 0;
+    }
+    am_pp_do(am_pp_ped(pg), pg, AM_PP_PED, on ? 127u : 0u);
+    return 1;
+}
+/* a pad slot pressed (vel) / let go (0): page pg's pad p, or (p AM_PP_PED) its pedal */
+static void am_pp_do(const am_ppad_t *q, uint32_t pg, uint32_t p, uint32_t vel)
+{
+    uint32_t on, bit = p == AM_PP_PED ? 1u << pg : 1u << p;
+    uint16_t *latch = p == AM_PP_PED ? &apt.ped_latch : &apt.latch[pg];
+    uint32_t btn = q->t == AM_PK_CLICK ? 1u : q->t == AM_PK_RIGHT ? 2u : q->t == AM_PK_MIDDLE ? 4u : 0u;
     switch (q->t) {
     case AM_PK_CC:
     case AM_PK_NOTE:
         if (q->cp & AM_PC_TOGGLE) {                     /* TOGGLE: a press flips it, the release nothing */
             if (!vel)
                 break;
-            apt.latch[pg] ^= (uint16_t)(1u << p);
-            on = (apt.latch[pg] >> p) & 1u;
+            *latch ^= (uint16_t)bit;
+            on = (*latch & bit) != 0u;
         } else {
             on = vel != 0u;
         }
@@ -1198,6 +1233,7 @@ static void am_pp_vh_in(const uint8_t *m)
             apt.up_pads = ~(uint64_t)0;
             apt.up_knobs = 0xFFFFu;
             apt.up_seqs = ~(uint64_t)0;
+            apt.up_ped = 0xFFFFu;
         }
         if (m[2] & 2u)
             apt.up_st = 0;
@@ -1206,6 +1242,20 @@ static void am_pp_vh_in(const uint8_t *m)
     case AM_VH_PP_PADS: {                               /* page, first, n (1..4), n x 12 */
         uint32_t first = m[3];
         n = m[4] > 4u ? 4u : m[4];
+        if (first == AM_PP_PED) {                       /* (v13) the page's pedal: first 16, n 1 */
+            if (m[2] < AM_PP_PAGES && n == 1u && am_pp_pad_ok((const am_ppad_t *)(m + 5))) {
+                if (memcmp(am_pp_ped(pg), m + 5, AM_XT_PPAD)) {
+                    memcpy(am_pp_ped(pg), m + 5, AM_XT_PPAD);
+                    amm.tt_ms = fm1_ms | 1u;            /* (kept with the titles) */
+                }
+                apt.sets++;
+            } else {
+                apt.refused++;
+            }
+            if (m[2] < AM_PP_PAGES)
+                apt.up_ped |= (uint16_t)(1u << pg);
+            break;
+        }
         ok = m[2] < AM_PP_PAGES && first + n <= AM_PP_PADS && n;
         for (i = 0; i < n && ok; i++)
             ok = am_pp_pad_ok((const am_ppad_t *)(m + 5 + 12u * i));
@@ -1339,6 +1389,17 @@ static void am_pp_upload(void)
         memcpy(a + 3, &apt.pg[i / 4u].pad[(i % 4u) * 4u], 48);
         if (am_vh_send(AM_VH_PP_PADS_UP, a, 51))
             apt.up_pads &= ~((uint64_t)1u << i);
+        return;
+    }
+    if (apt.up_ped) {                                   /* (v13) a page's pedal: first 16, n 1 */
+        for (i = 0; i < 16u && !((apt.up_ped >> i) & 1u); i++)
+            ;
+        a[0] = (uint8_t)i;
+        a[1] = AM_PP_PED;
+        a[2] = 1;
+        memcpy(a + 3, am_pp_ped(i), AM_XT_PPAD);
+        if (am_vh_send(AM_VH_PP_PADS_UP, a, 3u + AM_XT_PPAD))
+            apt.up_ped &= (uint16_t)~(1u << i);
         return;
     }
     if (apt.up_knobs) {

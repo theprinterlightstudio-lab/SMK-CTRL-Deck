@@ -1036,6 +1036,14 @@ static void am_draw_pads(void)                          /* MIDI CTRL: dim, a pad
                 padled_set(p, 30, 30, 30);              /* (the pad picked, not set: a faint white) */
             else
                 padled_set(p, 0, 0, 0);
+        } else if (p < 16u && am_omni_eff()) {          /* OMNI / SPLIT 4 CH: the group's channels lit (on) / dim (off),
+                                                         * others dark */
+            if (!am_omni_in(p))
+                padled_set(p, 0, 0, 0);
+            else if ((am.omask >> p) & 1u)
+                padled_set(p, AM_PAD_RGB[p][0], AM_PAD_RGB[p][1], AM_PAD_RGB[p][2]);
+            else
+                padled_set(p, AM_PAD_RGB[p][0] / 10u, AM_PAD_RGB[p][1] / 10u, AM_PAD_RGB[p][2] / 10u);
         } else if (p < 16u && AM_KX_CHORD()) {   /* CHORD: the type and the feel latched lit */
             int on = p < 8u ? p == am.kx.feel
                             : am.kx.ctype != AM_CT_DIA && (p - 8u == (am.kx.ctype == AM_CT_MIN7 ? 1u : am.kx.ctype - 1u));
@@ -1408,10 +1416,43 @@ static void am_draw_vol(int all)
     am_vshown_ok = 1;
 }
 
+/* the mode takeover (am_show): the whole screen for AM_BANNER_MS, the mode's name over its value in a card */
+static void am_banner_paint(void)
+{
+    uint32_t f = str_len(am.bn_v) > 9u ? 2u : 3u;
+    cv_rrect(10, 34, 220, 172, 14, UX_HEAD, T_BG);
+    cv_rect(10, 100, 220, 2, UX_BANDLN);
+    am_big_text(18, 204, 50, 40, am.bn_t, 2, UX_NAME, UX_HEAD);
+    am_big_text(18, 204, 116, 76, am.bn_v[0] ? am.bn_v : am.bn_t, f, RGB(250, 250, 250), UX_HEAD);
+}
+static void am_draw_banner(void)
+{
+    cv_begin(240, 120, T_BG);
+    cv_oy = 0;
+    am_banner_paint();
+    cv_blit(0, 0);
+    cv_begin(240, 120, T_BG);
+    cv_oy = -120;
+    am_banner_paint();
+    cv_blit(0, 120);
+    cv_oy = 0;
+}
+
 static void am_ui_frame(void)
 {
     uint32_t d = am.dirty, act;
     am.dirty = 0;
+    if (am.bn_ms) {                                     /* the mode takeover: drawn once (again when it changes); the
+                                                         * page all again when it goes (am_pers_poll: AM_D_ALL) */
+        if (am.bn_new || (d & AM_D_BODY))
+            am_draw_banner();
+        am.bn_new = 0;
+        am_shown_ok = 0;
+        am_vshown_ok = 0;
+        if (d & AM_D_PADS)
+            am_draw_pads();
+        return;
+    }
     act = (fm1_ms - am_rx_ms < 120u && am_rx_count) << 1 | (fm1_ms - am_tx_ms < 120u && am_tx_count) |
           (usb.config ? 4u : 0u);
     if (am.pers == AM_P_DUMB && (am.page == AM_PG_MOUSE || am.page == AM_PG_PADS) && amm.vshow) {

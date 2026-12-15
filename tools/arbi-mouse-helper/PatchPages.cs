@@ -25,6 +25,7 @@ namespace ArbiMouseHelper
         public const byte SK_PAD = 5, SK_KNOB = 6, SK_PAGE = 7;    // SELECT_UP kinds
         public const byte SK_SHOWN = 8;                            // SELECT_UP 8 page sub: the page the SMK shows
         public const int PAGES = 16, PADS_N = 16, KNOBS_N = 8, SLOTS = 24, SEQS = 64, STEPS = 16, TN = 8;
+        public const int PED = 16;                                 // (v13) a page's sustain pedal: pad slot 16 (PADS first 16, n 1)
         // a pad's action (am_patch.c AM_PK_*)
         public const int PK_NONE = 0, PK_CC = 1, PK_NOTE = 2, PK_MOVE = 3, PK_CLICK = 4, PK_RIGHT = 5, PK_MIDDLE = 6,
                          PK_KEY = 7, PK_TEXT = 8, PK_APP = 9, PK_MULTI = 10, PK_DRAG = 11, PK_SYSEX = 12, PK_ACTION = 13,
@@ -348,7 +349,7 @@ namespace ArbiMouseHelper
     // the 16 pages: what each pad / knob does (in the editor's words), the page names; compiled to the SMK's bytes
     class PatchBook
     {
-        public PPad[,] Pad = new PPad[PP.PAGES, PP.PADS_N];
+        public PPad[,] Pad = new PPad[PP.PAGES, PP.PED + 1];      // (pad 16: the page's sustain pedal, v13)
         public PKnob[,] Knob = new PKnob[PP.PAGES, PP.KNOBS_N];
         public string[] PageName = new string[PP.PAGES];
         public string Path;
@@ -363,18 +364,18 @@ namespace ArbiMouseHelper
         {
             for (int p = 0; p < PP.PAGES; p++) {
                 PageName[p] = "";
-                for (int i = 0; i < PP.PADS_N; i++) Pad[p, i] = new PPad();
+                for (int i = 0; i <= PP.PED; i++) Pad[p, i] = new PPad();
                 for (int i = 0; i < PP.KNOBS_N; i++) Knob[p, i] = new PKnob();
             }
         }
         public PatchBook Clone()
         {
             PatchBook b = (PatchBook)MemberwiseClone();
-            b.Pad = new PPad[PP.PAGES, PP.PADS_N];
+            b.Pad = new PPad[PP.PAGES, PP.PED + 1];
             b.Knob = new PKnob[PP.PAGES, PP.KNOBS_N];
             b.PageName = (string[])PageName.Clone();
             for (int p = 0; p < PP.PAGES; p++) {
-                for (int i = 0; i < PP.PADS_N; i++) b.Pad[p, i] = Pad[p, i].Clone();
+                for (int i = 0; i <= PP.PED; i++) b.Pad[p, i] = Pad[p, i].Clone();
                 for (int i = 0; i < PP.KNOBS_N; i++) b.Knob[p, i] = Knob[p, i].Clone();
             }
             return b;
@@ -382,7 +383,7 @@ namespace ArbiMouseHelper
         public bool PageUsed(int p)
         {
             if (PageName[p].Length > 0) return true;
-            for (int i = 0; i < PP.PADS_N; i++) if (Pad[p, i].Used) return true;
+            for (int i = 0; i <= PP.PED; i++) if (Pad[p, i].Used) return true;
             for (int i = 0; i < PP.KNOBS_N; i++) if (Knob[p, i].Used) return true;
             return false;
         }
@@ -407,7 +408,7 @@ namespace ArbiMouseHelper
             b.AppendLine("; ARBI Mouse Helper: the SMK-37's PATCH pages (the master copy; the SMK gets it when it differs)");
             for (int p = 0; p < PP.PAGES; p++) {
                 if (PageName[p].Length > 0) b.AppendLine("N" + p + "=" + PP.B64(PageName[p]));
-                for (int i = 0; i < PP.PADS_N; i++) {
+                for (int i = 0; i <= PP.PED; i++) {                    // ("P3.16": page 4's pedal)
                     PPad d = Pad[p, i];
                     if (!d.Used) continue;
                     List<string> st = new List<string>();
@@ -457,7 +458,7 @@ namespace ArbiMouseHelper
                 string[] f = v.Split(',');
                 int[] n = new int[11];
                 for (int j = 0; j < 11 && j < f.Length; j++) int.TryParse(f[j], out n[j]);
-                if (k[0] == 'P' && i < PP.PADS_N && f.Length >= 15) {
+                if (k[0] == 'P' && i <= PP.PED && f.Length >= 15) {
                     PPad d = new PPad();
                     d.T = n[0]; d.Ch = n[1]; d.Port = n[2]; d.A = n[3]; d.B = n[4]; d.C = n[5]; d.Col = n[6]; d.X = n[7]; d.Y = n[8];
                     d.Toggle = n[9] != 0; d.AtPoint = n[10] != 0;
@@ -516,7 +517,7 @@ namespace ArbiMouseHelper
         // ---- the SMK's bytes ----
         public class Compiled
         {
-            public byte[][] Pads = new byte[PP.PAGES][];           // 16 x 12 a page
+            public byte[][] Pads = new byte[PP.PAGES][];           // 17 x 12 a page (the 17th: the pedal, v13)
             public byte[][] Knobs = new byte[PP.PAGES][];          // 8 x 7
             public byte[][] Pool = new byte[PP.SEQS][];            // 16 x 3
             public byte[] Titles = new byte[PP.PAGES * PP.SLOTS * PP.TN];
@@ -692,10 +693,11 @@ namespace ArbiMouseHelper
         {
             Compiled c = new Compiled();
             for (int p = 0; p < PP.PAGES; p++) {
-                c.Pads[p] = new byte[16 * 12];
+                c.Pads[p] = new byte[(PP.PED + 1) * 12];
                 c.Knobs[p] = new byte[8 * 7];
-                for (int i = 0; i < PP.PADS_N; i++) {
+                for (int i = 0; i <= PP.PED; i++) {
                     PPad d = Pad[p, i];
+                    string where = "page " + (p + 1) + (i == PP.PED ? " pedal" : " pad " + (i + 1));
                     byte[] o = new byte[12];
                     o[0] = (byte)Clamp(d.T, 0, PP.PK_LAST);
                     o[1] = Cp(d.Ch, d.Port, d.Toggle && (d.T == PP.PK_CC || d.T == PP.PK_NOTE), d.AtPoint);
@@ -721,7 +723,7 @@ namespace ArbiMouseHelper
                             r.Add(new byte[] { PP.SO_BTNDN, (byte)(d.T == PP.PK_RIGHT ? 2 : d.T == PP.PK_MIDDLE ? 4 : 1), 0 });
                         int s = Place(r, c);
                         if (s < 0) {
-                            c.Error = "Too many steps: the SMK keeps 64 x 16 (page " + (p + 1) + " pad " + (i + 1) + " left out).";
+                            c.Error = "Too many steps: the SMK keeps 64 x 16 (" + where + " left out).";
                             o[0] = 0;
                         } else {
                             o[1] |= 0x40;                          // (am_patch.c AM_PC_WIN)
@@ -730,7 +732,7 @@ namespace ArbiMouseHelper
                         break;
                     }
                     case PP.PK_ACTION: {
-                        int s = ActOf(c, actions, d.Plugin, d.Action, "page " + (p + 1) + " pad " + (i + 1));
+                        int s = ActOf(c, actions, d.Plugin, d.Action, where);
                         if (s < 0) o[0] = 0; else o[2] = (byte)s;
                         break;
                     }
@@ -740,7 +742,7 @@ namespace ArbiMouseHelper
                     case PP.PK_SYSEX: {
                         int s = Place(Raw(d, c), c);
                         if (s < 0) {
-                            c.Error = "Too many steps: the SMK keeps 64 x 16 (page " + (p + 1) + " pad " + (i + 1) + " left out).";
+                            c.Error = "Too many steps: the SMK keeps 64 x 16 (" + where + " left out).";
                             o[0] = 0;
                         } else
                             o[2] = (byte)s;
@@ -748,7 +750,7 @@ namespace ArbiMouseHelper
                     }
                     }
                     Array.Copy(o, 0, c.Pads[p], 12 * i, 12);
-                    Put(c.Titles, p * PP.SLOTS + i, d.Title);
+                    if (i < PP.PADS_N) Put(c.Titles, p * PP.SLOTS + i, d.Title);   // (the pedal: no title)
                 }
                 for (int i = 0; i < PP.KNOBS_N; i++) {
                     PKnob k = Knob[p, i];
@@ -797,7 +799,7 @@ namespace ArbiMouseHelper
         {
             Clear();
             for (int p = 0; p < PP.PAGES; p++) {
-                for (int i = 0; i < PP.PADS_N; i++) {
+                for (int i = 0; i <= PP.PED && 12 * i + 12 <= pads[p].Length; i++) {   // (and its pedal, v13)
                     byte[] o = new byte[12];
                     Array.Copy(pads[p], 12 * i, o, 0, 12);
                     PPad d = new PPad();
@@ -831,7 +833,7 @@ namespace ArbiMouseHelper
                             d.Steps.Clear();
                         }
                     }
-                    d.Title = Get(titles, p * PP.SLOTS + i);
+                    d.Title = i < PP.PADS_N ? Get(titles, p * PP.SLOTS + i) : "";
                     Pad[p, i] = d;
                 }
                 for (int i = 0; i < PP.KNOBS_N; i++) {
@@ -910,6 +912,8 @@ namespace ArbiMouseHelper
         public uint PPActCrc;                                      // (V2) the SMK's plugin action slots' CRC (PP_INFO_UP [8..11])
         byte[][] smkPads = new byte[PP.PAGES][], smkKnobs = new byte[PP.PAGES][], smkPool = new byte[PP.SEQS][];
         bool[] padBlk = new bool[64], knobPg = new bool[PP.PAGES], seqOk = new bool[PP.SEQS];
+        bool[] pedPg = new bool[PP.PAGES];                         // (v13) the SMK sent its page's pedal
+        public volatile bool PPedSeen;                             // .. this link: the SMK has the PATCH pedal (v13 firmware)
         byte[] smkTitles = new byte[PP.PAGES * PP.SLOTS * PP.TN];
         bool pushed;                                               // this link: the master copy compared and sent
         List<string> stepApps = new List<string>();
@@ -919,7 +923,7 @@ namespace ArbiMouseHelper
         void PatchInit()
         {
             PB = new PatchBook(P.Path == null ? null : Path.Combine(Path.GetDirectoryName(P.Path), "patch.ini"));
-            for (int p = 0; p < PP.PAGES; p++) { smkPads[p] = new byte[16 * 12]; smkKnobs[p] = new byte[56]; }
+            for (int p = 0; p < PP.PAGES; p++) { smkPads[p] = new byte[(PP.PED + 1) * 12]; smkKnobs[p] = new byte[56]; }
             for (int s = 0; s < PP.SEQS; s++) smkPool[s] = new byte[48];
             PatchBook.Compiled c0 = PB.Compile();
             stepApps = c0.StepApps;
@@ -930,7 +934,8 @@ namespace ArbiMouseHelper
             PPSeen = false;
             pushed = false;
             for (int i = 0; i < 64; i++) padBlk[i] = false;
-            for (int i = 0; i < PP.PAGES; i++) knobPg[i] = false;
+            for (int i = 0; i < PP.PAGES; i++) knobPg[i] = pedPg[i] = false;
+            PPedSeen = false;
             for (int i = 0; i < PP.SEQS; i++) seqOk[i] = false;
             Send(Proto.Msg(PP.GET, seq++, 1));                     // (every page and sequence; an older SMK: ignored)
         }
@@ -960,6 +965,17 @@ namespace ArbiMouseHelper
                         Array.Copy(c.Pads[p], 48 * b, a, 3, 48);
                         Send(Proto.Msg(PP.PADS, seq++, a));
                         n++;
+                    }
+                    if (PPedSeen) {                                // (v13) the page's pedal (an older SMK: none sent)
+                        bool ps = pedPg[p] && !all;
+                        for (int j = 0; j < 12 && ps; j++) ps = c.Pads[p][12 * PP.PED + j] == smkPads[p][12 * PP.PED + j];
+                        if (!ps) {
+                            byte[] a = new byte[3 + 12];
+                            a[0] = (byte)p; a[1] = (byte)PP.PED; a[2] = 1;
+                            Array.Copy(c.Pads[p], 12 * PP.PED, a, 3, 12);
+                            Send(Proto.Msg(PP.PADS, seq++, a));
+                            n++;
+                        }
                     }
                     bool ks = knobPg[p] && !all;
                     for (int j = 0; j < 56 && ks; j++) ks = c.Knobs[p][j] == smkKnobs[p][j];
@@ -1036,6 +1052,12 @@ namespace ArbiMouseHelper
             switch (m[0]) {
             case PP.PADS_UP: {
                 int p = m[2], f = m[3], n = Math.Min(4, (int)m[4]);
+                if (p < PP.PAGES && f == PP.PED && n == 1) {       // (v13) the page's pedal
+                    Array.Copy(m, 5, smkPads[p], 12 * PP.PED, 12);
+                    pedPg[p] = true;
+                    PPedSeen = true;
+                    break;
+                }
                 if (p >= PP.PAGES || f + n > 16 || f % 4 != 0) break;
                 Array.Copy(m, 5, smkPads[p], 12 * f, 12 * n);
                 padBlk[p * 4 + f / 4] = true;
@@ -1103,7 +1125,7 @@ namespace ArbiMouseHelper
         public string LastRun = "";
         void RunApp(int page, int pad, int idx)
         {
-            string app = page < PP.PAGES && pad < PP.PADS_N ? PB.Pad[page, pad].App : idx < stepApps.Count ? stepApps[idx] : "";
+            string app = page < PP.PAGES && pad <= PP.PED ? PB.Pad[page, pad].App : idx < stepApps.Count ? stepApps[idx] : "";
             LastRun = app;
             if (string.IsNullOrEmpty(app) || NoLaunch) return;
             try {

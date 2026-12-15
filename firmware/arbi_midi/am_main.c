@@ -87,12 +87,15 @@ static void am_ev(uint32_t kind, uint32_t id, int32_t val)
 /* the wheels (stock: mux C address 4 = pitch, 5 = mod), self-calibrating. COPIED from firmware/src/main.c
  * smk_wheels() (lines 186-232, ARBI MPE 1 SMK37 working tree 2026-12-10), without its ui_say messages: the
  * pitch wheel's rest is its centre (taken at power-on, followed slowly while it rests), each wheel's range grows
- * to what it has reached. Pitch: -8192..8191 with a dead band; mod: 0..127, up (lower raw) = more */
+ * to what it has reached. Pitch: -8192..8191 with a dead band; mod: 0..127, up (lower raw) = more.
+ * (v13) Calibrated on the GLOBAL page's CALIBRATE tab (am_tt.x.wcal): the bend's low / centre / high and the mod's
+ * rest / full as measured, the dead band as set; else the automatic way above */
 static void am_wheels(int32_t *bend, int32_t *modw)
 {
-    enum { DEAD = 8, SPAN0 = 80 };
+    enum { SPAN0 = 80 };
     static int32_t pc, plo, phi, mlo, mhi, rest, minit;
     int32_t p = fm1_in.wheel[0], m = fm1_in.wheel[1], d, b, mw, span;
+    int32_t DEAD = am_tt.x.wdead ? am_tt.x.wdead : (int32_t)AM_XT_DEAD;
     *bend = 0;
     *modw = 0;
     if (fm1_in.frames < 300u)                           /* (the readings settle) */
@@ -127,6 +130,7 @@ static void am_wheels(int32_t *bend, int32_t *modw)
         int32_t dn = m - mlo;                           /* higher raw = up */
         mw = (up > dn ? up : dn) * 127 / span;
     }
+    am_wcal_map(p, m, &b, &mw);                         /* (calibrated: as measured) */
     *bend = b;
     *modw = mw < 0 ? 0 : mw > 127 ? 127 : mw;
 }

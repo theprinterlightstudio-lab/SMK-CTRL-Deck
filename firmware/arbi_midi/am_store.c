@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /* ARBI MIDI: the settings record in the flash.
- *   Version 12 (1024 B, 1007 used): the knob and fader bank shown, the last program number; per knob (4 banks x 8)
+ *   Version 13 (1024 B, 1012 used): the knob and fader bank shown, the last program number; per knob (4 banks x 8)
  *   its CC, mode (ABSOLUTE / RELATIVE / CW-CCW), relative format, step (DYNAMIC / FIXED), CW and CCW CC number and
  *   value, title (8 characters) and card (v12); per fader (4 banks x 4) its CC and title; the Mouse Mode settings
  *   (curve, release time, scroll speed, Y inverted), pads (action, mode, assigned) and FX pages (per knob slot its
  *   behaviour, whether it has a position and in which mode; the page shown); the keybed, DAW FEEDBACK, PAD PORT and
- *   MCU / HUI (v9), the play buttons (v10), the ports and channels (v11), DAW PEDAL (v12).
- *   Older records are read and taken over as version 12 (am_rec_migrate_*: the new fields at their defaults; AM_ST_VER
- *   lists what each lacks); the next save writes v12: versions 11..4, 3 (256 B, stage 2b: modes per bank, given to
+ *   MCU / HUI (v9), the play buttons (v10), the ports and channels (v11), DAW PEDAL (v12), KEYS CH FROM, the arp's
+ *   swing, OMNI and SPLIT (v13).
+ *   Older records are read and taken over as version 13 (am_rec_migrate_*: the new fields at their defaults; AM_ST_VER
+ *   lists what each lacks); the next save writes v13: versions 12..4, 3 (256 B, stage 2b: modes per bank, given to
  *   each knob), 1 and 2 (128 B).
  *
  * Where: AM_ST_LO..AM_ST_HI = 0xF2000..0xF3FFF, two 4 KiB sectors at the top of the SMK-37 map's free window
@@ -32,7 +33,7 @@
 #define AM_ST_V3 256u                                   /* version 3: 256-byte records, 16 per sector */
 #define AM_ST_OLD 128u                                  /* versions 1, 2: 128-byte records, 32 per sector */
 #define AM_ST_MAGIC 0x3153414Du                         /* "MAS1" little-endian: ARBI MIDI settings */
-#define AM_ST_VER 12u                                   /* (11: every knob's card full; 10: one port per source, ch 1; 9: no play buttons; 8: no keybed; 7: no FX pages; 6: no pad modes; 5: no pads;
+#define AM_ST_VER 13u                                   /* (12: keys channel from the SMK, no swing; 11: every knob's card full; 10: one port per source, ch 1; 9: no play buttons; 8: no keybed; 7: no FX pages; 6: no pad modes; 5: no pads;
                                                          * 4: no mouse settings) */
 #define AM_KBANKS 4u
 #define AM_FBANKS 4u
@@ -46,6 +47,18 @@ enum { AM_KD_FULL, AM_KD_TITLE, AM_KD_KNOB, AM_KD_N };
 enum { AM_DP_OFF, AM_DP_PLAYSTOP, AM_DP_PLAY, AM_DP_STOP, AM_DP_REC, AM_DP_CYCLE, AM_DP_MARKER, AM_DP_CLICK, AM_DP_UNDO,
        AM_DP_SAVE, AM_DP_DROP, AM_DP_N };
 enum { AM_DPM_TAP, AM_DPM_MOMENT, AM_DPM_N };
+#define AM_DP_MKF 41u                                  /* (v13) DAW PEDAL past AM_DP_DROP: any Mackie button, AM_DP_N + its
+                                                         * function (am_proto_mcu.c AM_MKF_*: AM_MKF_N of them) */
+#define AM_DP_ALL (AM_DP_N + AM_DP_MKF)
+/* v13: KEYS CH FROM, who picks the keybed's MIDI channel: the SMK (GLOBE + keys 48-63 on the fly, the SCALE page, the
+ * GLOBAL page, the Deck) or the HOST (the SMK CTRL Deck alone; the SMK's own ways are refused) */
+enum { AM_KCHM_SMK, AM_KCHM_HOST, AM_KCHM_N };
+#define AM_SWING_MAX 25u                                /* the arp's swing: 0..25 = 50..75 % (the 2nd step of a pair late) */
+/* v13: OMNI (MIDI CTRL): off, or the channel group the keys play on all at once (faders 1-4: CC 7 VOLUME of 4 of them) */
+enum { AM_OM_OFF, AM_OM_1_4, AM_OM_5_8, AM_OM_9_12, AM_OM_13_16, AM_OM_1_8, AM_OM_9_16, AM_OM_N };
+/* v13: SPLIT (MIDI CTRL): off, or the keybed in two zones from a split key up: SINGLE lower ch 1 / upper ch 2, 4 CH
+ * lower ch 1-4 / upper ch 5-8 (each zone layered, as OMNI); OMNI and SPLIT exclude each other */
+enum { AM_SPL_OFF, AM_SPL_SINGLE, AM_SPL_4CH, AM_SPL_N };
 /* relative formats: signed bit (SMB "Relative (Scrub / Jog)", its default relative), binary offset (SMB "Relative
  * CC 63/64/65"), 2's complement (not in SMB: Cubase's other relative CC format) */
 enum { AM_RF_SB, AM_RF_BIN, AM_RF_2C, AM_RF_N };
@@ -73,7 +86,8 @@ enum { AM_CT_DIA, AM_CT_MAJ, AM_CT_MIN, AM_CT_DIM, AM_CT_AUG, AM_CT_SUS2, AM_CT_
        AM_CT_N };
 enum { AM_FL_BLOCK, AM_FL_UP, AM_FL_DOWN, AM_FL_UPSLOW, AM_FL_ALT, AM_FL_HARP, AM_FL_HUML, AM_FL_HUMH, AM_FL_N };
 enum { AM_VO_CLOSE, AM_VO_OPEN, AM_VO_DROP2, AM_VO_N };
-enum { AM_AR_UP, AM_AR_DOWN, AM_AR_UPDOWN, AM_AR_RANDOM, AM_AR_PLAYED, AM_AR_N };
+enum { AM_AR_UP, AM_AR_DOWN, AM_AR_UPDOWN, AM_AR_RANDOM, AM_AR_PLAYED, AM_AR_UPDNI, AM_AR_REPEAT, AM_AR_N };
+                                                        /* (UPDOWN: its ends once (EXCL); UPDNI: twice (INCL)) */
 enum { AM_RT_4, AM_RT_8, AM_RT_16, AM_RT_32, AM_RT_4T, AM_RT_8T, AM_RT_16T, AM_RT_32T, AM_RT_N };
 #define AM_KX_STRUM_MIN 5u                              /* ms between a strum's notes */
 #define AM_KX_STRUM_MAX 100u
@@ -144,7 +158,10 @@ typedef struct {
                                                          * the pads (knob_ch, fader_ch, kb.ch: the others') */
     uint8_t kdisp[AM_KBANKS][8];                        /* v12 (stage 2r): each knob's card, AM_KD_* */
     uint8_t dped, dpmode;                               /* v12 (stage 2s): DAW MODE's pedal, AM_DP_*, AM_DPM_* */
-    uint8_t reserved[AM_ST_REC - 113u - 96u - 128u - 384u - 4u - 19u - 66u - 128u - 2u - 4u - 1u - 16u - 12u - 32u - 2u];
+    uint8_t kchm, swing, omni;                          /* v13: KEYS CH FROM (AM_KCHM_*), the arp's swing (0..AM_SWING_MAX),
+                                                         * OMNI (AM_OM_*) */
+    uint8_t split, spoint;                              /* v13: SPLIT (AM_SPL_*), its key (0..36: the upper zone's lowest) */
+    uint8_t reserved[AM_ST_REC - 113u - 96u - 128u - 384u - 4u - 19u - 66u - 128u - 2u - 4u - 1u - 16u - 12u - 32u - 2u - 5u];
     uint32_t crc;                                       /* CRC-32 (IEEE) of every byte before it */
 } am_rec_t;
 _Static_assert(sizeof(am_rec_t) == AM_ST_REC, "am_rec_t is one 1024-byte slot");
@@ -353,7 +370,11 @@ static int am_rec_v45_valid(const am_rec_t *r, uint32_t ver)
                        !am_below(&r->knob_ch[0][0], sizeof r->knob_ch, 16u) ||
                        !am_below(&r->fader_ch[0][0], sizeof r->fader_ch, 16u)))
         return 0;
-    if (ver >= 12u && (!am_below(&r->kdisp[0][0], sizeof r->kdisp, AM_KD_N) || r->dped >= AM_DP_N || r->dpmode >= AM_DPM_N))
+    if (ver >= 12u && (!am_below(&r->kdisp[0][0], sizeof r->kdisp, AM_KD_N) || r->dped >= (ver >= 13u ? AM_DP_ALL : AM_DP_N) ||
+                       r->dpmode >= AM_DPM_N))
+        return 0;
+    if (ver >= 13u && (r->kchm >= AM_KCHM_N || r->swing > AM_SWING_MAX || r->omni >= AM_OM_N ||
+                       r->split >= AM_SPL_N || r->spoint >= AM_KB_KEYS || (r->split && r->omni)))
         return 0;
     return am_below(&r->kmode[0][0], sizeof r->kmode, AM_KM_N) && am_below(&r->kfmt[0][0], sizeof r->kfmt, AM_RF_N) &&
            am_below(&r->kfix[0][0], sizeof r->kfix, 2u) && am_cc_ok(&r->knob_cc[0][0], sizeof r->knob_cc) &&
@@ -396,6 +417,13 @@ static void am_rec_migrate_v45(am_rec_t *r, const am_rec_t *o)
 {
     *r = *o;
     memset(r->reserved, 0, sizeof r->reserved);
+    if (o->ver < 13u) {                                 /* (the keys' channel from the SMK, as before; no swing, OMNI off) */
+        r->kchm = AM_KCHM_SMK;
+        r->swing = 0;
+        r->omni = AM_OM_OFF;
+        r->split = AM_SPL_OFF;
+        r->spoint = 0;
+    }
     if (o->ver < 12u) {
         memset(r->kdisp, 0, sizeof r->kdisp);           /* (every knob's card full; DAW MODE's pedal PLAY / STOP, TAP) */
         r->dped = AM_DP_PLAYSTOP;
@@ -525,7 +553,8 @@ static void am_store_load(int flash_usable)
             if (am_rec_valid(&am_st_buf.n)) {
                 am_st.cur = am_st_buf.n;
                 am_st.slot = (int32_t)(rel / AM_ST_REC);
-            } else if (am_rec_v45_valid(&am_st_buf.n, 10u) || am_rec_v45_valid(&am_st_buf.n, 9u) || am_rec_v45_valid(&am_st_buf.n, 8u) || am_rec_v45_valid(&am_st_buf.n, 7u) ||
+            } else if (am_rec_v45_valid(&am_st_buf.n, 12u) || am_rec_v45_valid(&am_st_buf.n, 11u) ||
+                       am_rec_v45_valid(&am_st_buf.n, 10u) || am_rec_v45_valid(&am_st_buf.n, 9u) || am_rec_v45_valid(&am_st_buf.n, 8u) || am_rec_v45_valid(&am_st_buf.n, 7u) ||
                        am_rec_v45_valid(&am_st_buf.n, 6u) ||
                        am_rec_v45_valid(&am_st_buf.n, 5u) ||
                        am_rec_v45_valid(&am_st_buf.n, 4u)) {
@@ -620,11 +649,26 @@ static int am_store_save(const am_rec_t *want)
 #define AM_TT_PPAGES 16u                                /* (stage 2p) the PATCH pages' names: in the record's spare room
                                                          * (a record written before: 0 there, no names) */
 enum { AM_TK_FX, AM_TK_PAD, AM_TK_PAGE, AM_TK_PPAGE, AM_TK_N };      /* which titles (the helper link's AM_VH_TITLES kind) */
+/* (v13) the extras, in the titles record's spare room too (a record written before: 0s there, the defaults); saved
+ * with the titles, 1 s after a change: OMNI's velocity zones, the wheels' calibration, the PATCH pages' pedal */
+#define AM_XT_PPAD 12u                                  /* a PATCH pad slot (am_patch.c am_ppad_t) */
+#define AM_XT_DEAD 8u                                   /* the pitch wheel's dead band (raw) when not set */
+enum { AM_WC_BEND = 1, AM_WC_MOD = 2 };
+typedef struct {
+    uint8_t zlo[16], ztop[16];                          /* a channel's velocity window: 1 + zlo .. 127 - ztop (0, 0: all) */
+    uint16_t zsc;                                       /* .. bit per channel: the window stretched to 1..127 */
+    uint8_t wcal, wdead;                                /* AM_WC_*: calibrated (else automatic); the bend's dead band (0:
+                                                         * AM_XT_DEAD) */
+    uint16_t blo, bmid, bhi, mrest, mmax;               /* the raw readings (0..1023): bend low, centre, high; mod at rest,
+                                                         * at full */
+    uint8_t ped[16][AM_XT_PPAD];                        /* each PATCH page's sustain pedal (an am_ppad_t) */
+} am_xt_t;
 typedef struct {
     char fx[AM_TT_FX][AM_TT_N];                         /* slot = page * 8 + knob */
     char pad[AM_TT_PADS][AM_TT_N];
     char page[AM_TT_PAGES][AM_TT_N];
     char ppage[AM_TT_PPAGES][AM_TT_N];
+    am_xt_t x;                                          /* (v13) */
 } am_titles_t;
 typedef struct {
     uint32_t magic;

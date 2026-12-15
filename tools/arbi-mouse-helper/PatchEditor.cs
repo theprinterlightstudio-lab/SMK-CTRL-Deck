@@ -96,6 +96,8 @@ namespace ArbiMouseHelper
                            184, 470, 600, DIM, 8.5f, false);
             help.Height = 90;
             help.Visible = false;
+            ppedal = B(ppan, "SUSTAIN PEDAL", 392, 438, 392, 26, delegate { PSelect(0, PP.PED); });   // (v13)
+            ppedal.TextAlign = ContentAlignment.MiddleLeft;
             Button hb = B(ppan, "?  HOW PATCH PAGES WORK", 184, 438, 200, 26, null);
             hb.Click += delegate {
                 help.Visible = !help.Visible;
@@ -529,6 +531,16 @@ namespace ArbiMouseHelper
                 ppages[p].ForeColor = PW().PageUsed(p) || p == PPage ? TXT : DIM;
             }
         }
+        Button ppedal;                                             // (v13) the page's sustain pedal slot
+        int ppdoesH;
+        void PPedText()
+        {
+            if (ppedal == null) return;
+            PPad d = PW().Pad[PPage, PP.PED];
+            ppedal.Text = "SUSTAIN PEDAL:  " + (d.Used ? PP.PK_NAMES[Math.Min(d.T, PP.PK_NAMES.Length - 1)] : "CC 64 (not set)");
+            ppedal.BackColor = PSelKind == 0 && PSelIdx == PP.PED ? Color.FromArgb(150, 20, 26) : KEY;
+            ppedal.ForeColor = d.Used ? TXT : DIM;
+        }
         void PSmkText()
         {
             string s;
@@ -550,6 +562,7 @@ namespace ArbiMouseHelper
             PPagesText();
             ppname.Text = PW().PageName[PPage];
             pptop.Text = PTop();
+            PPedText();
             PSmkText();
             PRefillInsp();
             pgrid.Invalidate();
@@ -570,9 +583,13 @@ namespace ArbiMouseHelper
             }
             PPad d = pad ? PW().Pad[PPage, PSelIdx] : null;
             PKnob k = pad ? null : PW().Knob[PPage, PSelIdx];
-            pphead.Text = "PATCH " + (PPage + 1) + "  ·  " + (pad ? "PAD " + (PSelIdx + 1) : "KNOB " + (PSelIdx + 1));
-            ppdoes.Text = PDoes();
-            foreach (Control c in new Control[] { ltitle, ptitle, lcol, pcol, lact, pact }) c.Visible = true;
+            bool ped = pad && PSelIdx == PP.PED;                   // (v13) the page's sustain pedal
+            pphead.Text = "PATCH " + (PPage + 1) + "  ·  " + (ped ? "SUSTAIN PEDAL" : pad ? "PAD " + (PSelIdx + 1) : "KNOB " + (PSelIdx + 1));
+            ppdoes.Text = PDoes() + (ped ? (h.Online && h.PPSeen && !h.PPedSeen ? "\nThis SMK firmware has no PATCH pedal: flash v13."
+                                                                                 : "\nOn this page the jack's pedal does it (none set: CC 64 as anywhere).") : "");
+            if (ppdoesH == 0) ppdoesH = ppdoes.Height;
+            ppdoes.Height = ped ? 60 : ppdoesH;                    // (the pedal: two lines; no title row under it)
+            foreach (Control c in new Control[] { ltitle, ptitle, lcol, pcol, lact, pact }) c.Visible = !ped || (c != ltitle && c != ptitle && c != lcol && c != pcol);
             ptitle.Text = pad ? d.Title : k.Title;
             pcol.SelectedIndex = Math.Min(16, pad ? d.Col : k.Col);
             pact.Items.Clear();

@@ -614,6 +614,74 @@ CC 64 when the setting changes still sends its CC 64 release.
 - Settings record v12 (two bytes from the reserved area); a v11 record reads PLAY/STOP, TAP. Tests: 1067 checks.
 - (Deck fix with this stage: a GLOBAL_UP with [7] 2 or 3 no longer drops the ports and channels.)
 
+## v13: the stock shortcuts, KEYS CH FROM, OMNI, SPLIT, the mode takeover (MIDI CTRL)
+
+The SMK-37 stock firmware's shortcuts: a key pressed while GLOBE, ARP or SCALE is held sets something instead of
+playing. Keys are named by their printed note at OCT 0 (key 1 = 48 .. key 37 = 84; the octave, transpose and scale do
+not move them). The button's release then does nothing else (no GLOBAL page, no on / off, no page); another key while
+it is held does nothing; a key already sounding before the button ends as usual.
+
+| Held | Keys | Sets |
+| --- | --- | --- |
+| GLOBE | 48-63 | the keys' MIDI channel 1-16 (KEYS CH FROM SMK; HOST: refused, "CHANNEL SET BY HOST") |
+| GLOBE | 64-71 | SYNC PRESET 1-8: ARBI MIDI has no presets yet, the screen says so |
+| GLOBE | 72 / 73-78 | OMNI OFF / OMNI 1-4, 5-8, 9-12, 13-16, 1-8, 9-16 (an ARBI addition) |
+| GLOBE | 84 | RESET: every note ended, CC 64 0 + CC 123 on all 16 channels, both ports |
+| GLOBE + CHORD | any | SPLIT at that key (it and above: the upper zone); the same key again: SINGLE > 4 CH > OFF |
+| ARP | 48-54 | pattern UP, DOWN, UP DN IN (INCL: ends twice), UP DN (EXCL), RANDOM, PLAYED (ORDER), REPEAT (each note twice) |
+| ARP | 55 / 56 | OCTAVES +1 (4: back to 1) / LATCH on-off |
+| ARP | 57 / 58 | GATE +10 / -10 % |
+| ARP | 59 | TAP: two taps 250..1500 ms apart set the tempo (240..40 BPM) |
+| ARP | 60 / 61 | SWING +5 / -5 % (50..75 %: the 2nd step of each pair late; the ARP page's K7 too) |
+| ARP | 62 / 63 | BPM +1 / -1 |
+| ARP | 72-79 | RATE 1/4, 1/4T, 1/8, 1/8T, 1/16, 1/16T, 1/32, 1/32T |
+| SCALE | 72-83 | the ROOT C..B (a scale off: turned on, the one it had) |
+
+- **KEYS CH FROM** (GLOBAL page, last row; the Deck's KEYBED tab "CHANNEL FROM"): **SMK** (default: GLOBE + keys on
+  the fly, the SCALE page's K7, the GLOBAL KEYS CH row, the Deck) or **HOST** (the Deck alone; the SMK's own ways are
+  refused, K7 dim). Changing the channel ends the notes held on the channel they started on.
+- **OMNI** (for layering sounds): the keys (and the arp, chords, repeat), the sustain pedal, the mod wheel and pitch
+  bend play on every channel of the group at once (the pedal's release goes where its press went).
+  Faders 1-4 send CC 7 VOLUME on 4 of its channels; in OMNI 1-8 / 9-16 KNOB BANK flips the faders to the other 4
+  ("FADERS 5-8"). Pad n (top row 1-8, bottom row 9-16) switches channel n on / off in the group: lit on, dim off,
+  pads outside the group dark (the drum notes are off while OMNI is on). A group picked: every channel on again.
+- **SPLIT**: SINGLE: lower zone ch 1, upper ch 2. 4 CH: lower zone layered on ch 1-4, upper on ch 5-8; pads 1-8, the
+  faders and KNOB BANK work as in OMNI 1-8. ARP and CHORD play the lower zone only (the upper zone plays plain notes);
+  SCALE, transpose, curves and NOTE REPEAT apply to both; the pedal, mod wheel and bend go to both zones (SINGLE: ch 1
+  and 2; 4 CH: 1-8). OMNI and SPLIT turn each other off.
+- **The mode takeover**: each of these (and OMNI's pads) fills the screen with the mode's name and its value for
+  500 ms, then the page comes back whole; the footer says it too.
+- Link: KEYBED / KEYBED_UP part 0 gains byte 18 = 0x80 | KEYS CH FROM, part 3 byte 16 = 0x80 | the swing (an older
+  Deck's 0: left as it was; an older SMK ignores them).
+- Settings record v13 (5 bytes from the reserved area: KEYS CH FROM, swing, OMNI, SPLIT, its key; OMNI's channel
+  on / off pads are not saved). v12 and v11 records are read as before (v11 had been missing from the load path).
+  Tests: 1301 checks.
+
+### v13: the GLOBAL page's tabs, velocity zones, the wheels' calibration, DAW PEDAL, the PATCH pedal
+
+- **GLOBAL tabs** (OCT- / OCT+ while the GLOBAL page is open; the header names the tab): **SETTINGS** (the rows as
+  before), **MODES** (OMNI, SPLIT, SPLIT KEY, KEYS CH, KEYS CH FROM, ARP SWING, DAW PEDAL, DAW PEDAL MODE), **ZONES**
+  (OMNI; then per channel of the layers: PLAYS, VEL LOW, VEL HIGH, RESCALE), **CALIBRATE** (WHEEL CAL, the raw
+  readings live, BEND DEAD BAND, KEY CURVE, PAD CURVE: SEQ REC there opens the curve view, K1-K4 its 4 points).
+- **ZONES** (layering): a channel of OMNI's group (or SPLIT 4 CH's 1-8) plays a note only when its velocity is in
+  its window LOW..HIGH; RESCALE stretches LOW..HIGH to 1..127 there. A note-off goes only to the channels its note-on
+  went to. PLAYS is the same switch as that channel's pad.
+- **WHEEL CAL**: with both wheels at rest, SEQ REC (or a knob turned right) starts measuring: the bend's centre and
+  the mod's rest are what they read then; move the pitch wheel fully both ways, the mod wheel fully up and back;
+  SEQ REC keeps it (a wheel moved less than 20 steps: left as it was). Nothing is sent meanwhile; leaving the tab drops
+  it. Turned left: AUTOMATIC again (the stock way: the centre at power-on, the range as reached). The dead band
+  (1..40, 8) applies both ways.
+- **DAW PEDAL** (DAW MODE): after OFF .. DROP, any of the 41 Mackie buttons (MCU names; HUI's where they differ).
+  TAP: a press of it; MOMENTARY: held down while the pedal is.
+- **PATCH pedal**: each PATCH page has a sustain pedal slot (the Deck: PATCH PAGES, SUSTAIN PEDAL under the pads),
+  any pad action (MIDI CC / note, mouse, shortcut, key string, app, multi-action, SysEx, plugin action). On that
+  page the pedal does it; a page without one (or any other page): CC 64 as before.
+- Kept: OMNI, SPLIT, swing, KEYS CH FROM in the settings record (v13); the zones, the calibration and the 16 PATCH
+  pedals in the titles record's spare room (0xF0000; a record written before has 0s there: the defaults), saved 1 s
+  after a change.
+- Link: `AM_VH_MODES` (0x97) / `AM_VH_MODES_UP` (0x44), CTRL_GET bit 3 (am_hid.h); `AM_VH_PP_PADS` / `PADS_UP` first
+  16, n 1 for a page's pedal (an older Deck ignores it). The Deck: GLOBAL > MODES + ZONES and CALIBRATE (DeckModes.cs).
+
 ### The Deck's FX PAGES tab
 
 Arbi chose the earlier pad style for FX PAGES (8 knob keys on top, the 16 FX pages as coloured pads under them); the
@@ -669,7 +737,7 @@ The generic plugin action transport of `architecture.md` (5, 8), on the helper l
 
 ## Settings in the flash (`am_store.c`)
 
-- The record is 1024 B, version 12 (1007 B used, 17 reserved). It holds the knob and fader bank shown, the last
+- The record is 1024 B, version 13 (1012 B used, 12 reserved; v13: KEYS CH FROM, swing, OMNI, SPLIT). It holds the knob and fader bank shown, the last
   program, and per knob (4 × 8) its CC, mode, format, step, CW / CCW CC# and value, title and card (SHOW), and per
   fader (4 × 4) its CC and title, the Mouse Mode settings and pads, the FX pages (slots saved, WINDOW, behaviours,
   page, NEW FX MODE), the keybed (v9), DAW FEEDBACK, PAD PORT and MCU / HUI (v9), the play buttons (v10), the ports
@@ -683,7 +751,7 @@ The generic plugin action transport of `architecture.md` (5, 8), on the helper l
 - The record lives in 0xF2000..0xF3FFF, the top two sectors of the SMK map's free window. ARBI MPE uses only
   0xEB000..0xECFFF of that window, so both firmwares keep their own settings. Four records fit a sector; the two
   sectors take turns, with one erase per 4 saves.
-- Host test: `firmware/arbi_midi/test/run.sh`, run after `./build-arbi-midi.sh`. It covers 1136 checks and writes the screens
+- Host test: `firmware/arbi_midi/test/run.sh`, run after `./build-arbi-midi.sh`. It covers 1301 checks and writes the screens
   to `../arbi-midi/screens/`.
 ## Files
 

@@ -23,7 +23,7 @@ namespace ArbiMouseHelper
         public Func<bool> StartupOn;
 
         Panel gsmk, ghelp, gright;
-        Button[] gsec = new Button[2];
+        Button[] gsec = new Button[4];                            // SMK SETTINGS, HELPER, (v13) MODES + ZONES, CALIBRATE
         public int GSec;
         Label hStatus, hVer, hPads, hFx, hPend;
         CheckBox hClip, hFocus, hStart;
@@ -106,6 +106,7 @@ namespace ArbiMouseHelper
                 if (loading) return;
                 if (OnStartup != null) OnStartup(hStart.Checked);
             };
+            BuildModesSections();                                  // (v13: DeckModes.cs)
             ShowSec(0);
         }
         public void ShowSec(int s)
@@ -115,6 +116,14 @@ namespace ArbiMouseHelper
             gsmk.Visible = s == 0;
             ghelp.Visible = s == 1;
             gright.Visible = s == 0;
+            if (gmodes != null) gmodes.Visible = s == 2;
+            if (gcal != null) gcal.Visible = s == 3;
+            if (s >= 2) {
+                bool was = loading;
+                loading = true;
+                RefillModes();
+                loading = was;
+            }
             RefillHelperSec();
         }
         public void RefillHelperSec()

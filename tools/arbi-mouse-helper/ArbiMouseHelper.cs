@@ -1086,7 +1086,15 @@ namespace ArbiMouseHelper
         public bool HasPorts { get { return G.Length >= GN && G[7] >= 1; } }
         public bool KnobShow { get { return G.Length >= GN && G[7] >= 2; } }
         public bool DawPedal { get { return G.Length >= GN && G[7] >= 3; } }    // (stage 2s: DAW MODE's sustain pedal)
-        public static readonly string[] DPED = { "OFF (CC 64)", "PLAY / STOP", "PLAY", "STOP", "RECORD", "CYCLE", "MARKER", "CLICK", "UNDO", "SAVE", "DROP" };
+        public static readonly string[] DPED = {
+            "OFF (CC 64)", "PLAY / STOP", "PLAY", "STOP", "RECORD", "CYCLE", "MARKER", "CLICK", "UNDO", "SAVE", "DROP",
+            // (v13) then any Mackie button, in the firmware's order (am_proto_mcu.c AM_MKF_*)
+            "MCU BANK <", "MCU BANK >", "MCU CHAN <", "MCU CHAN >", "MCU REWIND", "MCU FAST FWD", "MCU STOP", "MCU PLAY",
+            "MCU RECORD", "MCU RETURN TO ZERO", "MCU OPTION", "MCU CYCLE", "MCU MARKER", "MCU UNDO", "MCU SAVE", "MCU CLICK",
+            "MCU TRACK", "MCU SEND", "MCU PAN", "MCU EQ", "MCU PLUG-IN", "MCU INSTRUMENT", "MCU FLIP", "MCU GLOBAL", "MCU ZOOM",
+            "MCU SCRUB", "MCU UP", "MCU DOWN", "MCU LEFT", "MCU RIGHT", "MCU NUDGE", "MCU DROP", "MCU REPLACE",
+            "MCU F1", "MCU F2", "MCU F3", "MCU F4", "MCU F5", "MCU F6", "MCU F7", "MCU F8" };
+        public const int DPED_FIXED = 11;                                    // (the first 11: the stage 2s list)
         public static readonly string[] DPMODE = { "TAP", "MOMENTARY" };    // (stage 2r: SHOW in [3] bits 1..2)
         public static int Ch(byte[] c) { return c[3] >> 4; }                 // (stage 2q) a control's channel 0..15
         public static int Step(byte[] c) { return c[3] & 1; }
@@ -1221,7 +1229,13 @@ namespace ArbiMouseHelper
         public static readonly string[] FEELS = { "BLOCK", "STRUM UP", "STRUM DOWN", "STRUM UP SLOW", "UP / DOWN ALT", "HARP ROLL",
                                                   "HUMANIZE LIGHT", "HUMANIZE HEAVY" };
         public static readonly string[] VOICINGS = { "CLOSE", "OPEN", "DROP 2" };
-        public static readonly string[] ARPS = { "UP", "DOWN", "UP DOWN", "RANDOM", "AS PLAYED" };
+        public static readonly string[] ARPS = { "UP", "DOWN", "UP DOWN", "RANDOM", "AS PLAYED", "UP DOWN INCL", "REPEAT" };
+        // (v13) who picks the keybed's channel (KEYBED part 0's byte 18, 0x80 | it): the SMK (GLOBE + keys 48-63 on the
+        // fly, its SCALE / GLOBAL pages, and this app) or the HOST (this app alone; the SMK refuses its own ways)
+        public const int CHM_SMK = 0, CHM_HOST = 1;
+        public static readonly string[] CHMODES = { "SMK (on the fly)", "HOST (this app)" };
+        public int ChMode;
+        public bool ChModeKnown;                                   // (the SMK sent it: firmware v13 or later)
         public static readonly string[] RATES = { "1/4", "1/8", "1/16", "1/32", "1/4T", "1/8T", "1/16T", "1/32T" };
         public byte[] X = XDefaults();
         public static byte[] XDefaults() { return new byte[] { 0, 0, 0, 0, 0, 25, 0, 2, 50, 1, 0, 120, 2, 50, 1 }; }
@@ -1255,6 +1269,8 @@ namespace ArbiMouseHelper
             c.X = (byte[])X.Clone();
             for (int k = 0; k < KEYS; k++) c.Ov[k] = (byte[])Ov[k].Clone();
             c.Known = Known;
+            c.ChMode = ChMode;
+            c.ChModeKnown = ChModeKnown;
             return c;
         }
         public int Root { get { return S[0]; } }
@@ -1262,7 +1278,7 @@ namespace ArbiMouseHelper
         public int Mode { get { return S[2]; } }
         public int Ch { get { return S[3]; } }
         public int Trans { get { return S[4] - 24; } }
-        public bool SameS(KeyBed o) { return MidiCtl.Same(S, o.S); }
+        public bool SameS(KeyBed o) { return MidiCtl.Same(S, o.S) && ChMode == o.ChMode; }
         public bool SameOv(KeyBed o, int blk)
         {
             for (int k = blk * BLK; k < Math.Min(KEYS, (blk + 1) * BLK); k++)
@@ -1375,6 +1391,8 @@ namespace ArbiMouseHelper
                         byte[] b = new byte[XN];
                         for (int i = 0; i < XN; i++) b[i] = Convert.ToByte(v.Substring(i * 2, 2), 16);
                         if (XValid(b)) X = b;
+                    } else if (k == "C" && (v == "0" || v == "1")) {
+                        ChMode = v == "1" ? CHM_HOST : CHM_SMK;
                     } else if (k == "O" && v.Length == KEYS * 6) {
                         for (int i = 0; i < KEYS * 3; i++) Ov[i / 3][i % 3] = Convert.ToByte(v.Substring(i * 2, 2), 16);
                     }
@@ -1393,6 +1411,7 @@ namespace ArbiMouseHelper
                 StringBuilder sh = new StringBuilder();
                 foreach (byte x in S) sh.Append(x.ToString("X2"));
                 b.AppendLine("S=" + sh + "    ; " + Label());
+                b.AppendLine("C=" + ChMode + "    ; the channel from: " + CHMODES[ChMode & 1]);
                 b.AppendLine("O=" + o);
                 StringBuilder xh = new StringBuilder();
                 foreach (byte x in X) xh.Append(x.ToString("X2"));
@@ -1455,8 +1474,9 @@ namespace ArbiMouseHelper
             lock (this) {
                 if (!Online) return false;
                 if (!k.SameS(K)) {
-                    byte[] a = new byte[1 + KeyBed.SN];
+                    byte[] a = new byte[2 + KeyBed.SN];
                     Array.Copy(k.S, 0, a, 1, KeyBed.SN);
+                    a[1 + KeyBed.SN] = (byte)(0x80 | (k.ChMode & 1));   // (v13: who picks the channel; an older SMK ignores it)
                     awaitS = (byte[])k.S.Clone();
                     Send(Proto.Msg(Proto.KEYBED, seq++, a));
                 }
@@ -1485,6 +1505,10 @@ namespace ArbiMouseHelper
                 awaitS = null;
                 if (KeyBed.Valid(sv)) K.S = sv;
                 K.Known = true;
+                if (m.Length > 3 + KeyBed.SN && (m[3 + KeyBed.SN] & 0x80) != 0 && (m[3 + KeyBed.SN] & 0x7F) <= KeyBed.CHM_HOST) {
+                    K.ChMode = m[3 + KeyBed.SN] & 0x7F;           // (v13) who picks the channel, as the SMK has it
+                    K.ChModeKnown = true;
+                }
             } else if (m[2] == 3) {                             // (stage 2o) the KEYS page
                 byte[] xv = new byte[KeyBed.XN];
                 Array.Copy(m, 3, xv, 0, KeyBed.XN);
@@ -1549,7 +1573,7 @@ namespace ArbiMouseHelper
         public void AskMidi()
         {
             lock (this)
-                if (link != null) Send(Proto.Msg(Proto.CTRL_GET, seq++, 7));
+                if (link != null) Send(Proto.Msg(Proto.CTRL_GET, seq++, 15));
         }
         public bool SendCtrls(Dictionary<int, byte[]> d)
         {
@@ -2328,6 +2352,9 @@ namespace ArbiMouseHelper
             case Proto.KEYBED_UP:
                 KeybedUp(m);
                 break;
+            case Modes.UP:                                 // (v13) MODES / ZONES / CALIBRATE (DeckModes.cs)
+                ModesUp(m);
+                break;
             case Proto.KEYS_UP:
                 KeysUp(m);
                 break;
@@ -2404,8 +2431,9 @@ namespace ArbiMouseHelper
                     syncedLink = false;
                     FlushSync();
                     MidiSeen = false;
+                    Md = null;                                 // (v13: MODES_UP again for this link)
                     awaiting.Clear();
-                    Send(Proto.Msg(Proto.CTRL_GET, seq++, 7));    // (stage 2j: the knobs, faders, globals; older: ignored)
+                    Send(Proto.Msg(Proto.CTRL_GET, seq++, 15));    // (stage 2j: the knobs, faders, globals; v13: + MODES)
                     PatchLinkUp();                             // (stage 2p: the PATCH pages as the SMK has them)
                     SendMap();
                     SendFxMap();
@@ -2843,7 +2871,8 @@ namespace ArbiMouseHelper
         public bool Dirty
         {
             get {
-                if (staged.Count > 0 || stagedCtl.Count > 0 || stagedGlob != null || stagedKb != null || ppDirty) return true;
+                if (staged.Count > 0 || stagedCtl.Count > 0 || stagedGlob != null || stagedKb != null || ppDirty || stagedMd != null)
+                    return true;
                 foreach (string s in pageNames) if (s != null) return true;
                 return false;
             }
@@ -3518,6 +3547,7 @@ namespace ArbiMouseHelper
                          "MOMENTARY: held on, let go off; OFF: CC 64 as in the other modes)" + (gk && !dp ? ": flash the stage 2s firmware." : ".") +
                          "\n\nSaved on the SMK with Save and send to SMK" +
                          (stagedGlob != null ? "  (● changed)." : ".");
+            RefillModes();                                     // (v13: MODES + ZONES, CALIBRATE: DeckModes.cs)
         }
 
         // ---- the KEYBED tab (stage 2k): scale, mode, channel, transpose; the 37 keys (click: its override); the curves ----
@@ -3525,7 +3555,7 @@ namespace ArbiMouseHelper
         Panel kpan, cpan;
         KeysBox kbox;
         CurveBox cbox;
-        ComboBox kroot, kscale, kmode, kotype, kocv, cpreset;
+        ComboBox kroot, kscale, kmode, kotype, kocv, cpreset, kchfrom;
         NumericUpDown kch, ktrans, konum, cfixed;
         Label klabel, kmodetip, kohead, koplays, knote, chead, cnote, xnote;
         ComboBox xchord, xtype, xfeel, xinv, xvoice, xarpon, xarp, xrate, xoct, xlatch, xrpton, xrrate;
@@ -3569,6 +3599,9 @@ namespace ArbiMouseHelper
             kch.Minimum = 1; kch.Maximum = 16;
             ktrans = N(kpan, 498, 74, 90);
             ktrans.Minimum = -24; ktrans.Maximum = 24;
+            L(kpan, "CHANNEL FROM", 596, 54, 168, DIM, 8.5f, true);    // (v13) the SMK on the fly, or this app alone
+            kchfrom = C(kpan, 596, 74, 168);
+            kchfrom.Items.AddRange(KeyBed.CHMODES);
             kmodetip = L(kpan, "", 16, 106, 740, DIM, 9f, false);
             EventHandler set = delegate {
                 if (loading) return;
@@ -3578,6 +3611,7 @@ namespace ArbiMouseHelper
                 k.S[2] = (byte)Math.Max(0, kmode.SelectedIndex);
                 k.S[3] = (byte)(kch.Value - 1);
                 k.S[4] = (byte)(ktrans.Value + 24);
+                k.ChMode = Math.Max(0, kchfrom.SelectedIndex);
                 KbEdited();
             };
             kroot.SelectedIndexChanged += set;
@@ -3585,6 +3619,7 @@ namespace ArbiMouseHelper
             kmode.SelectedIndexChanged += set;
             kch.ValueChanged += set;
             ktrans.ValueChanged += set;
+            kchfrom.SelectedIndexChanged += set;
 
             kbox = new KeysBox(this);
             kbox.SetBounds(16, 136, 748, 190);
@@ -3764,9 +3799,13 @@ namespace ArbiMouseHelper
             kmode.SelectedIndex = k.Mode % 3;
             kch.Value = k.Ch + 1;
             ktrans.Value = Math.Max(-24, Math.Min(24, k.Trans));
+            kchfrom.SelectedIndex = k.ChMode & 1;
+            kchfrom.Enabled = h.K.ChModeKnown || !h.K.Known;          // (an older SMK: it has no choice, always the SMK)
             kmode.Enabled = k.Scale != KeyBed.CHROM;
-            kmodetip.Text = k.Scale == KeyBed.CHROM ? "CHROMATIC: every key plays its own note (the scale is off)."
-                                                   : KeyBed.MODES[k.Mode % 3] + ": " + KeyBed.MODE_TIP[k.Mode % 3] + ".";
+            kmodetip.Text = (k.Scale == KeyBed.CHROM ? "CHROMATIC: every key plays its own note (the scale is off)."
+                                                    : KeyBed.MODES[k.Mode % 3] + ": " + KeyBed.MODE_TIP[k.Mode % 3] + ".") +
+                            (k.ChMode == KeyBed.CHM_HOST ? "   CHANNEL: set here only (the SMK's GLOBE + keys refused)."
+                                                         : "   CHANNEL: here, or on the SMK: GLOBE + keys 48-63 (ch 1-16).");
             bool sel = KSel >= 0 && KSel < KeyBed.KEYS;
             byte[] ov = k.Ov[sel ? KSel : 0];
             kotype.Enabled = sel;
@@ -4136,6 +4175,8 @@ namespace ArbiMouseHelper
             }
             string pm = PatchSave();                           // (stage 2p: the PATCH pages)
             if (pm.Length > 0) msg += (msg.Length > 0 ? "  " : "") + pm;
+            string mm = ModesSave();                           // (v13: MODES + ZONES, CALIBRATE)
+            if (mm.Length > 0) msg += (msg.Length > 0 ? "  " : "") + mm;
             status.Text = msg;
             Refill();
         }
@@ -4410,7 +4451,13 @@ namespace ArbiMouseHelper
                 f.SetTab(tab);
                 f.Page = page;
                 if (tab == TAB_GLOBAL) {
-                    f.ShowSec(page & 1);
+                    if ((page & 3) >= 2 && h.Md == null) {     // (v13 sections: a sample SMK's, OMNI 1-4 with zones)
+                        h.Md = new byte[Modes.N];
+                        h.Md[0] = 1; h.Md[1] = 1; h.Md[3] = 12; h.Md[4] = 4; h.Md[7] = 8; h.Md[8] = 0xF7; h.Md[9] = 0xFF;
+                        h.Md[26] = 63; h.Md[11] = 64; h.Md[42] = 2; h.Md[6] = 1;
+                        h.Md[44] = 100; h.Md[46] = 0; h.Md[47] = 2; h.Md[48] = 0x84; h.Md[49] = 3;
+                    }
+                    f.ShowSec(page & 3);
                     f.Refill();
                 } else if (tab == TAB_PORTS) {
                     f.SelectPort(page % 3);
@@ -6169,6 +6216,9 @@ namespace ArbiMouseHelper
                             Check(rh.M.DawPedal && rh.M.G[19] == 5 && rh.M.G[20] == 1 && md.DawPedal && md.G[19] == 5 &&
                                   MidiCtl.DPED[5] == "CYCLE", "2s: the DAW pedal CYCLE, MOMENTARY kept (ini too)");
                             rh.Handle(Proto.Msg(Proto.GLOBAL_UP, 1, 2, 30, 0, 1, 0x80, 0, 0, 3, 2, 1, 1, 1, 0, 0, 2, 0, 0, 6, 9, 40, 1));
+                            Check(rh.M.G[19] == 40 && MidiCtl.DPED[40] == "MCU RIGHT" && MidiCtl.DPED[44] == "MCU F1" &&
+                                  MidiCtl.DPED.Length == 52, "v13: DAW PEDAL past DROP: a Mackie button (11 + AM_MKF_*)");
+                            rh.Handle(Proto.Msg(Proto.GLOBAL_UP, 1, 2, 30, 0, 1, 0x80, 0, 0, 3, 2, 1, 1, 1, 0, 0, 2, 0, 0, 6, 9, 60, 1));
                             Check(rh.M.G[19] == 0 && rh.M.G[20] == 0, "2s: a DAW pedal out of range read as OFF");
                             rh.ForceOnline = true;
                             rs.Clear();
@@ -6236,6 +6286,8 @@ namespace ArbiMouseHelper
                             Check(rs.Count == 2 && rs[0][0] == Proto.KEYBED && rs[0][2] == 0 && rs[0][4] == 1 && rs[0][7] == 29 &&
                                   rs[1][2] == 1 && rs[1][3] == 0 && rs[1][4] == 19 && rs[1][5 + 6] == KeyBed.KO_OFF,
                                   "KEYBED: only the parts changed (settings, keys 1-19)");
+                            Check(rs[0][20] == 0x80 && !rh.K.ChModeKnown && rh.K.ChMode == KeyBed.CHM_SMK,
+                                  "KEYBED: CHANNEL FROM SMK sent (0x80); an older SMK's KEYBED_UP: not known");
                             {                                              // (stage 2o) the play buttons, part 3
                                 KeyBed kx = rh.K.Clone();
                                 kx.S = (byte[])rh.K.S.Clone();
@@ -6259,6 +6311,59 @@ namespace ArbiMouseHelper
                             }
                             rh.Handle(u0);                                // (the SMK kept MINOR? no: DORIAN, as it was)
                             Check(rh.Refused.Count == 1 && rh.Refused[0] == "KEYBED settings", "keybed settings the SMK did not take: told");
+                            rh.Refused.Clear();
+                            {                                              // (v13) CHANNEL FROM HOST: sent, kept as the SMK says
+                                KeyBed kcm = rh.K.Clone();
+                                kcm.ChMode = KeyBed.CHM_HOST;
+                                int before = rs.Count;
+                                rh.SendKeybed(kcm);
+                                Check(rs.Count == before + 1 && rs[rs.Count - 1][2] == 0 && rs[rs.Count - 1][20] == 0x81,
+                                      "KEYBED: CHANNEL FROM HOST alone sends the settings (0x81)");
+                                byte[] uc = Proto.Msg(Proto.KEYBED_UP, 1, 0, 2, 5, 0, 3, 24 + 5, KeyBed.VC_HARD, 100, 1, 43, 85, 127,
+                                                      KeyBed.VC_FIXED, 77, 1, 43, 85, 127, 0x81);
+                                rh.Handle(uc);
+                                Check(rh.K.ChModeKnown && rh.K.ChMode == KeyBed.CHM_HOST && rh.K.SameS(kcm) && rh.Refused.Count == 0 &&
+                                      new KeyBed(rh.K.IniPath).ChMode == KeyBed.CHM_HOST, "KEYBED_UP: CHANNEL FROM kept (ini too)");
+                                rh.Handle(Proto.Msg(Proto.KEYBED_UP, 1, 0, 2, 5, 0, 3, 24 + 5, KeyBed.VC_HARD, 100, 1, 43, 85, 127,
+                                                    KeyBed.VC_FIXED, 77, 1, 43, 85, 127, 0x80));
+                                Check(rh.K.ChMode == KeyBed.CHM_SMK && KeyBed.ARPS.Length == 7 && KeyBed.ARPS[5] == "UP DOWN INCL",
+                                      "KEYBED_UP: back to the SMK; the arp's 7 patterns as the SMK's");
+                                rh.Refused.Clear();
+                                rs.Clear();
+                            }
+                            {                                              // (v13) MODES / MODES_UP: OMNI, SPLIT, zones, wheels
+                                byte[] mu = new byte[Modes.N];
+                                mu[0] = 1; mu[1] = 2; mu[3] = 12; mu[4] = 5; mu[7] = 10; mu[8] = 0xFF; mu[9] = 0xFF;
+                                mu[26] = 63; mu[11] = 64; mu[42] = 2; mu[6] = 3; mu[44] = 100; mu[46] = 0; mu[47] = 2;
+                                rh.Handle(Proto.Msg(Modes.UP, 1, mu));
+                                Check(rh.Md != null && rh.Md[1] == 2 && Modes.Lo(rh.Md, 0) == 1 && Modes.Hi(rh.Md, 0) == 64 &&
+                                      Modes.Lo(rh.Md, 1) == 65 && Modes.Sc(rh.Md, 1) && Modes.On(rh.Md, 15) && Modes.W(rh.Md, 0) == 100 &&
+                                      Modes.W(rh.Md, 1) == 512 && Modes.KeyName(12) == "C4", "MODES_UP: the SMK's OMNI, zones, wheels kept");
+                                byte[] mbad = (byte[])mu.Clone();
+                                mbad[2] = 1;                               // (OMNI and SPLIT both: not valid, ignored)
+                                rh.Handle(Proto.Msg(Modes.UP, 1, mbad));
+                                Check(rh.Md[2] == 0, "MODES_UP: OMNI with SPLIT ignored");
+                                rs.Clear();
+                                byte[] ms = (byte[])rh.Md.Clone();
+                                ms[1] = 0; ms[2] = 2; ms[6] = 2;           // SPLIT 4 CH; bend back to AUTOMATIC
+                                Check(rh.SendModes(ms) && rs.Count == 1 && rs[0][0] == Modes.SET && rs[0][3] == 0 && rs[0][4] == 2 &&
+                                      rs[0][8] == 2 && rs[0][2 + 26] == 63, "MODES: sent (the measured wheels not)");
+                                ms[44] = 0;                                // (as the SMK answers: what was sent, kept)
+                                ms[46] = 0; ms[47] = 2;
+                                rh.Handle(Proto.Msg(Modes.UP, 1, ms));
+                                Check(rh.Refused.Count == 0 && rh.Md[2] == 2, "MODES_UP: as sent, nothing refused");
+                                rs.Clear();
+                            }
+                            {                                              // (v13) the PATCH pages' pedal: slot 16 of a page
+                                PatchBook pbk = new PatchBook(null);
+                                pbk.Pad[3, PP.PED].T = PP.PK_CC; pbk.Pad[3, PP.PED].A = 20; pbk.Pad[3, PP.PED].B = 127;
+                                PatchBook.Compiled pc = pbk.Compile();
+                                PatchBook pb2 = new PatchBook(null);
+                                pb2.Deser(pbk.Ser().Split('\n'));
+                                Check(pc.Pads[3].Length == 17 * 12 && pc.Pads[3][192] == PP.PK_CC && pc.Pads[3][194] == 20 &&
+                                      pb2.Pad[3, PP.PED].T == PP.PK_CC && pb2.Pad[3, PP.PED].A == 20 && pbk.PageUsed(3) &&
+                                      pbk.Clone().Pad[3, PP.PED].A == 20, "PATCH pedal: compiled as slot 16, kept in patch.ini");
+                            }
                             rh.Refused.Clear();
                             int kc = 0;
                             rh.KeysChanged = delegate { kc++; };
