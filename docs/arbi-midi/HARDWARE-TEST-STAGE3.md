@@ -98,8 +98,17 @@ If either step fails, stop and go back to the firmware you noted in section 0.
 
 ## 8. FM1 REMOTE
 
-Both on USB to the PC, the FM-1 (ARBI MPE 1) in USB mode, not HOST; SMK CTRL Deck running (PORTS > FM-1 LINK passes the
-PANEL SysEx). Plugging the SMK into the FM-1's USB host port does not work.
+Two ways to connect:
+
+- **Through the PC:** both on USB to the PC, the FM-1 (ARBI MPE 1) in USB mode, not HOST; SMK CTRL Deck running
+  (PORTS > FM-1 LINK passes the PANEL SysEx).
+- **The SMK in the FM-1's USB host port** (GLO > MIDI IN = HOST): only with an FM-1 firmware built with the FM1 REMOTE
+  host change (m1-oscillator: usb_host_sx.h, usb_host.c, usb.c, editor_panel.c, master.c; uncommitted, Dec 18). The
+  released ARBI MPE 1 host passes only notes, CCs, program changes and clock from a device: the SMK's PANEL SysEx was
+  dropped and the FM-1's replies never went out, so FM1 REMOTE never linked (the notes and the faders' CCs did reach
+  the FM-1). The FM-1 does not power its host port: use a powered hub or power the SMK separately. The SMK's
+  descriptor (222 bytes, MIDI streaming interface 1 first, bulk 64-byte endpoints, the HID interfaces after it) is
+  read correctly by the FM-1's host; the SMK's 3 cables all reach the FM-1 as one port.
 
 | SMK-37 | FM-1 | SMK-37 | FM-1 |
 | --- | --- | --- | --- |
