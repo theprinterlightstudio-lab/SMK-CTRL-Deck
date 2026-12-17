@@ -3188,7 +3188,7 @@ int main(int argc, char **argv)
         press(AM_B_KNOB_BANK);
         CHECK(am.mkpage == AM_MKP_TRK_A);
         press(AM_B_KNOB_BANK);                          /* (round to the last) */
-        CHECK(am.mkpage == AM_MKP_NAV);
+        CHECK(am.mkpage == AM_MKP_VIEWS);
         press(AM_B_FADER_BANK);
         CHECK(am.mkpage == AM_MKP_TRK_A);
         S(T(46), T(47), T(95), T(91), T(92), 0x90, 71, 0x7F, 0x90, 91, 0x7F, 0x90, 91, 0x00, 0x90, 71, 0x00,
@@ -3382,27 +3382,27 @@ int main(int argc, char **argv)
         i0 = nsent;
         ev(AM_EV_FADER, 0, 40);
         CHECK(nsent == i0);
-        /* F4: MASTER (fader 9: E8, touch 70) */
+        /* F2: MASTER (fader 9: E8, touch 70) */
         i0 = nsent;
-        ev(AM_EV_FADER, 3, 127);
+        ev(AM_EV_FADER, 1, 127);
         S(0x90, 0x70, 0x7F, 0xE8, 0x7F, 0x7F);
         run_ms(260);
         S(0x90, 0x70, 0x7F, 0xE8, 0x7F, 0x7F, 0x80, 0x70, 0x00);
-        /* F2 / F3: the selected strip's V-Pot in SEND (slot 1 / 2: SEND tapped once / twice), the assign lit before
+        /* F3 / F4: the selected strip's V-Pot in SEND (slot 1 / 2: SEND tapped once / twice), the assign lit before
          * tapped back 500 ms on; the first reading only a reference */
         mk_in(0x90, 0x19, 0x7F);                        /* strip 2 selected, PAN lit */
         i0 = nsent;
-        ev(AM_EV_FADER, 1, 60);
+        ev(AM_EV_FADER, 2, 60);
         CHECK(nsent == i0);
-        ev(AM_EV_FADER, 1, 63);
+        ev(AM_EV_FADER, 2, 63);
         S(T(41), 0xB0, 0x11, 0x03);
         CHECK(am.mksend == 1);
         run_ms(510);
         S(T(41), 0xB0, 0x11, 0x03, T(42));
         CHECK(am.mksend == 0);
         i0 = nsent;
-        ev(AM_EV_FADER, 2, 70);
-        ev(AM_EV_FADER, 2, 68);
+        ev(AM_EV_FADER, 3, 70);
+        ev(AM_EV_FADER, 3, 68);
         S(T(41), T(41), 0xB0, 0x11, 0x42);
         run_ms(510);
         am.mkpage = AM_MKP_TRK_A;
@@ -3556,14 +3556,14 @@ int main(int argc, char **argv)
         am.mkjog_ms = am.mkflash_ms = 0;
         redraw();
         dump("daw_p4_nav_idle");
-        am.mkpage = AM_MKP_VPOTS;                       /* (F4: MASTER) */
+        am.mkpage = AM_MKP_VPOTS;                       /* (F2: MASTER) */
         run_ms(700);
         mk_in(0x90, 94, 0x00);
         mk_in(0x90, 86, 0x00);
         mk_in(0x90, 101, 0x00);
         /* DAW PROTOCOL HUI (the GLOBAL page; v13: GLOBE + FADER BANK is ABLETON PUSH / FL STUDIO's): one protocol at
          * a time, kept; a touch held released first */
-        ev(AM_EV_FADER, 3, 10);
+        ev(AM_EV_FADER, 1, 10);
         am.mkpage = AM_MKP_TRK_A;
         i0 = nsent;
         am.dawp = AM_DW_HUI;
@@ -3632,7 +3632,8 @@ int main(int argc, char **argv)
         ev(AM_EV_PAD, 8, 100);
         ev(AM_EV_PAD, 8, 0);
         S(0xB0, 0x0D, 0x01, 0xB0, 0x0D, 0x42, HSW(0x0D, 2), HSW(0x1B, 0));
-        press(AM_B_FADER_BANK);
+        am.mkpage = AM_MKP_TRK_A;                       /* (back to GROUP A: pad 2 = MUTE 2; NAV's next is SELECTED) */
+        am.dirty |= AM_D_HEAD | AM_D_PADS | AM_D_BODY;
         run_ms(400);
         /* HUI in: LEDs (CC 0C zone, 2C 40|port), faders (CC n, 20+n), rings (CC 10+n), meters (A0), display SysEx */
         mk_in(0x90, 0x00, 0x00);
@@ -5085,9 +5086,9 @@ int main(int argc, char **argv)
         am_grow_text(r[36], l, v, sizeof l);
         CHECK(strcmp(v, "OFF (CC 64)") == 0);
         am_glob_turn(-1);
-        CHECK(am.dped == AM_DP_ALL - 1u);               /* (v13: past DROP, every Mackie button; the last: F8) */
+        CHECK(am.dped == AM_DP_ALL - 1u);               /* (v13: past DROP, every Mackie button; the last: SHIFT + F8) */
         am_grow_text(r[36], l, v, sizeof l);
-        CHECK(strcmp(v, "F8") == 0);
+        CHECK(strcmp(v, am_mk_fn_name(AM_MKF_N - 1u)) == 0 && strstr(v, "8") != 0);
         am_glob_turn(1);
         am_glob_turn(1);
         am.grow = 37;
