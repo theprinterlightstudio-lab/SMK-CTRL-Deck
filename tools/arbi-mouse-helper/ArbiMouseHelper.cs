@@ -5497,9 +5497,12 @@ namespace ArbiMouseHelper
             lt.Start();
             relay = new Relay();                                   // (PORTS: off unless Arbi switched it on)
             relay.Set(EditorForm.RelaySaved(helper));
+            fm1 = new Fm1Link();                                   // (FM1 REMOTE: by itself, unless switched off in PORTS)
+            fm1.Set(EditorForm.Fm1Saved(helper));
             OpenEditor(true);                                      // (starts minimised to the taskbar, as the small window did)
         }
         Relay relay;
+        Fm1Link fm1;
         public void Shot(string png)                               // --window-shot: GLOBAL > HELPER (the small window's place)
         {
             OpenEditor();
@@ -5583,6 +5586,7 @@ namespace ArbiMouseHelper
                 editor.OnReset = delegate { Reset(editor); };
                 editor.OnExit = Quit;
                 editor.Rel = relay;
+                editor.Fm1 = fm1;
                 editor.Shown += delegate { Show(); };
                 if (minimised)
                     editor.WindowState = FormWindowState.Minimized;
@@ -5625,6 +5629,7 @@ namespace ArbiMouseHelper
             Program.Log("Exit chosen");
             helper.Stop();
             if (relay != null) relay.Dispose();
+            if (fm1 != null) fm1.Dispose();
             icon.Visible = false;
             if (editor != null && !editor.IsDisposed) editor.Close();
             win.Close();
@@ -6782,6 +6787,42 @@ namespace ArbiMouseHelper
                             Check(MidiCtl.Show(kc) == MidiCtl.SHOW_KNOB && MidiCtl.Step(kc) == 1 && MidiCtl.Ch(kc) == 6,
                                   "2r: SHOW, STEP and CHANNEL share byte 3");
                         }
+                        {   // the FM-1 link (Fm1Link.cs): what passes
+                            Fm1Filter ff = new Fm1Filter();
+                            byte[] keep = { 0xF0, 0x7D, 0x46, 0x4C, 0x54, 1, 2, 0xF7 };
+                            byte[] face = new byte[165];
+                            Array.Copy(keep, face, 5);
+                            face[5] = 7;
+                            face[164] = 0xF7;
+                            byte[] state = (byte[])face.Clone();
+                            state[5] = 5;
+                            byte[] other = { 0xF0, 0x7D, 0x46, 0x4C, 0x01, 1, 2, 0xF7 };
+                            Check(!ff.Passes(false, face, 0) && !ff.Passes(true, other, 0) && !ff.Passes(true, state, 0) && !ff.Active,
+                                  "FM-1 LINK: nothing to the SMK outside FM1 REMOTE, no other SysEx to the FM-1");
+                            Check(ff.Passes(true, keep, 1000) && ff.Active && ff.Passes(false, face, 1010) && !ff.Passes(false, state, 1010) &&
+                                  ff.Passes(true, Fm1Filter.LET_GO, 1020), "FM-1 LINK: FM1 REMOTE: the presses go, the screen comes back");
+                            ff.Tick(4000);
+                            bool still = ff.Active;
+                            ff.Tick(5000);
+                            Check(still && !ff.Active, "FM-1 LINK: the SMK silent: over");
+                            ff.Passes(true, keep, 6000);
+                            Check(ff.Passes(true, Fm1Filter.STREAM_OFF, 6010) && !ff.Active && !ff.Passes(false, face, 6020), "FM-1 LINK: FM1 REMOTE left");
+                            Fm1Filter fn = new Fm1Filter();
+                            bool quiet = !fn.PassesShort(0x643C90) && !fn.PassesShort(0x003C80);
+                            fn.Passes(true, keep, 0);
+                            bool notes = fn.PassesShort(0x643C90) && fn.PassesShort(0x643E91) && fn.PassesShort(0x7F40B0) && fn.PassesShort(0x4000E2) &&
+                                         fn.PassesShort(0x0005C0) && !fn.PassesShort(0xF8);
+                            fn.Passes(true, Fm1Filter.STREAM_OFF, 10);
+                            bool off = fn.PassesShort(0x003C80) && !fn.PassesShort(0x003C80) && !fn.PassesShort(0x643C90);
+                            List<uint> rel = fn.Releases();
+                            Check(quiet && notes && off && rel.Count == 2 && rel[0] == 0x3E81 && rel[1] == 0x40B0 && fn.Releases().Count == 0,
+                                  "FM-1 LINK: keys, wheels, pedal, program in FM1 REMOTE only; nothing left sounding");
+                            Check(Fm1Link.IsFm1("ARBI MPE 1") && !Fm1Link.IsFm1("ARBI MIDI") && !Fm1Link.IsFm1("MIDIIN2 (ARBI MPE 1)") && Ports.SmkPort("ARBI MPE 1") == -1,
+                                  "FM-1 LINK: the FM-1's port name");
+                            string pini = EditorForm.PortsText("; x\r\nrelay=1\r\n", "fm1", false);
+                            Check(pini.Contains("relay=1") && pini.Contains("fm1=0") && EditorForm.PortsText(pini, "relay", false).Contains("fm1=0"),
+                                  "FM-1 LINK: its setting and the relay's both kept");
+                        }
                         Check(EditorForm.APP == "SMK CTRL Deck" && Shortcut.StartupLink().EndsWith("SMK CTRL Deck.lnk"), "SMK CTRL Deck: the name");
                     }
                     string lnk = Path.Combine(dir, "t.lnk");
@@ -6893,6 +6934,19 @@ namespace ArbiMouseHelper
                 string p = Native.FindDevice();
                 Console.WriteLine(p != null ? "FOUND " + p : "NOT FOUND: no ARBI MIDI helper interface (VID 1209 PID 0001, page FF00)");
                 return p != null ? 0 : 1;
+            }
+            if (args.Length >= 2 && args[0] == "--fm1-link") {      // the FM-1 link alone, N seconds, its state printed
+                Native.AttachConsole(-1);
+                Fm1Link fl = new Fm1Link();
+                fl.Set(true);
+                string was = "";
+                for (int t = 0; t < int.Parse(args[1]) * 10; t++) {
+                    Thread.Sleep(100);
+                    if (fl.State != was) Console.WriteLine((t / 10.0).ToString("0.0") + " s  " + (was = fl.State));
+                }
+                fl.Dispose();
+                Console.WriteLine("passed: " + fl.ToFm1 + " to the FM-1, " + fl.ToSmk + " to the SMK-37");
+                return fl.ToSmk > 0 ? 0 : 1;
             }
             if (args.Length >= 2 && args[0] == "--make-icon") {     // the app icon (.ico, all sizes) [+ PNG previews in a folder]
                 File.WriteAllBytes(args[1], Art.Ico(Art.SIZES, -1));

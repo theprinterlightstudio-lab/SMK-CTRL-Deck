@@ -35,10 +35,11 @@ static const am_map_t AM_MAP_DUMB = {
 
 /* FM1 REMOTE (stage 3): keys, wheels as Dumb MIDI (the FM-1 plays standard MIDI); K2..K8 -> the FM-1's
  * SELECT ALGORITHM PRESETS KNOB 1..4 detents over PANEL; the printed buttons -> the FM-1's labels (panel.c B_FX ..):
- * FX FX, SCALE SCL, CHORD ENV, NOTE REPEAT LFO, PARA EDIT, GLOBE GLO, PATCH HOME, BT SAVE, ARP, SEQ, SEQ PLAY PLAY,
- * SEQ REC REC, OCTAVE- / + OCT- / OCT+; < > SELECT one step each way. KNOB BANK reserved (with GLOBE: the
- * personality switch); FADER BANK: KEYS MIDI / PANEL (the keybed presses the FM-1's keys F3..G5). K1 MASTER, the
- * faders the 4 tracks' volumes (PANEL op 4: the FM-1 side takes it from stage 4). The pads: the FM-1's 16 white keys
+ * FX FX, NOTE REPEAT SCL, SCALE ENV, CHORD LFO, PARA SAVE, BT EDIT, GLOBE GLO, PATCH HOME, ARP, SEQ, SEQ PLAY PLAY,
+ * SEQ REC REC, OCTAVE- / + OCT- / OCT+ (and the keybed's octave); < > MIDI Program Change (am_remote_event). KNOB BANK reserved (with GLOBE: the
+ * personality switch); FADER BANK: KEYS MIDI / PANEL (the keybed presses the FM-1's keys F3..G5). K1 MASTER
+ * (PANEL op 4: the FM-1 side takes it from stage 4); the faders CUTOFF, RESONANCE, DELAY, REVERB of the selected track,
+ * as CC 74 71 94 91 (the FM-1's standard map). The pads: the FM-1's 16 white keys
  * (am_personality.c am_remote_pad), lit as the FM-1 lights them */
 enum { FB_FX, FB_SCL, FB_ENV, FB_LFO, FB_EDIT, FB_GLO, FB_HOME, FB_SAVE, FB_ARP, FB_SEQ, FB_PLAY, FB_REC,
        FB_OCTDN, FB_OCTUP };
@@ -46,15 +47,15 @@ static const am_map_t AM_MAP_REMOTE = {
     A(AM_A_NOTE, 0, 48),
     {A(AM_A_PANEL_VOL, 0, 0), A(AM_A_PANEL_ENC, 0, 0), A(AM_A_PANEL_ENC, 0, 1), A(AM_A_PANEL_ENC, 0, 2),
      A(AM_A_PANEL_ENC, 0, 3), A(AM_A_PANEL_ENC, 0, 4), A(AM_A_PANEL_ENC, 0, 5), A(AM_A_PANEL_ENC, 0, 6)},
-    {A(AM_A_PANEL_VOL, 0, 1), A(AM_A_PANEL_VOL, 0, 2), A(AM_A_PANEL_VOL, 0, 3), A(AM_A_PANEL_VOL, 0, 4)},
+    {A(AM_A_CC_ABS, 0, 74), A(AM_A_CC_ABS, 0, 71), A(AM_A_CC_ABS, 0, 94), A(AM_A_CC_ABS, 0, 91)},
     A(AM_A_BEND, 0, 0), A(AM_A_CC_ABS, 0, 1),
     {/* KNOB BANK  */ A(AM_A_RESERVED, 0, 0), /* FADER BANK */ A(AM_A_PANEL_KEYS, 0, 0),
-     /* <          */ A(AM_A_PANEL_ENC, 0, 0), /* > */ A(AM_A_PANEL_ENC, 1, 0),   /* (a button: ch 0 -1, 1 +1) */
+     /* <          */ NONE_, /* > */ NONE_,          /* (Program Change: am_remote_event) */
      /* OCTAVE-    */ A(AM_A_PANEL_BTN, 0, FB_OCTDN), /* OCTAVE+ */ A(AM_A_PANEL_BTN, 0, FB_OCTUP),
-     /* ARP        */ A(AM_A_PANEL_BTN, 0, FB_ARP), /* NOTE REPEAT */ A(AM_A_PANEL_BTN, 0, FB_LFO),
-     /* SCALE      */ A(AM_A_PANEL_BTN, 0, FB_SCL), /* CHORD */ A(AM_A_PANEL_BTN, 0, FB_ENV),
-     /* GLOBE      */ A(AM_A_PANEL_BTN, 0, FB_GLO), /* BT */ A(AM_A_PANEL_BTN, 0, FB_SAVE),
-     /* PATCH      */ A(AM_A_PANEL_BTN, 0, FB_HOME), /* PARA */ A(AM_A_PANEL_BTN, 0, FB_EDIT),
+     /* ARP        */ A(AM_A_PANEL_BTN, 0, FB_ARP), /* NOTE REPEAT */ A(AM_A_PANEL_BTN, 0, FB_SCL),
+     /* SCALE      */ A(AM_A_PANEL_BTN, 0, FB_ENV), /* CHORD */ A(AM_A_PANEL_BTN, 0, FB_LFO),
+     /* GLOBE      */ A(AM_A_PANEL_BTN, 0, FB_GLO), /* BT */ A(AM_A_PANEL_BTN, 0, FB_EDIT),
+     /* PATCH      */ A(AM_A_PANEL_BTN, 0, FB_HOME), /* PARA */ A(AM_A_PANEL_BTN, 0, FB_SAVE),
      /* FX         */ A(AM_A_PANEL_BTN, 0, FB_FX), /* SEQ */ A(AM_A_PANEL_BTN, 0, FB_SEQ),
      /* SEQ PLAY   */ A(AM_A_PANEL_BTN, 0, FB_PLAY), /* SEQ REC */ A(AM_A_PANEL_BTN, 0, FB_REC)},
 };

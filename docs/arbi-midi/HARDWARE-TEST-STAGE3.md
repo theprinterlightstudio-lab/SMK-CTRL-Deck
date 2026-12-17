@@ -81,22 +81,54 @@ If either step fails, stop and go back to the firmware you noted in section 0.
 
 - [ ] GLOBE held + KNOB BANK until DAW MODE. In the DAW add a Mackie Control on ARBI MACKIE (in and out).
 - [ ] The DAW connects (the handshake) and stays connected (no "surface offline" after a minute).
-- [ ] KNOB BANK steps the pages 1 FADERS, 2 V-POTS, 3 NAVIGATION; moving a control in the DAW updates the SMK.
+- [ ] FADER BANK steps the pages GROUP A (tracks 1-4), GROUP B (5-8), V-POTS, NAV; KNOB BANK goes back; moving a control
+      in the DAW updates the SMK.
+- [ ] GROUP A / B: faders 1-4 and knobs 1-4 move the group's volumes, knobs 5-8 its pans (the DAW's V-Pots on PAN).
+- [ ] .. a fader away from the DAW's value does nothing (a grey arrow where it stands) until it reaches or passes it.
+- [ ] .. pads 1-4 MUTE, 5-8 REC ARM, 9-12 SOLO, 13-16 SELECT, each lit by the DAW.
 - [ ] OCTAVE- / + bank the strips; < > select the previous / next track.
-- [ ] F1 moves the selected track's fader, F4 the master.
+- [ ] V-POTS: knobs 1-8 turn the V-Pots, pads 1-8 press them (V-POT SELECT), pads 9-16 change the assignment, and the
+      button of the current one lights on the screen.
+- [ ] On V-POTS and NAV, F1 moves the selected track's fader, F4 the master.
 - [ ] SEQ PLAY plays, and stops while the DAW plays; SEQ REC records; PARA / FX rewind / fast forward.
 - [ ] Pedal (DAW PEDAL default PLAY/STOP, TAP): a press plays, the next stops.
 - [ ] The keybed still plays notes on ARBI KEYS while DAW MODE is on.
 - [ ] HUI: GLOBE + FADER BANK switches MCU <-> HUI; repeat the handshake in a DAW that speaks HUI (Pro Tools), if you
       have one.
 
-## 8. FM1 REMOTE (only partly testable)
+## 8. FM1 REMOTE
 
-Until stage 4 the FM-1 answers PANEL only on its USB device port, so the SMK must reach it through a computer or
-bridge (both on USB to the PC, the PANEL SysEx relayed). Plugging the SMK into the FM-1's USB host port does not work yet.
+Both on USB to the PC, the FM-1 (ARBI MPE 1) in USB mode, not HOST; SMK CTRL Deck running (PORTS > FM-1 LINK passes the
+PANEL SysEx). Plugging the SMK into the FM-1's USB host port does not work.
+
+| SMK-37 | FM-1 | SMK-37 | FM-1 |
+| --- | --- | --- | --- |
+| PATCH | HOME | SEQ PLAY | PLAY |
+| PARA | SAVE | SEQ REC | REC |
+| ARP | ARP | NOTE REPEAT | SCL |
+| SEQ | SEQ | SCALE | ENV |
+| FX | FX | CHORD | LFO |
+| BT | EDIT | GLOBE | GLO |
+| OCTAVE - | OCT- | OCTAVE + | OCT+ |
+| < | Program Change, previous | > | Program Change, next |
+
+Faders 1-4: CUTOFF, RESONANCE, DELAY, REVERB of the FM-1's selected track (CC 74, 71, 94, 91).
+The keybed, pitch bend, modulation and the pedal go as MIDI to the FM-1's selected track (port 1, channel 1-4).
+
+The keybed is MIDI CTRL's (scale, curve, ARP, NOTE REPEAT, CHORD, OMNI, SPLIT as set there):
+
+| Hold | and | does |
+| --- | --- | --- |
+| GLOBE | a key C3..D#4 | KEYS CHANNEL 1..16; the same key again: the FM-1's selected track |
+| GLOBE | a key C5..F#5 / C6 | OMNI / all notes off |
+| GLOBE | ARP, NOTE REPEAT, SCALE, CHORD | the SMK's own on / off (alone: the FM-1's buttons) |
+| GLOBE + CHORD | a key | SPLIT there |
+| ARP | a key | the arp's settings |
+| ARP, GLOBE | a pad, a knob, a button, or nothing for 0.4 s | the FM-1's own hold |
 
 - [ ] GLOBE held + KNOB BANK until FM1 REMOTE: the footer shows the link state.
-- [ ] With a bridge: K2..K8 turn the FM-1's SELECT / ALGORITHM / PRESETS / KNOB 1..4; the pads press its keys F3..G5.
+- [ ] Each button above does its FM-1 button's job and lights as it does.
+- [ ] K2..K8 turn the FM-1's SELECT / ALGORITHM / PRESETS / KNOB 1..4; the pads press its keys F3..G5.
 - [ ] Leaving FM1 REMOTE lets go of every button and key on the FM-1.
 
 ## Results

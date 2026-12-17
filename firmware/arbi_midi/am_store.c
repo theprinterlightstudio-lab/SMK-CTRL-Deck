@@ -47,7 +47,7 @@ enum { AM_KD_FULL, AM_KD_TITLE, AM_KD_KNOB, AM_KD_N };
 enum { AM_DP_OFF, AM_DP_PLAYSTOP, AM_DP_PLAY, AM_DP_STOP, AM_DP_REC, AM_DP_CYCLE, AM_DP_MARKER, AM_DP_CLICK, AM_DP_UNDO,
        AM_DP_SAVE, AM_DP_DROP, AM_DP_N };
 enum { AM_DPM_TAP, AM_DPM_MOMENT, AM_DPM_N };
-#define AM_DP_MKF 41u                                  /* (v13) DAW PEDAL past AM_DP_DROP: any Mackie button, AM_DP_N + its
+#define AM_DP_MKF 75u                                  /* (v13) DAW PEDAL past AM_DP_DROP: any Mackie button, AM_DP_N + its
                                                          * function (am_proto_mcu.c AM_MKF_*: AM_MKF_N of them) */
 #define AM_DP_ALL (AM_DP_N + AM_DP_MKF)
 /* v13: KEYS CH FROM, who picks the keybed's MIDI channel: the SMK (GLOBE + keys 48-63 on the fly, the SCALE page, the
@@ -162,7 +162,9 @@ typedef struct {
     uint8_t kchm, swing, omni;                          /* v13: KEYS CH FROM (AM_KCHM_*), the arp's swing (0..AM_SWING_MAX),
                                                          * OMNI (AM_OM_*) */
     uint8_t split, spoint;                              /* v13: SPLIT (AM_SPL_*), its key (0..36: the upper zone's lowest) */
-    uint8_t reserved[AM_ST_REC - 113u - 96u - 128u - 384u - 4u - 19u - 66u - 128u - 2u - 4u - 1u - 16u - 12u - 32u - 2u - 5u];
+    uint8_t mkdaw;                                      /* whose button codes DAW MODE's MCU uses (AM_MKD_*); a v13 record
+                                                         * from before has 0 here: the Mackie names */
+    uint8_t reserved[AM_ST_REC - 113u - 96u - 128u - 384u - 4u - 19u - 66u - 128u - 2u - 4u - 1u - 16u - 12u - 32u - 2u - 5u - 1u];
     uint32_t crc;                                       /* CRC-32 (IEEE) of every byte before it */
 } am_rec_t;
 _Static_assert(sizeof(am_rec_t) == AM_ST_REC, "am_rec_t is one 1024-byte slot");
@@ -375,7 +377,7 @@ static int am_rec_v45_valid(const am_rec_t *r, uint32_t ver)
                        r->dpmode >= AM_DPM_N))
         return 0;
     if (ver >= 13u && (r->kchm >= AM_KCHM_N || r->swing > AM_SWING_MAX || r->omni >= AM_OM_N ||
-                       r->split >= AM_SPL_N || r->spoint >= AM_KB_KEYS || (r->split && r->omni)))
+                       r->split >= AM_SPL_N || r->spoint >= AM_KB_KEYS || (r->split && r->omni) || r->mkdaw > 2u))
         return 0;
     return am_below(&r->kmode[0][0], sizeof r->kmode, AM_KM_N) && am_below(&r->kfmt[0][0], sizeof r->kfmt, AM_RF_N) &&
            am_below(&r->kfix[0][0], sizeof r->kfix, 2u) && am_cc_ok(&r->knob_cc[0][0], sizeof r->knob_cc) &&
@@ -424,6 +426,7 @@ static void am_rec_migrate_v45(am_rec_t *r, const am_rec_t *o)
         r->omni = AM_OM_OFF;
         r->split = AM_SPL_OFF;
         r->spoint = 0;
+        r->mkdaw = 0;
     }
     if (o->ver < 12u) {
         memset(r->kdisp, 0, sizeof r->kdisp);           /* (every knob's card full; DAW MODE's pedal PLAY / STOP, TAP) */

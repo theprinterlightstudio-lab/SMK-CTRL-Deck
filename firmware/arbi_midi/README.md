@@ -392,7 +392,7 @@ switches MCU <-> HUI (saved). MIDI CTRL is unchanged.
 
 | SMK | DAW MODE | MCU bytes | HUI bytes |
 | --- | --- | --- | --- |
-| KNOB BANK | next page: 1 FADERS, 2 V-POTS, 3 NAVIGATION | (none) | (none) |
+| FADER BANK / KNOB BANK | next / previous page: GROUP A (tracks 1-4), GROUP B (5-8), V-POTS, NAV | (none) | (none) |
 | OCTAVE- / + | BANK < > | `90 2E` / `90 2F` 7F, 00 | zone 0A ports 1 / 3 |
 | < > | previous / next track selected | the neighbour strip's SELECT tapped (`90 18+s 7F`, `90 18+s 00`); at the bank's edge CHANNEL < / > (`90 30` / `90 31`) first, then the edge strip (SMB sendSelectPrevious / NextTrack); none selected: strip 1 | the same with SELECT (zone s port 1) and CHANNEL (zone 0A ports 0 / 2) |
 | SEQ PLAY | PLAY, or STOP while the DAW's PLAY LED is lit | `90 5E` / `90 5D` | zone 0E port 4 / 3 |
@@ -400,21 +400,21 @@ switches MCU <-> HUI (saved). MIDI CTRL is unchanged.
 | PATCH | RETURN TO ZERO | MCU has no RTZ key: OPTION held + REWIND (`90 47 7F`, `90 5B 7F`, `90 5B 00`, `90 47 00`), "go to start" in Logic and Cubase | RTZ (zone 0F port 0) |
 | PARA / FX | REWIND / FAST FWD | `90 5B` / `90 5C` | zone 0E ports 1 / 2 |
 | SEQ, SCALE, CHORD, BT, ARP, NOTE REPEAT | STOP, CYCLE, MARKER, UNDO, SAVE, CLICK | 93, 86, 84, 81, 80, 89 | 0E/3, 0F/3, 09/3, 08/3, 08/7, none |
-| FADER BANK alone | nothing (it is the MCU / HUI combo's key) | | |
-| F1 | the selected track's fader (SELECT LED lit; none: "SEL OFF BANK") | touch `90 68+s 7F`, `E0+s`, `80 68+s 00` 250 ms on | touch zone s port 0, CC s + 20+s |
-| F2 / F3 | the selected track's send 1 / 2 (below) | V-Pot of the selected strip in SEND | not available |
-| F4 | MASTER | fader 9: `90 70 7F`, `E8`, `80 70 00` | none (HUI has no master fader) |
+| F1-F4 on GROUP A / B | the group's 4 track faders, soft takeover | as F1 below | as F1 below |
+| F1 (V-POTS, NAV) | the selected track's fader (SELECT LED lit; none: "SEL OFF BANK") | touch `90 68+s 7F`, `E0+s`, `80 68+s 00` 250 ms on | touch zone s port 0, CC s + 20+s |
+| F2 / F3 (V-POTS, NAV) | the selected track's send 1 / 2 (below) | V-Pot of the selected strip in SEND | not available |
+| F4 (V-POTS, NAV) | MASTER | fader 9: `90 70 7F`, `E8`, `80 70 00` | none (HUI has no master fader) |
 
 The faders are picked up: once the DAW has set a fader, the SMK fader sends nothing until it comes within 2 (of 127)
-of it.
+of it. On GROUP A / B passing it is enough, and a grey arrow shows where a waiting fader stands.
 
 | Page | K1..K8 | Upper pads 1-8 | Lower pads 1-8 |
 | --- | --- | --- | --- |
-| 1 FADERS | track faders 1-8, relative from the DAW's value (`E0+s`; touch at the first detent, released 300 ms after the last) | MUTE 1-8 | SOLO 1-8 on release; held 400 ms: REC ARM 1-8 |
-| 2 V-POTS | V-Pots 1-8 (MCU `B0 10+n`, HUI `B0 40+n`), rings on screen | SELECT 1-8 on release; held 400 ms: V-POT PUSH (`90 20+s`; HUI zone s port 5) | ASSIGN: TRACK SEND PAN EQ PLUG-IN INSTRUMENT FLIP GLOBAL (MCU 40 41 42 44 43 45 50 51); HUI: INPUT, SEND A, PAN, SEND B, SEND C, OUTPUT, SEND D, SEND E (zone 0B) |
-| 3 NAVIGATION | K1 JOG (MCU `B0 3C`, HUI `B0 0D`; accelerated; scrubs when SCRUB is on), K2 ZOOM < >, K3 ZOOM up / down, K4 TRACK (as < >), K5 MARKER < >, K6 NUDGE < >, K7 BANK, K8 CHANNEL | ZOOM SCRUB MARKER CYCLE CLICK DROP REPLACE SAVE | F1-F8 (MCU 54-61, HUI zone 1B) |
+| GROUP A / B | K1-K4 the group's track faders, relative from the DAW's value (`E0+s`; touch at the first detent, released 300 ms after the last); K5-K8 its V-Pots (pan while the DAW's assign is PAN) | 1-4 MUTE, 5-8 REC ARM | 9-12 SOLO, 13-16 SELECT |
+| V-POTS | V-Pots 1-8 (MCU `B0 10+n`, HUI `B0 40+n`), rings on screen | V-POT SELECT 1-8 (the V-Pot's push: `90 20+s`; HUI zone s port 5) | ASSIGN: TRACK SEND PAN EQ PLUG-IN INSTRUMENT FLIP GLOBAL (MCU 40 41 42 44 43 45 50 51); HUI: INPUT, SEND A, PAN, SEND B, SEND C, OUTPUT, SEND D, SEND E (zone 0B) |
+| NAV | K1 JOG (MCU `B0 3C`, HUI `B0 0D`; accelerated; scrubs when SCRUB is on), K2 ZOOM < >, K3 ZOOM up / down, K4 TRACK (as < >), K5 MARKER < >, K6 NUDGE < >, K7 BANK, K8 CHANNEL | ZOOM SCRUB MARKER CYCLE CLICK DROP REPLACE SAVE | F1-F8 (MCU 54-61, HUI zone 1B) |
 
-- Page 3 mode knobs (K2 K3 K5 K6): the mode key (ZOOM 100, MARKER 84, NUDGE 85) is tapped on only if its LED is off,
+- NAV's mode knobs (K2 K3 K5 K6): the mode key (ZOOM 100, MARKER 84, NUDGE 85) is tapped on only if its LED is off,
   then one cursor tap per detent (96-99), then tapped off again. HUI: ZOOM is the cursor MODE key (zone 0D port 2);
   MARKER and NUDGE steps, CLICK, REPLACE, FLIP have no HUI key; DROP is QUICKPUNCH there. The HUI jog byte (`B0 0D`,
   CW 01-3F, CCW 41-7F) is from the HUI spec (SMB has no HUI jog bytes): check it in Pro Tools.
@@ -423,18 +423,22 @@ of it.
   and 500 ms after the last move taps the assign that was lit before. Limits: relative only (no absolute send level
   comes back, the strip's ring shows it while SEND is up); the slot step on a second SEND press is how Cubase and Logic
   behave, to check on each DAW; the V-Pot assign changes on the DAW for that half second.
-- **Screen**: the top line shows the link, the page and the position (page 3: SCRUB / ZOOM / CYCLE chips). Pages 1 and
-  2 show all 8 tracks in 2 rows of 4: scribble rows 0 and 1 (HUI: its 4 characters and the track number), the fader
-  (page 1, amber while touched) or the ring (page 2), M / S / R, a thin meter, the selected track framed in blue. Page 3
-  shows the position large and a timeline: the playhead fixed in the middle and the ruler moving under it (bars and
+- **Screen**: the top line shows the link, the page and the position (NAV: BEATS or SMPTE); a message takes the link's
+  place for a moment (no footer in DAW MODE). GROUP A / B show 4 channel strips (the header's A / B: which): scribble rows
+  0 and 1 large (HUI: its 4 characters and the track number), pan, M / S / R, the fader's arrow (amber while touched) on
+  the meter, the selected track framed in white. V-POTS shows 8 cards, 2 rows of 4: the
+  scribble rows and the ring as a bar in the DAW's ring mode (the line where it stands; pan filled from the middle, a
+  level from the left, a spread both ways) with <L / <C> / R>, LEVEL or WIDTH under it, the selected track framed in white, and the 8 assignment buttons (pads
+  9-16) under them, lit by the DAW. NAV
+  shows the position in large segment digits and a timeline: the playhead fixed in the middle and the ruler moving under it (bars and
   beats in 4/4, or seconds when the MCU SMPTE LED is lit; MCU / HUI send no markers or song length, so the ruler is
-  relative to the current position only), the jog / scrub direction and speed, the knob names under it.
-- **Transport card** (the strip, every page): PATCH RTZ, PARA REWIND, FX FAST FWD, SEQ PLAY STOP / PLAY, SEQ REC
-  RECORD, lit by the DAW's LEDs (PLAY green, REC red, the others yellow; blinking when the DAW sends velocity 01),
-  white for 150 ms on a press, each with its SMK button name. CYCLE did not fit beside the names: its state is on page 3
+  relative to the current position only), the jog / scrub direction and speed, large SCRUB /
+  ZOOM / CYCLE lights and the knob names in 2 rows of 4 under it.
+- **Transport card** (the bottom 48 lines, every page): PATCH RTZ, PARA REWIND, FX FAST FWD, SEQ PLAY STOP / PLAY, SEQ REC
+  RECORD, lit by the DAW's LEDs (RTZ blue, REWIND / FAST FWD yellow, PLAY green, REC red; blinking when the DAW sends velocity 01),
+  white for 150 ms on a press, each with its SMK button name. CYCLE did not fit beside the names: its state is on NAV
   and the SCALE button's LED. The SMK's button LEDs follow the same DAW LEDs.
-- What moved from 2m: the pad-row / fader text is now the line above the transport card; the fader sub-bank (FADER
-  BANK 1-4 / 5-8) is gone (F1 is the selected track, F4 the master); the meters are thin bars at each track's right.
+- What moved from 2m: the pad-row / fader text is the line above the transport card (NAV).
 - **Handshake (MCU)**: 100 ms after DAW MODE starts, a Host Connection Query on ids 10, 11, 14, 15 (serial `ARBISMK`,
   challenge 00 00 00 00). A Device Query (`F0 00 00 66 id 00 F7`) is answered once per id per 500 ms; a Host
   Connection Reply (02) gets the Confirm (03) and Go Online (0F). Id 05 is HUI's, not answered.

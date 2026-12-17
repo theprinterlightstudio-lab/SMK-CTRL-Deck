@@ -34,9 +34,10 @@ static am_fshow_t am_fshown[4];                         /* the fader page as dra
 static void am_draw_head(void)
 {
     char n[16];
+    int32_t dx = 104;                                   /* the activity dots */
     uint32_t rx = fm1_ms - am_rx_ms < 120u && am_rx_count, tx = fm1_ms - am_tx_ms < 120u && am_tx_count;
     am_pers_title(n, sizeof n);
-    if (am.pers == AM_P_DUMB && ((am.page == AM_PG_FX && am_tt.page[amm.fx_page][0]) ||
+    if (AM_VP() == AM_P_DUMB && ((am.page == AM_PG_FX && am_tt.page[amm.fx_page][0]) ||
                                  (am.page == AM_PG_PATCH && am_tt.ppage[apt.page][0]))) {
         /* an FX page with a name: "FX 5" and the name one size up (H) in the page's colour, no activity dots;
          * too long: "5", then the name cut. (Stage 2p) a named PATCH page the same: "PATCH 5" */
@@ -64,26 +65,58 @@ static void am_draw_head(void)
         return;
     }
     cv_begin(240, AM_HEAD_H, UX_HEAD);
-    {                                                   /* MIDI CTRL with a scale: "C MAJ SNAP" for "ARBI MIDI" */
+    {                                                   /* MIDI CTRL with a scale: "C MAJ SNAP" for the mode's name */
         char sc[40];
         uint32_t lvl;
         am_kb_label(&am.kb, sc, sizeof sc);
-        for (lvl = 0; am.pers == AM_P_DUMB && lvl < 4u; lvl++) {   /* (the play buttons' chips, shorter until they fit) */
+        for (lvl = 0; AM_KB() && lvl < 4u; lvl++) {   /* (the play buttons' chips, shorter until they fit) */
             am_kx_label(sc, sizeof sc, lvl);
             if (text_w(&AF_S, sc) <= 94)
                 break;
         }
         while (str_len(sc) > 1u && text_w(&AF_S, sc) > 94)
             sc[str_len(sc) - 1u] = 0;
-        if (am.pers == AM_P_DUMB && sc[0])
+        if (AM_KB() && sc[0])
             cv_text(6, text_w(&AF_M, sc) <= 94 ? CAP_IN(M, AM_HEAD_H - 1) : CAP_IN(S, AM_HEAD_H - 1),
                     text_w(&AF_M, sc) <= 94 ? &AF_M : &AF_S, sc, UX_NAME);
-        else
-            cv_text(6, CAP_IN(M, AM_HEAD_H - 1), &AF_M, "ARBI MIDI", RGB(250, 250, 250));
+        else {                                          /* the mode's name, the dots after it; small if the title needs the room */
+            int32_t w;
+            am_mode_name(sc, sizeof sc);
+            w = text_w(&AF_M, sc);
+            if (6 + w + 6 + 13 + 6 > 240 - 6 - text_w(&AF_M, n)) {
+                w = text_w(&AF_S, sc);
+                cv_text(6, CAP_IN(S, AM_HEAD_H - 1), &AF_S, sc, RGB(250, 250, 250));
+            } else {
+                cv_text(6, CAP_IN(M, AM_HEAD_H - 1), &AF_M, sc, RGB(250, 250, 250));
+            }
+            if (6 + w + 6 > dx)
+                dx = 6 + w + 6;
+        }
     }
-    cv_text(240 - 6 - text_w(&AF_M, n), CAP_IN(M, AM_HEAD_H - 1), &AF_M, n, UX_NAME);
-    cv_rect(104, 8, 5, 5, !usb.config ? RGB(70, 70, 70) : tx ? RGB(40, 230, 80) : RGB(20, 90, 30));   /* USB / out */
-    cv_rect(112, 8, 5, 5, rx ? RGB(0, 180, 255) : RGB(20, 50, 80));                               /* MIDI in */
+    if (AM_VP() == AM_P_MCU && AM_MK_GRP(am.mkpage)) {  /* DAW MODE's GROUP A / B: both letters, the one shown lit */
+        uint32_t k;
+        for (k = 0; k < 2u; k++) {
+            int lit = am.mkpage == AM_MKP_TRK_A + k;
+            uint16_t bg = lit ? UX_NAME : RGB(44, 46, 48);
+            cv_rrect(197 + (int32_t)k * 20, 2, 18, AM_HEAD_H - 5, -4, bg, UX_HEAD);
+            cv_text_in(197 + (int32_t)k * 20, 2 + CAP_IN(M, AM_HEAD_H - 5), 18, &AF_M, k ? "B" : "A",
+                       lit ? RGB(0, 0, 0) : T_MID, bg);
+        }
+        cv_text(192 - text_w(&AF_S, "GROUP"), CAP_IN(S, AM_HEAD_H - 1), &AF_S, "GROUP", UX_NAME);
+    } else {
+        cv_text(240 - 6 - text_w(&AF_M, n), CAP_IN(M, AM_HEAD_H - 1), &AF_M, n, UX_NAME);
+    }
+    if (AM_VP() == AM_P_MCU && !AM_ABLV() && am_mk.vu_ms[AM_MK_STRIPS] &&
+        dx + 48 < 240 - 6 - text_w(&AF_M, n)) {         /* MASTER's meter L over R, where the DAW sends one */
+        uint32_t k;
+        for (k = 0; k < 2u; k++) {
+            int32_t w = (int32_t)am_mk_vu_shown(AM_MK_STRIPS + k) * 28 / 1000;
+            cv_rect(dx + 17, 5 + (int32_t)k * 6, 28, 5, RGB(30, 34, 32));
+            cv_rect(dx + 17, 5 + (int32_t)k * 6, w, 5, w > 25 ? RGB(255, 40, 40) : w > 20 ? UX_NAME : RGB(40, 230, 80));
+        }
+    }
+    cv_rect(dx, 8, 5, 5, !usb.config ? RGB(70, 70, 70) : tx ? RGB(40, 230, 80) : RGB(20, 90, 30));   /* USB / out */
+    cv_rect(dx + 8, 8, 5, 5, rx ? RGB(0, 180, 255) : RGB(20, 50, 80));                               /* MIDI in */
     cv_rect(0, AM_HEAD_H - 1, 240, 1, UX_BANDLN);
     cv_blit(0, 0);
     am_head_act = (uint8_t)(rx << 1 | tx | (usb.config ? 4u : 0u));
@@ -440,33 +473,38 @@ static void am_draw_global(void)
 }
 
 /* DAW MODE (stage 2n): the Mackie Control / HUI surface.
- *   the top line: the link, the page, the timecode (page 3: the SCRUB / ZOOM / CYCLE states)
+ *   the top line: the link, the page, the timecode (page NAV: BEATS / SMPTE, what the ruler counts)
  *   pages 1 and 2: the 8 tracks in 2 rows of 4: the DAW's scribble strip rows 0 and 1 (HUI: its 4 characters), the
- *     fader (page 1) or the V-Pot ring (page 2), MUTE / SOLO / REC, the meter; the selected track framed
- *   page 3: the position large, the timeline (the playhead fixed in the middle, the ruler moving under it), the jog
- *   the line under: what the pads and F1-F4 do (page 3: the knobs' names)
+ *     V-Pot ring (GROUP A / B: 4 strips with the fader, MUTE / SOLO / REC, the meter); the selected track framed
+ *   page NAV: the position in segment digits across the screen, the timeline (the playhead fixed in the middle, the
+ *   ruler moving under it, the jog's arrow on it), the SCRUB ZOOM CYCLE lights, the knobs' names in 2 rows of 4
  *   the strip (am_draw_strip): the transport card */
 static const uint8_t AM_MK_PADC[AM_MKS_N][3] = {{255, 0, 0}, {255, 220, 0}, {255, 110, 0}, {40, 120, 255},
                                                  {40, 230, 80}};
-static void am_mk_ring_draw(int32_t x, int32_t y, uint32_t r)
+/* the V-Pot ring r as a bar, in steps 0..10: its bright part a..b, its line *l (-1: none). 0: nothing lit */
+static int am_mk_vbar(uint32_t r, int32_t *a, int32_t *b, int32_t *l)
 {
-    uint32_t pos = r & 15u, mode = (r >> 4) & 3u, i;
-    for (i = 1; i <= 11u; i++) {
-        int on = 0;
-        if (pos && pos <= 11u) {
-            if (mode == 0u)
-                on = i == pos;
-            else if (mode == 1u)
-                on = pos >= 6u ? (i >= 6u && i <= pos) : (i >= pos && i <= 6u);
-            else if (mode == 2u)
-                on = i <= pos;
-            else
-                on = (i > 6u ? i - 6u : 6u - i) < pos;
-        }
-        cv_rect(x + (int32_t)(i - 1u) * 5, y + (i == 6u ? 0 : 2), 4, i == 6u ? 8 : 6, on ? UX_AMBER : T_LINE);
+    int32_t pos = (int32_t)(r & 15u), m = (int32_t)(r >> 4) & 3;
+    *a = *b = *l = -1;
+    if (pos > 11 || (!pos && m != 2))
+        return 0;
+    if (m == 3) {                                       /* spread: both ways from the middle */
+        pos = pos > 6 ? 6 : pos;
+        *a = 6 - pos;
+        *b = 4 + pos;
+        return 1;
     }
-    if (r & 0x40u)
-        cv_rect(x + 25, y + 10, 4, 2, UX_AMBER);
+    *l = pos ? pos - 1 : 0;
+    if (m == 0)                                         /* a dot: the line alone */
+        *a = *b = *l;
+    else if (m == 1) {                                  /* pan, boost / cut: from the middle */
+        *a = *l < 5 ? *l : 5;
+        *b = *l < 5 ? 5 : *l;
+    } else {                                            /* a level: from the left */
+        *a = 0;
+        *b = *l;
+    }
+    return 1;
 }
 static void am_mk_pos_text(char *t, uint32_t n)         /* the position the DAW shows */
 {
@@ -505,20 +543,72 @@ static int32_t am_mk_pos16(int *smpte)
     return ((g[0] > 0 ? g[0] - 1 : 0) * 4 + (ng >= 2 && g[1] > 0 ? g[1] - 1 : 0)) * 16 +
            (ng >= 3 && g[2] > 0 ? (g[2] - 1) * 4 : 0) + 16;
 }
-static void am_mk_chip(int32_t xr, const char *l, int on, uint16_t col)   /* a state chip, right-aligned at xr */
+static void am_mk_chip(int32_t x, int32_t y, const char *l, int on)   /* a state light, 78 x 22 */
 {
-    int32_t w = text_w(&AF_S, l) + 8;
-    cv_rect(xr - w, 4, w, 16, on ? col : T_LINE);
-    cv_text_in(xr - w, CAP_IN(S, 24), w, &AF_S, l, on ? RGB(0, 0, 0) : T_MID, on ? col : T_LINE);
+    uint16_t bg = on ? UX_NAME : RGB(44, 46, 48);
+    cv_rrect(x, y, 78, 22, -5, bg, T_BG);
+    cv_text_in(x, y + CAP_IN(M, 22), 78, &AF_M, l, on ? RGB(0, 0, 0) : T_MID, bg);
 }
-static void am_mk_timeline(void)                        /* page 3: the 240 x 124 canvas */
+/* the position across the screen, drawn as segment digits 34 high: wider than any font here; the groups' marks between
+ * them, a blank keeps its place. Not a number: AF_L */
+#define AM_MKD_H 34
+static void am_mk_digits(int32_t y, const char *s, uint16_t c)
+{
+    static const uint8_t G[10] = {0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F};   /* bits a b c d e f g */
+    int32_t nd = 0, ns = 0, w, x, h2 = AM_MKD_H / 2;
+    const char *p;
+    while (*s == ' ')
+        s++;
+    for (p = s; *p; p++) {
+        if (*p == ':' || *p == '.')
+            ns++;
+        else if ((*p >= '0' && *p <= '9') || *p == ' ')
+            nd++;
+        else
+            break;
+    }
+    if (*p || *s < '0' || *s > '9') {
+        cv_text_in(0, y + (AM_MKD_H - AF_L_CAP_H) / 2 - AF_L_CAP_Y, 240, &AF_L, *p ? s : "--", c, T_BG);
+        return;
+    }
+    w = (232 - ns * 8) / nd - 4;                        /* (a digit's width, 4 between them, 8 a mark) */
+    w = w > 22 ? 22 : w < 6 ? 6 : w;
+    x = (240 - (nd * (w + 4) + ns * 8 - 4)) / 2;
+    for (p = s; *p; p++) {
+        uint32_t g = *p >= '0' && *p <= '9' ? G[*p - '0'] : 0u;
+        if (*p == ':' || *p == '.') {
+            if (*p == ':')
+                cv_rect(x, y + 9, 4, 4, c);
+            cv_rect(x, y + (*p == ':' ? AM_MKD_H - 13 : AM_MKD_H - 4), 4, 4, c);
+            x += 8;
+            continue;
+        }
+        if (g & 0x01u)
+            cv_rect(x, y, w, 4, c);
+        if (g & 0x02u)
+            cv_rect(x + w - 4, y, 4, h2 + 2, c);
+        if (g & 0x04u)
+            cv_rect(x + w - 4, y + h2 - 2, 4, h2 + 2, c);
+        if (g & 0x08u)
+            cv_rect(x, y + AM_MKD_H - 4, w, 4, c);
+        if (g & 0x10u)
+            cv_rect(x, y + h2 - 2, 4, h2 + 2, c);
+        if (g & 0x20u)
+            cv_rect(x, y, 4, h2 + 2, c);
+        if (g & 0x40u)
+            cv_rect(x, y + h2 - 2, w, 4, c);
+        x += w + 4;
+    }
+}
+static void am_mk_timeline(void)                        /* page NAV: the 240 x 112 canvas */
 {
     char t[32], n[12];
     int smpte;
     int32_t p16 = am_mk_pos16(&smpte), u, x, y0 = 46, step = 20, k;
+    uint16_t jc = RGB(255, 140, 0);
     am_mk_pos_text(t, sizeof t);
-    cv_text_in(0, 6 - AF_L_CAP_Y, 240, &AF_L, t, UX_NAME, T_BG);
-    cv_rect(0, y0, 240, 44, T_SURF);
+    am_mk_digits(4, t, UX_NAME);
+    cv_rect(0, y0, 240, 36, T_SURF);
     if (p16) {
         int32_t first = (p16 - 120 * 16 / step) / 16 - 1, last = (p16 + 120 * 16 / step) / 16 + 1;
         for (u = first < 0 ? 0 : first; u <= last; u++) {   /* beats (or seconds) */
@@ -526,7 +616,7 @@ static void am_mk_timeline(void)                        /* page 3: the 240 x 124
             if (x < 0 || x > 239)
                 continue;
             if (smpte ? u % 5 == 0 : u % 4 == 0) {      /* a bar (5 s): a long line, its number */
-                cv_rect(x, y0, 1, 44, RGB(200, 200, 200));
+                cv_rect(x, y0, 1, 36, RGB(200, 200, 200));
                 if (smpte) {
                     fmt_int(n, u / 60);
                     str_cpy(n + str_len(n), u % 60 < 10 ? ":0" : ":", sizeof n - str_len(n));
@@ -534,134 +624,458 @@ static void am_mk_timeline(void)                        /* page 3: the 240 x 124
                 } else {
                     fmt_int(n, u / 4 + 1);
                 }
-                cv_text(x + 3, y0 + 3 - AF_S_CAP_Y, &AF_S, n, RGB(250, 250, 250));
+                cv_text(x + 4, y0 + 3 - AF_M_CAP_Y, &AF_M, n, RGB(250, 250, 250));
             } else {
-                cv_rect(x, y0 + 30, 1, 14, T_MID);
+                cv_rect(x, y0 + 26, 1, 10, T_MID);
             }
         }
     } else {
-        cv_text_in(0, y0 + 16 - AF_S_CAP_Y, 240, &AF_S, "NO POSITION FROM THE DAW YET", T_MID, T_SURF);
+        cv_text_in(0, y0 + 13 - AF_S_CAP_Y, 240, &AF_S, "NO POSITION FROM THE DAW YET", T_MID, T_SURF);
     }
-    cv_rect(119, y0 - 4, 3, 52, RGB(255, 40, 40));       /* the playhead */
+    cv_rect(119, y0 - 4, 3, 42, RGB(255, 40, 40));       /* the playhead */
     for (k = 0; k < 4; k++)
         cv_rect(116 + k, y0 - 4 + k, 9 - 2 * k, 1, RGB(255, 40, 40));
     if (am.mkjog_ms && am.mkjog) {                      /* the jog: direction and speed */
         int32_t len = 8 + (am.mkjog < 0 ? -am.mkjog : am.mkjog) * 6, d = am.mkjog < 0 ? -1 : 1;
         len = len > 100 ? 100 : len;
-        cv_rect(d > 0 ? 122 : 118 - len, y0 + 54, len, 4, UX_AMBER);
-        for (k = 0; k < 6; k++)
-            cv_rect(d > 0 ? 122 + len + k : 118 - len - k, y0 + 50 + k, 1, 12 - 2 * k, UX_AMBER);
-        str_cpy(t, am_mk_led_fn(AM_MKF_SCRUB) ? "SCRUB" : "JOG", sizeof t);
-        cv_text(d > 0 ? 6 : 190, y0 + 50 - AF_S_CAP_Y, &AF_S, t, UX_AMBER);
+        cv_rect(d > 0 ? 122 : 118 - len, y0 + 19, len, 6, jc);
+        for (k = 0; k < 8; k++)
+            cv_rect(d > 0 ? 122 + len + k : 118 - len - k, y0 + 14 + k, 1, 16 - 2 * k, jc);
     }
-    cv_text_in(0, 112 - AF_S_CAP_Y, 240, &AF_S, smpte ? "SMPTE (RULER: SECONDS)" : "BARS / BEATS (RULER: 4/4)", T_MID,
-               T_BG);
+    am_mk_chip(1, 88, "SCRUB", am_mk_led_fn(AM_MKF_SCRUB));
+    am_mk_chip(81, 88, "ZOOM", am_mk_led_fn(AM_MKF_ZOOM));
+    am_mk_chip(161, 88, "CYCLE", am_mk_led_fn(AM_MKF_CYCLE));
+}
+static void am_mx_pan(int32_t cx, int32_t cy, int32_t v, int ok);
+/* GROUP A / B: a channel strip for track i of the group, as ABLETON PUSH's mixer: the scribble rows 0 and 1 (HUI: its 4
+ * characters, the track number), the V-Pot's ring as a pan knob, M S R, the fader (the white arrow: the DAW's position)
+ * on the meter; the SMK's fader waiting for it: a grey arrow where it stands. MCU tells no dB: the marks are eighths */
+#define AM_MKS_H 146
+#define AM_MKS_Y0 40                                    /* the meter: its top, its height */
+#define AM_MKS_MH 101
+static void am_mk_arrow(int32_t x, uint32_t v14, uint16_t c)   /* its tip at x */
+{
+    int32_t k, y = AM_MKS_Y0 + AM_MKS_MH - 1 - (int32_t)(v14 * (AM_MKS_MH - 1u) / 16383u);
+    for (k = 0; k < 8; k++)
+        cv_rect(x - k, y - k * 3 / 4, 1, 2 * (k * 3 / 4) + 1, c);
+}
+/* strip s's scribble rows 0 and 1 (HUI: its 4 characters, the track number) in a dark box h high at the top of a card */
+static void am_mk_rows(int32_t x, uint32_t s, int32_t h)
+{
+    uint16_t box = RGB(4, 6, 5);
+    uint32_t k;
+    char r[2][8];
+    if (am_mk.proto == AM_MK_HUI) {
+        memcpy(r[0], am_mk.hdisp[s], 4);
+        r[0][4] = 0;
+        fmt_int(r[1], (int32_t)s + 1);
+    } else {
+        memcpy(r[0], &am_mk.lcd[s * 7u], 7);
+        memcpy(r[1], &am_mk.lcd[56u + s * 7u], 7);
+        r[0][7] = r[1][7] = 0;
+    }
+    cv_rrect(x + 2, 2, AM_CARD_W - 4, h, -5, box, T_SURF);
+    for (k = 0; k < 2u; k++) {                          /* (the blanks around it off: centred, the larger face if it fits) */
+        uint16_t c = k ? RGB(250, 250, 250) : UX_NAME;
+        int32_t y = 2 + (h - 27) / 2 + (int32_t)k * 16;
+        char *p = r[k];
+        uint32_t n;
+        while (*p == ' ')
+            p++;
+        for (n = str_len(p); n && p[n - 1u] == ' '; n--)
+            p[n - 1u] = 0;
+        if (text_w(&AF_M, p) <= AM_CARD_W - 5)
+            cv_text_in(x + 2, y - AF_M_CAP_Y, AM_CARD_W - 4, &AF_M, p, c, box);
+        else
+            cv_text_in(x + 2, y + 1 - AF_S_CAP_Y, AM_CARD_W - 4, &AF_S, p, c, box);
+    }
+}
+static void am_draw_mk_strip(uint32_t i)
+{
+    static const uint8_t K[3] = {AM_MKS_MUTE, AM_MKS_SOLO, AM_MKS_REC};
+    static const char *const L[3] = {"M", "S", "R"};
+    uint32_t s = am.mkpage * 4u + i, k, pos = am_mk.ring[s] & 15u, ph = am.fphys[i];
+    int32_t x = AM_CARD_X(i) - (int32_t)i * 60, y, bx = x + 37, lit = (int32_t)am_mk_vu_shown(s) * AM_MKS_MH / 1000;
+    cv_begin(60, AM_MKS_H, T_BG);
+    cv_rect(x, 0, AM_CARD_W, AM_MKS_H, T_SURF);
+    am_mk_rows(x, s, 34);
+    am_mx_pan(x + 12, 49, pos ? (int32_t)((pos > 11u ? 11u : pos) - 1u) * 127 / 10 : 64, pos != 0);
+    for (k = 0; k < 3u; k++) {
+        const uint8_t *c = AM_MK_PADC[K[k]];
+        int on = am_mk_led_strip(K[k], s);
+        uint16_t bg = on ? RGB(c[0], c[1], c[2]) : RGB(44, 46, 48);
+        y = 63 + (int32_t)k * 27;
+        cv_rrect(x + 3, y, 19, 25, -4, bg, T_SURF);
+        cv_text_in(x + 3, y + CAP_IN(S, 25), 19, &AF_S, L[k], on ? RGB(0, 0, 0) : RGB(190, 190, 190), bg);
+    }
+    cv_rect(bx, AM_MKS_Y0, 8, AM_MKS_MH, RGB(20, 22, 21));
+    {                                                   /* the meter: green, yellow from 70 %, red from 90 % */
+        int32_t g = AM_MKS_MH * 7 / 10, yl = AM_MKS_MH * 9 / 10, b = AM_MKS_Y0 + AM_MKS_MH;
+        if (lit > 0)
+            cv_rect(bx, b - (lit < g ? lit : g), 8, lit < g ? lit : g, RGB(40, 230, 80));
+        if (lit > g)
+            cv_rect(bx, b - (lit < yl ? lit : yl), 8, (lit < yl ? lit : yl) - g, UX_NAME);
+        if (lit > yl)
+            cv_rect(bx, b - lit, 8, lit - yl, RGB(255, 40, 40));
+    }
+    if (am_mk.proto == AM_MK_MCU && ((am_mk.over >> s) & 1u))
+        cv_rect(bx, AM_MKS_Y0 - 2, 8, 2, RGB(255, 40, 40));
+    for (k = 0; k <= 8u; k++)
+        cv_rect(bx + 10, AM_MKS_Y0 + (int32_t)k * (AM_MKS_MH - 1) / 8, k & 1u ? 3 : 6, 1, T_MID);
+    if (ph <= 127u && !am_mk_taken(i, s, ph, ph))
+        am_mk_arrow(bx - 2, ph * 16383u / 127u, RGB(100, 100, 104));
+    am_mk_arrow(bx - 2, am_mk.fader[s], (am_mk.touched >> s) & 1u ? UX_AMBER : RGB(250, 250, 250));
+    cv_frame(x, 0, AM_CARD_W, AM_MKS_H, am_mk_led_strip(AM_MKS_SEL, s) ? RGB(250, 250, 250) : T_LINE);
+    cv_blit(i * 60u, AM_HEAD_H + 24u);
+}
+/* page V-POTS: a card for each V-Pot (K1-K8): the scribble rows, its ring as a bar that follows the DAW's ring mode (the
+ * line where it stands; pan and boost / cut filled from the middle, a level from the left, a spread both ways), a word on
+ * it (the value itself: row 1), the selected track framed in white, the bar amber while its pad (1-8, V-POT SELECT) is
+ * held; under them the assignment buttons, pads 9-16 in their order and colours, lit by the DAW */
+#define AM_MKV_H 61                                     /* a row of cards, the gap under it included */
+static const char *am_mk_vbar_word(uint32_t s)
+{
+    uint32_t r = am_mk.ring[s], pos = r & 15u, m = (r >> 4) & 3u;
+    int other = am_mk_led_fn(AM_MKF_A_SEND) || am_mk_led_fn(AM_MKF_A_EQ) || am_mk_led_fn(AM_MKF_A_PLUG) ||
+                am_mk_led_fn(AM_MKF_A_INST);            /* (the assign is not PAN) */
+    if (m == 2u)
+        return "LEVEL";
+    if (!pos || pos > 11u || (m == 0u && other))
+        return "";
+    if (m == 3u)
+        return "WIDTH";
+    if (other)
+        return pos < 6u ? "-" : pos > 6u ? "+" : "0";
+    return pos < 6u ? "<L" : pos > 6u ? "R>" : "<C>";
+}
+static void am_draw_mk_vpot(uint32_t s)
+{
+    int32_t x = AM_CARD_X(s & 3u) - (int32_t)(s & 3u) * 60, bx = x + 5, a, b, l;   /* the bar: 47 x 11, 4 a step */
+    uint32_t m = (am_mk.ring[s] >> 4) & 3u;
+    uint16_t in = RGB(12, 12, 16);
+    cv_begin(60, AM_MKV_H, T_BG);
+    cv_rect(x, 0, AM_CARD_W, AM_MKV_H - 2, T_SURF);
+    am_mk_rows(x, s, 31);
+    cv_rrect(bx - 1, 33, 49, 13, -3, (am.pads_held >> s) & 1u ? UX_AMBER : RGB(70, 72, 76), T_SURF);
+    cv_rrect(bx, 34, 47, 11, -2, in, RGB(70, 72, 76));
+    if (m != 2u)                                        /* the middle */
+        cv_rect(bx + 23, 35, 1, 9, RGB(70, 72, 76));
+    if (am_mk_vbar(am_mk.ring[s], &a, &b, &l)) {
+        if (b > a)
+            cv_rect(bx + 2 + a * 4, 36, (b - a) * 4 + 3, 7, RGB(40, 110, 130));
+        if (l >= 0)
+            cv_rect(bx + 2 + l * 4, 35, 3, 9, RGB(130, 215, 235));
+        else if (a == b)
+            cv_rect(bx + 2 + a * 4, 35, 3, 9, RGB(130, 215, 235));
+        else {                                          /* a spread: a line at either end */
+            cv_rect(bx + 2 + a * 4, 35, 3, 9, RGB(130, 215, 235));
+            cv_rect(bx + 2 + b * 4, 35, 3, 9, RGB(130, 215, 235));
+        }
+    }
+    cv_text_in(x, 47 - AF_S_CAP_Y, AM_CARD_W, &AF_S, am_mk_vbar_word(s), RGB(230, 230, 210), T_SURF);
+    cv_frame(x, 0, AM_CARD_W, AM_MKV_H - 2, am_mk_led_strip(AM_MKS_SEL, s) ? RGB(250, 250, 250) : T_LINE);
+    cv_blit((s & 3u) * 60u, AM_HEAD_H + 24u + (s >> 2) * AM_MKV_H);
+}
+static void am_draw_mk_assign(void)
+{
+    static const char *const N[4][8] = {{"TRK", "SND", "PAN", "EQ", "PLG", "INS", "FLP", "GLB"},   /* (AM_MKD_*, HUI) */
+                                        {"FST", "SND", "PAN", "EQ", "PLG", "LST", "FLP", "EDT"},
+                                        {"I/O", "SND", "PAN", "PG<", "PLG", "PG>", "FLP", "RTN"},
+                                        {"IN", "S-A", "PAN", "S-B", "S-C", "OUT", "S-D", "S-E"}};
+    uint32_t i;
+    cv_begin(240, 146u - 2u * AM_MKV_H, T_BG);
+    for (i = 0; i < 8u; i++) {
+        const uint8_t *c = (const uint8_t *)AM_PAD_RGB[8u + i];
+        uint32_t f = AM_MK_ASSIGN_PAD[i];
+        int lit = am_mk_led_fn(f) && !(am_mk_blink_fn(f) && ((fm1_ms / 250u) & 1u)), dn = (am.pads_held >> (8u + i)) & 1u;
+        uint16_t edge = dn ? RGB(250, 250, 250) : lit ? RGB(c[0], c[1], c[2]) : RGB(c[0] / 2, c[1] / 2, c[2] / 2);
+        uint16_t bg = dn || lit ? edge : RGB(c[0] / 6, c[1] / 6, c[2] / 6);
+        int dark = dn || c[0] * 3u + c[1] * 6u + c[2] >= 750u;
+        int32_t x = 1 + (int32_t)i * 30;
+        cv_rrect(x, 1, 28, 20, -4, edge, T_BG);
+        if (!dn && !lit)
+            cv_rrect(x + 1, 2, 26, 18, -3, bg, edge);
+        cv_text_in(x, 1 + CAP_IN(S, 20), 28, &AF_S, N[am_mk.proto == AM_MK_HUI ? 3u : am_mk.prof % 3u][i],
+                   (dn || lit) && dark ? RGB(0, 0, 0) : RGB(250, 250, 250), bg);
+    }
+    cv_blit(0, AM_HEAD_H + 24u + 2u * AM_MKV_H);
+}
+static void am_mk_tri(int32_t x, int32_t y, int32_t h, int right, uint16_t c);
+/* the pads' colours on SELECTED, SHIFT, F-KEYS, VIEWS: the LED and the button on the screen */
+static const uint8_t AM_MK_PGC[4][16][3] = {
+    {{255, 110, 0}, {255, 220, 0}, {255, 0, 0}, {60, 150, 255}, {40, 230, 80}, {255, 40, 40}, {255, 220, 0}, {255, 130, 0},
+     {200, 200, 210}, {200, 200, 210}, {60, 150, 255}, {60, 150, 255}, {230, 230, 230}, {40, 230, 80}, {255, 40, 40}, {255, 200, 0}},
+    {{60, 150, 255}, {60, 150, 255}, {60, 150, 255}, {60, 150, 255}, {255, 160, 0}, {255, 160, 0}, {255, 60, 60}, {40, 230, 80},
+     {0, 210, 220}, {0, 210, 220}, {200, 200, 210}, {200, 200, 210}, {190, 90, 255}, {190, 90, 255}, {255, 220, 0}, {255, 220, 0}},
+    {{255, 200, 0}, {255, 200, 0}, {255, 200, 0}, {255, 200, 0}, {255, 200, 0}, {255, 200, 0}, {255, 200, 0}, {255, 200, 0},
+     {60, 150, 255}, {60, 150, 255}, {60, 150, 255}, {60, 150, 255}, {60, 150, 255}, {60, 150, 255}, {60, 150, 255}, {60, 150, 255}},
+    {{40, 230, 80}, {40, 230, 80}, {40, 230, 80}, {40, 230, 80}, {40, 230, 80}, {40, 230, 80}, {40, 230, 80}, {40, 230, 80},
+     {255, 160, 0}, {255, 60, 60}, {255, 60, 60}, {230, 230, 230}, {255, 200, 0}, {60, 150, 255}, {190, 90, 255}, {190, 90, 255}}};
+/* pad p's button: its box (the DAW's LED lights it, white while held, dark where the DAW has none); returns its text colour */
+static uint16_t am_mk_pad_box(uint32_t p, int32_t x, int32_t y, int32_t w, int32_t h, uint16_t *bgp)
+{
+    const uint8_t *c = AM_MK_PGC[(am.mkpage - AM_MKP_SEL) & 3u][p];
+    uint32_t k, kind = am_mk_pad_led(am.mkpage, p, &k);
+    int dn = (am.pads_held >> p) & 1u, lit = am_mk_pad_lit(am.mkpage, p);
+    uint16_t edge, bg;
+    if (kind == 1u && !am_mk_has(k)) {
+        cv_rrect(x, y, w, h, -4, RGB(28, 30, 31), T_BG);
+        *bgp = RGB(28, 30, 31);
+        return RGB(80, 82, 84);
+    }
+    edge = dn ? RGB(250, 250, 250) : lit ? RGB(c[0], c[1], c[2]) : RGB(c[0] / 2, c[1] / 2, c[2] / 2);
+    bg = dn || lit ? edge : RGB(c[0] / 6, c[1] / 6, c[2] / 6);
+    cv_rrect(x, y, w, h, -4, edge, T_BG);
+    if (!dn && !lit)
+        cv_rrect(x + 1, y + 1, w - 2, h - 2, -3, bg, edge);
+    *bgp = bg;
+    return (dn || lit) && (dn || c[0] * 3u + c[1] * 6u + c[2] >= 750u) ? RGB(0, 0, 0) : RGB(250, 250, 250);
+}
+/* page SELECTED: the selected track large: its scribble rows, its V-Pot; its fader and meter (the widest thing here);
+ * MASTER and the sends small (a send's level is known only while it is moved); the 16 pads' buttons */
+#define AM_MKF_Y 9                                      /* the faders: their top, the big one's height, the small ones' */
+#define AM_MKF_H 86
+#define AM_MKF_HS 68
+static void am_mk_rail(int32_t cx, int32_t h, int32_t w, uint32_t v14, uint16_t c, uint16_t cap)   /* a fader, w its cap */
+{
+    int32_t y = AM_MKF_Y + h - 1 - (int32_t)(v14 * (uint32_t)(h - 1) / 16383u), ch = w > 20 ? 7 : 5;
+    cv_rect(cx - 1, y, 3, AM_MKF_Y + h - y, c);
+    cv_rrect(cx - w / 2, y - ch, w, 2 * ch + 1, -3, cap, RGB(20, 22, 21));
+    cv_rect(cx - w / 2 + 2, y, w - 4, 1, RGB(20, 22, 21));
+}
+static void am_draw_mk_sel(void)
+{
+    static const char *const FN[3] = {"MST", "SND1", "SND2"};
+    static const uint8_t FC[3][3] = {{240, 240, 240}, {150, 100, 255}, {0, 200, 220}};
+    static const char *const PN[3][16] = {
+        {"M", "S", "R", "MON", "RD", "WR", "TCH", "LAT", "UN", "RE", "<TR", "TR>", "", "", "", "CYC"},
+        {"M", "S", "R", "MON", "RD", "WR", "TCH", "LAT", "UN", "RE", "<TR", "TR>", "", "", "", "CYC"},
+        {"M", "S", "R", "MON", "S/A", "C/D", "BRW", "DTL", "UN", "RE", "<TR", "TR>", "", "", "", "LOP"}};
+    int sel = am_mk_selected();
+    uint32_t s = sel < 0 ? 0u : (uint32_t)sel, i, ph;
+    int32_t a, b, l, k;
+    uint16_t in = RGB(12, 12, 16), box = RGB(4, 6, 5), dk = RGB(20, 22, 21), ln = RGB(70, 72, 76), bg, fg;
+    char r[2][8];
+    cv_begin(240, 104, T_BG);
+    cv_rect(1, 1, 82, 102, T_SURF);                     /* the names and the V-Pot */
+    cv_rrect(4, 4, 76, 50, -6, box, T_SURF);
+    if (am_mk.proto == AM_MK_HUI) {
+        memcpy(r[0], am_mk.hdisp[s], 4);
+        r[0][4] = 0;
+        fmt_int(r[1], (int32_t)s + 1);
+    } else {
+        memcpy(r[0], &am_mk.lcd[s * 7u], 7);
+        memcpy(r[1], &am_mk.lcd[56u + s * 7u], 7);
+        r[0][7] = r[1][7] = 0;
+    }
+    if (sel < 0) {
+        cv_text_in(4, 14 - AF_S_CAP_Y, 76, &AF_S, "NO TRACK", T_MID, box);
+        cv_text_in(4, 34 - AF_S_CAP_Y, 76, &AF_S, "SELECTED", T_MID, box);
+    }
+    for (i = 0; i < 2u && sel >= 0; i++) {
+        char *p = r[i];
+        uint32_t n;
+        uint16_t c = i ? RGB(250, 250, 250) : UX_NAME;
+        while (*p == ' ')
+            p++;
+        for (n = str_len(p); n && p[n - 1u] == ' '; n--)
+            p[n - 1u] = 0;
+        if (text_w(&AF_H, p) <= 74)
+            cv_text_in(4, 11 + (int32_t)i * 23 - AF_H_CAP_Y, 76, &AF_H, p, c, box);
+        else
+            cv_text_in(4, 13 + (int32_t)i * 23 - AF_M_CAP_Y, 76, &AF_M, p, c, box);
+    }
+    cv_rrect(4, 60, 76, 17, -4, ln, T_SURF);
+    cv_rrect(5, 61, 74, 15, -3, in, ln);
+    if (sel >= 0 && ((am_mk.ring[s] >> 4) & 3u) != 2u)
+        cv_rect(42, 62, 1, 13, ln);
+    if (sel >= 0 && am_mk_vbar(am_mk.ring[s], &a, &b, &l)) {
+        if (b > a)
+            cv_rect(7 + a * 67 / 10, 64, b * 67 / 10 - a * 67 / 10 + 3, 9, RGB(40, 110, 130));
+        if (l >= 0) {
+            cv_rect(7 + l * 67 / 10, 62, 3, 13, RGB(130, 215, 235));
+        } else {
+            cv_rect(7 + a * 67 / 10, 62, 3, 13, RGB(130, 215, 235));
+            cv_rect(7 + b * 67 / 10, 62, 3, 13, RGB(130, 215, 235));
+        }
+    }
+    if (sel >= 0)
+        cv_text_in(4, 85 - AF_M_CAP_Y, 76, &AF_M, am_mk_vbar_word(s), RGB(230, 230, 210), T_SURF);
+    cv_frame(1, 1, 82, 102, T_LINE);
+    cv_rect(85, 1, 70, 102, T_SURF);                    /* its fader and its meter */
+    cv_rrect(101, AM_MKF_Y - 3, 8, AM_MKF_H + 6, -3, dk, T_SURF);
+    for (k = 0; k <= 8; k++)
+        cv_rect(122, AM_MKF_Y + k * (AM_MKF_H - 1) / 8, k & 1 ? 3 : 6, 1, T_MID);
+    cv_rect(131, AM_MKF_Y - 3, 20, AM_MKF_H + 6, dk);
+    if (sel >= 0) {
+        uint32_t lit = am_mk_vu_shown(s) * 23u / 1000u;   /* (23 segments of 3, 1 apart) */
+        for (i = 0; i < 23u; i++) {
+            uint16_t c = i >= 21u ? RGB(255, 40, 40) : i >= 16u ? UX_NAME : RGB(40, 230, 80);
+            uint16_t d = i >= 21u ? RGB(50, 14, 14) : i >= 16u ? RGB(44, 40, 8) : RGB(12, 40, 20);
+            cv_rect(133, AM_MKF_Y + AM_MKF_H - 1 - (int32_t)i * 4, 16, 3, i < lit ? c : d);
+        }
+        if (am_mk.proto == AM_MK_MCU && ((am_mk.over >> s) & 1u))
+            cv_rect(133, AM_MKF_Y - 3, 16, 3, RGB(255, 40, 40));
+        ph = am.fphys[0];
+        if (ph <= 127u && !am_mk_taken(0, s, ph, ph))   /* (where the SMK's fader waits) */
+            cv_rect(89, AM_MKF_Y + AM_MKF_H - 2 - (int32_t)(ph * (AM_MKF_H - 1u) / 127u), 32, 3, RGB(100, 100, 104));
+        am_mk_rail(105, AM_MKF_H, 30, am_mk.fader[s], UX_NAME, (am_mk.touched >> s) & 1u ? UX_AMBER : RGB(240, 240, 240));
+    }
+    cv_frame(85, 1, 70, 102, RGB(250, 250, 250));
+    cv_rect(157, 1, 82, 102, T_SURF);                   /* MASTER, SEND 1, SEND 2 */
+    for (i = 0; i < 3u; i++) {
+        int32_t cx = 157 + 14 + (int32_t)i * 27;
+        uint16_t c = RGB(FC[i][0], FC[i][1], FC[i][2]);
+        int32_t v = -1;
+        cv_rrect(cx - 3, AM_MKF_Y - 3, 7, AM_MKF_HS + 6, -3, dk, T_SURF);
+        if (i == 0u && am_mk.proto == AM_MK_MCU)
+            v = am_mk.fader[AM_MK_STRIPS];
+        else if (i && am.mksend == i && sel >= 0 && am_mk_vbar(am_mk.ring[s], &a, &b, &l) && l >= 0)
+            v = l * 16383 / 10;
+        ph = am.fphys[1];
+        if (i == 0u && v >= 0 && ph <= 127u && !am_mk_taken(1, AM_MK_STRIPS, ph, ph))
+            cv_rect(cx - 10, AM_MKF_Y + AM_MKF_HS - 2 - (int32_t)(ph * (AM_MKF_HS - 1u) / 127u), 21, 3, RGB(100, 100, 104));
+        if (v >= 0)
+            am_mk_rail(cx, AM_MKF_HS, 18, (uint32_t)v, c, i == 0u && (am_mk.touched >> AM_MK_STRIPS) & 1u ? UX_AMBER
+                                                                                             : RGB(220, 220, 220));
+        cv_text_in(cx - 14, 89 - AF_S_CAP_Y, 28, &AF_S, i ? (i == 1u ? "S1" : "S2") : FN[0], c, T_SURF);
+    }
+    cv_frame(157, 1, 82, 102, T_LINE);
+    cv_blit(0, AM_HEAD_H + 24u);
+    cv_begin(240, 42, T_BG);                            /* the pads, as they lie: 2 rows of 8 */
+    for (i = 0; i < 16u; i++) {
+        int32_t x = 1 + (int32_t)(i & 7u) * 30, y = (int32_t)(i >> 3) * 21 + 1, cx = x + 14;
+        fg = am_mk_pad_box(i, x, y, 28, 19, &bg);
+        if (i == 12u)
+            cv_rect(cx - 5, y + 5, 10, 10, fg);
+        else if (i == 13u)
+            am_mk_tri(cx - 3, y + 4, 12, 1, fg);
+        else if (i == 14u)
+            cv_rrect(cx - 5, y + 5, 10, 10, -5, fg == RGB(250, 250, 250) ? RGB(255, 60, 60) : fg, bg);
+        else
+            cv_text_in(x, y + CAP_IN(S, 19), 28, &AF_S, PN[am_mk.proto == AM_MK_HUI ? 0u : am_mk.prof % 3u][i], fg, bg);
+    }
+    cv_blit(0, AM_HEAD_H + 128u);
+}
+static void am_mk_knob_names(const char *const *n, int lit0)   /* the knobs' names, 2 rows of 4 as on the SMK (240 x 34) */
+{
+    uint32_t j;
+    cv_begin(240, 34, T_BG);
+    for (j = 0; j < 8u; j++) {
+        int32_t x = (int32_t)(j & 3u) * 60, y = (int32_t)(j >> 2) * 17;
+        int lit = (int)j == lit0;
+        uint16_t bg = lit ? RGB(255, 140, 0) : T_SURF;
+        cv_rect(x + 1, y + 1, 58, 15, bg);
+        cv_text_in(x + 1, y + 1 + CAP_IN(M, 15), 58, &AF_M, n[j], lit ? RGB(0, 0, 0) : RGB(250, 250, 250), bg);
+    }
+    cv_blit(0, AM_HEAD_H + 136u);
+}
+/* pages SHIFT, F-KEYS, VIEWS: the 16 pads' buttons, 4 rows of 4 with their numbers; the knobs under them */
+static void am_mk_num(int32_t x, int32_t y, uint32_t n, uint16_t c)   /* 1..16 in 3 x 5 digits */
+{
+    static const uint16_t G[10] = {0x7B6F, 0x2C97, 0x73E7, 0x73CF, 0x5BC9, 0x79CF, 0x79EF, 0x7249, 0x7BEF, 0x7BCF};
+    uint32_t i, d;
+    if (n >= 10u) {
+        am_mk_num(x, y, n / 10u, c);
+        x += 4;
+    }
+    d = G[n % 10u];
+    for (i = 0; i < 15u; i++)
+        if ((d >> (14u - i)) & 1u)
+            cv_rect(x + (int32_t)(i % 3u), y + (int32_t)(i / 3u), 1, 1, c);
+}
+static void am_draw_mk_cells(void)
+{
+    const char *kn[8] = {"CHAN", "BANK", "JOG", "MSTR", "MARK", "NUDGE", "TRACK", 0};
+    uint32_t p, k;
+    cv_begin(240, 112, T_BG);
+    for (p = 0; p < 16u; p++) {
+        int32_t x = 1 + (int32_t)(p & 3u) * 60, y = 1 + (int32_t)(p >> 2) * 28;
+        uint16_t bg, fg = am_mk_pad_box(p, x, y, 58, 26, &bg);
+        const char *t;
+        (void)am_mk_pad_led(am.mkpage, p, &k);
+        t = am_mk_fn_name(k);
+        am_mk_num(x + 4, y + 3, p + 1u, fg);
+        if (am.mkpage == AM_MKP_FKEYS && text_w(&AF_H, t) <= 42)
+            cv_text_in(x + 8, y + CAP_IN(H, 26), 48, &AF_H, t, fg, bg);
+        else if (text_w(&AF_M, t) <= 54)
+            cv_text_in(x, y + 11 - AF_M_CAP_Y, 58, &AF_M, t, fg, bg);
+        else
+            cv_text_in(x, y + 12 - AF_S_CAP_Y, 58, &AF_S, t, fg, bg);
+    }
+    cv_blit(0, AM_HEAD_H + 24u);
+    kn[7] = am_mk.proto == AM_MK_HUI ? "HUI" : am.dawm == AM_DW_FL ? "FL" : AM_MKD_NAME[am_mk.prof % AM_MKD_N];
+    am_mk_knob_names(kn, am.mkjog_ms && am.mkjog ? 2 : -1);
 }
 static void am_draw_daw(void)
 {
     char t[48];
     uint32_t j;
-    int on = am_mk_online(), hui = am_mk.proto == AM_MK_HUI, sel = am_mk_selected();
+    int on = am_mk_online(), hui = am_mk.proto == AM_MK_HUI;
     am.mkdraw_ms = fm1_ms;
-    cv_begin(240, 24, T_BG);                            /* the top line */
-    str_cpy(t, hui ? "HUI" : "MCU", sizeof t);
-    str_cpy(t + 3, on ? " ON" : " OFF", sizeof t - 3u);
-    cv_text(4, CAP_IN(S, 24), &AF_S, t, on ? RGB(40, 230, 80) : T_MID);
-    str_cpy(t, am.mkpage == 0u ? "P1 FADERS" : am.mkpage == 1u ? "P2 V-POTS" : "P3 NAV", sizeof t);
-    cv_text(54, CAP_IN(S, 24), &AF_S, t, RGB(250, 250, 250));
-    if (am.mkpage == 2u) {
-        am_mk_chip(236, "CYCLE", am_mk_led_fn(AM_MKF_CYCLE), UX_NAME);
-        am_mk_chip(186, "ZOOM", am_mk_led_fn(AM_MKF_ZOOM), UX_NAME);
-        am_mk_chip(142, "SCRUB", am_mk_led_fn(AM_MKF_SCRUB), UX_NAME);
-    } else {
-        am_mk_pos_text(t, sizeof t);
-        cv_text_r(236, CAP_IN(M, 24), &AF_M, t, UX_NAME, T_BG);
+    cv_begin(240, 24, T_BG);                            /* the top line: the link, the page, the position; a message in
+                                                         * the link's place (no footer here), alone if it is long */
+    {
+        int32_t x1;
+        int msg = am.msg_ms && am.msg[0];
+        if (msg) {
+            x1 = 4 + text_w(&AF_S, am.msg);
+            cv_text(4, CAP_IN(S, 24), &AF_S, am.msg, UX_AMBER);
+        } else {
+            str_cpy(t, hui ? "HUI" : "MCU", sizeof t);
+            str_cpy(t + 3, on ? " ON" : " OFF", sizeof t - 3u);
+            cv_text(4, CAP_IN(S, 24), &AF_S, t, on ? RGB(40, 230, 80) : T_MID);
+            x1 = 4 + text_w(&AF_S, t) + 5;
+            if (am.mkmod) {                             /* (the modifiers armed, for the page's name) */
+                static const char *const MN[4] = {"SHIFT", "OPT", "CTRL", "ALT"};
+                for (j = 0; j < 4u; j++)
+                    if ((am.mkmod >> j) & 1u) {
+                        cv_text(x1, CAP_IN(S, 24), &AF_S, MN[j], UX_AMBER);
+                        x1 += text_w(&AF_S, MN[j]) + 5;
+                    }
+            } else {
+                cv_text(x1, CAP_IN(S, 24), &AF_S, AM_MKP_NAME[am.mkpage % AM_MKP_N], RGB(250, 250, 250));
+                x1 = 0;
+            }
+        }
+        if (am.mkpage != AM_MKP_NAV) {
+            am_mk_pos_text(t, sizeof t);
+            if ((!msg && !am.mkmod) || x1 + 6 <= 236 - text_w(&AF_M, t))
+                cv_text_r(236, CAP_IN(M, 24), &AF_M, t, UX_NAME, T_BG);
+        } else if (!msg) {
+            int smpte;
+            (void)am_mk_pos16(&smpte);                  /* (what the ruler counts: bars of 4/4, or seconds) */
+            cv_text_r(236, CAP_IN(M, 24), &AF_M, smpte ? "SMPTE" : "BEATS", UX_NAME, T_BG);
+        }
     }
     cv_rect(0, 23, 240, 1, T_LINE);
     cv_blit(0, AM_HEAD_H);
-    cv_begin(240, 124, T_BG);
-    if (am.mkpage == 2u) {
-        am_mk_timeline();
-    } else {
-        for (j = 0; j < 8u; j++) {                      /* the 8 tracks: 2 rows of 4 */
-            int32_t x0 = (int32_t)(j & 3u) * 60, y0 = (int32_t)(j >> 2) * 62, k;
-            uint32_t v;
-            if ((int)j == sel)
-                cv_frame(x0, y0, 60, 62, RGB(40, 120, 255));
-            if (hui) {
-                memcpy(t, am_mk.hdisp[j], 4);
-                t[4] = 0;
-            } else {
-                memcpy(t, &am_mk.lcd[j * 7u], 7);
-                t[7] = 0;
-            }
-            cv_text_in(x0 + 1, y0 + 3 - AF_S_CAP_Y, 54, &AF_S, t, UX_NAME, T_BG);
-            if (!hui) {
-                memcpy(t, &am_mk.lcd[56u + j * 7u], 7);
-                t[7] = 0;
-                cv_text_in(x0 + 1, y0 + 17 - AF_S_CAP_Y, 54, &AF_S, t, RGB(250, 250, 250), T_BG);
-            } else {
-                fmt_int(t, (int32_t)j + 1);
-                cv_text_in(x0 + 1, y0 + 17 - AF_S_CAP_Y, 54, &AF_S, t, T_MID, T_BG);
-            }
-            if (am.mkpage == 0u) {                      /* the fader: the DAW's position */
-                uint32_t w = (uint32_t)am_mk.fader[j] * 48u / 16383u;
-                cv_rect(x0 + 4, y0 + 34, 48, 6, T_LINE);
-                cv_rect(x0 + 4, y0 + 34, (int32_t)w, 6, (am_mk.touched >> j) & 1u ? UX_AMBER : RGB(220, 220, 220));
-            } else {
-                am_mk_ring_draw(x0 + 2, y0 + 32, am_mk.ring[j]);
-            }
-            for (k = 0; k < 3; k++) {                   /* MUTE SOLO REC */
-                static const char *const L[3] = {"M", "S", "R"};
-                static const uint8_t K[3] = {AM_MKS_MUTE, AM_MKS_SOLO, AM_MKS_REC};
-                int lit = am_mk_led_strip(K[k], j);
-                const uint8_t *c = AM_MK_PADC[K[k]];
-                uint16_t col = lit ? RGB(c[0], c[1], c[2]) : T_LINE;
-                cv_rect(x0 + 4 + k * 17, y0 + 45, 15, 13, col);
-                cv_text_in(x0 + 4 + k * 17, y0 + 47 - AF_S_CAP_Y, 15, &AF_S, L[k], lit ? RGB(0, 0, 0) : T_MID, col);
-            }
-            v = am_mk_vu_shown(j);                      /* the meter: a thin bar at the right */
-            cv_rect(x0 + 55, y0 + 3, 3, 56, T_LINE);
-            if (v)
-                cv_rect(x0 + 55, y0 + 59 - (int32_t)(v * 56u / 1000u), 3, (int32_t)(v * 56u / 1000u),
-                        v > 900u ? RGB(255, 40, 40) : v > 700u ? UX_NAME : RGB(40, 230, 80));
-            if (!hui && ((am_mk.over >> j) & 1u))
-                cv_rect(x0 + 55, y0 + 1, 3, 2, RGB(255, 40, 40));
-        }
+    if (am.mkpage != AM_MKP_NAV) {
+        for (j = 0; j < 4u && AM_MK_GRP(am.mkpage); j++)
+            am_draw_mk_strip(j);
+        for (j = 0; j < 8u && am.mkpage == AM_MKP_VPOTS; j++)
+            am_draw_mk_vpot(j);
+        if (am.mkpage == AM_MKP_VPOTS)
+            am_draw_mk_assign();
+        if (am.mkpage == AM_MKP_SEL)
+            am_draw_mk_sel();
+        if (am.mkpage >= AM_MKP_SHIFT)
+            am_draw_mk_cells();
+        am_shown_ok = 0;
+        return;
     }
+    cv_begin(240, 112, T_BG);
+    am_mk_timeline();
     cv_blit(0, AM_HEAD_H + 24u);
-    cv_begin(240, 22, T_BG);                            /* the line under: the pads, F1-F4 / the knobs */
-    cv_rect(0, 0, 240, 1, T_LINE);
-    if (am.mkpage == 2u) {
-        static const char *const KN[8] = {"JOG", "ZM H", "ZM V", "TRK", "MRK", "NDG", "BNK", "CHN"};
-        for (j = 0; j < 8u; j++)
-            cv_text_in((int32_t)j * 30, CAP_IN(S, 22), 30, &AF_S, KN[j], j == 0u ? UX_NAME : T_MID, T_BG);
-    } else {
-        str_cpy(t, am.mkpage == 0u ? "MUTE/SOLO (HOLD: REC)" : "SEL (HOLD: PUSH)/ASSIGN", sizeof t);
-        cv_text(4, CAP_IN(S, 22), &AF_S, t, T_MID);
-        if (am.mksend) {
-            str_cpy(t, am.mksend == 1u ? "SEND 1" : "SEND 2", sizeof t);
-        } else if (sel >= 0) {
-            str_cpy(t, "F1 TRK ", sizeof t);
-            fmt_int(t + str_len(t), sel + 1);
-        } else {
-            str_cpy(t, hui ? "" : "PN", sizeof t);
-            t[0] = 0;
-            if (!hui) {
-                t[0] = am_mk.asgn[1];
-                t[1] = am_mk.asgn[0];
-                t[2] = 0;
-            }
-        }
-        cv_text_r(236, CAP_IN(S, 22), &AF_S, t, UX_NAME, T_BG);
+    {                                                   /* (K1 lit while it turns) */
+        static const char *const KN[8] = {"JOG", "ZM H", "ZM V", "TRACK", "MARK", "NUDGE", "BANK", "CHAN"};
+        am_mk_knob_names(KN, am.mkjog_ms && am.mkjog ? 0 : -1);
     }
-    cv_blit(0, AM_HEAD_H + 148u);
     am_shown_ok = 0;
 }
-/* the transport card (the strip in DAW MODE): RTZ, REWIND, FAST FWD, PLAY / STOP, RECORD (CYCLE does not fit with
- * the button names: its state is on page 3 and the SCALE button's LED), each lit by the
- * DAW's LED (PLAY green, REC red, the others yellow; blinking when the DAW blinks it), white for 150 ms on a press,
- * the SMK button's name under it */
+/* the transport card (DAW MODE: the strip and the footer's room; its messages are in the top line): RTZ blue, REWIND and
+ * FAST FWD yellow, PLAY / STOP green, RECORD red; dark until the DAW's LED lights it (blinking when the DAW blinks it),
+ * white for 150 ms on a press, the SMK button's name under it. CYCLE: page NAV and the SCALE button's LED */
 static void am_mk_tri(int32_t x, int32_t y, int32_t h, int right, uint16_t c)   /* a triangle h high, w = h / 2 */
 {
     int32_t i, w = h / 2;
@@ -672,61 +1086,75 @@ static void am_mk_tri(int32_t x, int32_t y, int32_t h, int right, uint16_t c)   
         cv_rect(right ? x + i : x + w - i, y + (h - hh) / 2, 1, hh, c);
     }
 }
+/* the buttons' names under them: 5 x 7 capitals (smaller than AF_S), only the letters they need */
+static void am_mk_tiny(int32_t x, int32_t w, int32_t y, const char *s, uint16_t c)
+{
+    static const char A[] = "PATCHRFXSEQLY";
+    static const uint8_t G[13][7] = {
+        {30, 17, 17, 30, 16, 16, 16}, {14, 17, 17, 31, 17, 17, 17}, {31, 4, 4, 4, 4, 4, 4}, {14, 17, 16, 16, 16, 17, 14},
+        {17, 17, 17, 31, 17, 17, 17}, {30, 17, 17, 30, 20, 18, 17}, {31, 16, 16, 30, 16, 16, 16}, {17, 17, 10, 4, 10, 17, 17},
+        {15, 16, 16, 14, 1, 1, 30}, {31, 16, 16, 30, 16, 16, 31}, {14, 17, 17, 17, 21, 18, 13}, {16, 16, 16, 16, 16, 16, 31},
+        {17, 17, 10, 4, 4, 4, 4}};
+    const char *p;
+    int32_t tw = 0, i, j, k;
+    for (p = s; *p; p++)
+        tw += *p == ' ' ? 4 : 6;
+    x += (w - tw + 1) / 2;
+    for (p = s; *p; p++) {
+        for (k = 0; k < 13 && A[k] != *p; k++)
+            ;
+        for (j = 0; k < 13 && j < 7; j++)
+            for (i = 0; i < 5; i++)
+                if ((G[k][j] >> (4 - i)) & 1)
+                    cv_rect(x + i, y + j, 1, 1, c);
+        x += *p == ' ' ? 4 : 6;
+    }
+}
 static void am_mk_transport(void)
 {
     static const uint8_t F[5] = {AM_MKF_RTZ, AM_MKF_REW, AM_MKF_FF, AM_MKF_PLAY, AM_MKF_REC};
     static const char *const L[5] = {"PATCH", "PARA", "FX", "SEQ PLAY", "SEQ REC"};
-    int32_t x = 0, i, W[5], tw = 0, extra;
-    int blink_off = (fm1_ms / 250u) & 1u;
-    for (i = 0; i < 5; i++) {                           /* (the cells: the names' widths, the rest shared) */
-        W[i] = text_w(&AF_S, L[i]) + 4;
-        if (W[i] < 30)
-            W[i] = 30;
-        tw += W[i];
-    }
-    extra = tw < 240 ? (240 - tw) / 5 : 0;
-    for (i = 0; i < 5; i++)
-        W[i] += extra;
+    static const uint8_t C[5][3] = {{60, 150, 255}, {255, 200, 0}, {255, 200, 0}, {40, 230, 80}, {255, 40, 40}};
+    int32_t x = 0, i;
+    cv_begin(240, 240 - AM_STRIP_Y, T_BG);
     for (i = 0; i < 5; i++) {
         uint32_t f = F[i];
         int lit = f == AM_MKF_RTZ && am_mk.proto == AM_MK_MCU ? 0 : am_mk_led_fn(f);
-        int fl = am.mkflash_ms && am.mkflash == f + 1u, cx = x + W[i] / 2;
-        uint16_t c;
-        if (lit && am_mk_blink_fn(f) && blink_off)
+        int fl = am.mkflash_ms && am.mkflash == f + 1u;
+        int32_t w = i == 3 ? 64 : 44, cx = x + w / 2;
+        uint16_t full = RGB(C[i][0], C[i][1], C[i][2]), edge, bg, c;
+        if (lit && am_mk_blink_fn(f) && ((fm1_ms / 250u) & 1u))
             lit = 0;
-        c = fl ? RGB(250, 250, 250) : !lit ? T_MID : f == AM_MKF_PLAY ? RGB(40, 230, 80) : f == AM_MKF_REC ? RGB(255, 40, 40)
-                                                                                           : UX_NAME;
-        if (lit || fl)
-            cv_rect(x + 2, 1, W[i] - 4, 17, fl ? RGB(70, 70, 70) : RGB(30, 30, 30));
+        edge = fl ? RGB(250, 250, 250) : lit ? full : RGB(C[i][0] / 2, C[i][1] / 2, C[i][2] / 2);
+        bg = fl || lit ? edge : RGB(C[i][0] / 6, C[i][1] / 6, C[i][2] / 6);
+        c = fl || lit ? RGB(0, 0, 0) : full;
+        cv_rrect(x + 2, 2, w - 4, 35, -6, edge, T_BG);
+        if (!fl && !lit)
+            cv_rrect(x + 3, 3, w - 6, 33, -5, bg, edge);
         switch (f) {
         case AM_MKF_RTZ:
-            cv_rect(cx - 7, 3, 2, 12, c);
-            am_mk_tri(cx - 5, 3, 12, 0, c);
-            am_mk_tri(cx + 1, 3, 12, 0, c);
+            cv_rect(cx - 13, 10, 3, 19, c);
+            am_mk_tri(cx - 9, 10, 19, 0, c);
+            am_mk_tri(cx + 2, 10, 19, 0, c);
             break;
         case AM_MKF_REW:
-            am_mk_tri(cx - 7, 3, 12, 0, c);
-            am_mk_tri(cx, 3, 12, 0, c);
+            am_mk_tri(cx - 11, 10, 19, 0, c);
+            am_mk_tri(cx, 10, 19, 0, c);
             break;
         case AM_MKF_FF:
-            am_mk_tri(cx - 7, 3, 12, 1, c);
-            am_mk_tri(cx, 3, 12, 1, c);
+            am_mk_tri(cx - 10, 10, 19, 1, c);
+            am_mk_tri(cx + 1, 10, 19, 1, c);
             break;
-        case AM_MKF_PLAY:                               /* STOP and PLAY: the one a press sends brighter */
-            cv_rect(cx - 12, 4, 10, 10, am_mk_led_fn(AM_MKF_PLAY) ? RGB(250, 250, 250) : T_MID);
-            am_mk_tri(cx + 3, 3, 12, 1, c);
+        case AM_MKF_PLAY:                               /* STOP and PLAY */
+            cv_rect(cx - 21, 11, 17, 17, c);
+            am_mk_tri(cx + 7, 9, 21, 1, c);
             break;
-        case AM_MKF_REC:
-            cv_rect(cx - 4, 3, 9, 12, c);
-            cv_rect(cx - 6, 5, 13, 8, c);
-            break;
-        default:                                        /* CYCLE: a loop */
-            cv_frame(cx - 9, 4, 18, 10, c);
-            am_mk_tri(cx + 5, 1, 6, 1, c);
+        default:                                        /* RECORD */
+            cv_rrect(cx - 10, 9, 20, 20, -10, c, bg);
             break;
         }
-        cv_text_in(x, 19 - AF_S_CAP_Y, W[i], &AF_S, L[i], lit ? RGB(250, 250, 250) : T_MID, T_BG);
-        x += W[i];
+        am_mk_tiny(x, w, 39, L[i], lit || fl ? RGB(250, 250, 250) : RGB(190, 190, 190));
+        x += w;
     }
 }
 
@@ -879,7 +1307,7 @@ static void am_strip_keys(void)
         if (j >= 0 && j < (int32_t)AM_KEYS)
             held |= (uint64_t)1u << j;
     }
-    if (am.pers == AM_P_DUMB && am.kb.scale != AM_SC_CHROM) {   /* the scale: off-scale keys grey, the root marked */
+    if (AM_KB() && am.kb.scale != AM_SC_CHROM) {   /* the scale: off-scale keys grey, the root marked */
         for (k = 0; k < AM_KEYS; k++) {
             uint32_t kind;
             int32_t n = am_key_out(k, &kind);
@@ -915,28 +1343,24 @@ static void am_draw_strip(void)
 {
     char b[16], n[8];
     cv_begin(240, AM_STRIP_H, T_BG);
-    if (AM_ABL()) {                                     /* ABLETON PUSH: what the pads do (SEQ REC: the other layer) */
-        cv_text_in(0, CAP_IN(S, AM_STRIP_H), 240, &AF_S, am_btn_held(AM_B_SEQ_REC) ? "PADS: DEVICE 1-8 / ARM, SCENE, TRACK"
-                                                                                    : "PADS: TRANSPORT / MUTE 1-4 SOLO 1-4",
-                   T_MID, T_BG);
-    } else if (am.pers == AM_P_MCU) {                   /* DAW MODE: the transport card */
+    if (AM_VP() == AM_P_MCU) {                   /* DAW MODE: the transport card */
         am_mk_transport();
-    } else if (am.pers == AM_P_DUMB && am.page == AM_PG_MOUSE && !am.wstrip_ms) {   /* Mouse Mode: the button, else the map */
+    } else if (AM_VP() == AM_P_DUMB && am.page == AM_PG_MOUSE && !am.wstrip_ms) {   /* Mouse Mode: the button, else the map */
         const char *t = amm.snap ? "SNAP: LEFT DOWN, BACK ON RELEASE"
                         : (amm.btn & 1u) ? "LEFT BUTTON DOWN (DRAG)" : "K1 K2 SNAP  K3 K4 DRAG  K5 K6 MOVE";
         cv_text_in(0, CAP_IN(S, AM_STRIP_H), 240, &AF_S, t, (amm.btn & 1u) || amm.snap ? UX_NAME : T_MID, T_BG);
-    } else if (am.pers == AM_P_DUMB && apt.dn) {                   /* (PATCH held elsewhere: the map) */
+    } else if (AM_VP() == AM_P_DUMB && apt.dn) {                   /* (PATCH held elsewhere: the map) */
         cv_text_in(0, CAP_IN(S, AM_STRIP_H), 240, &AF_S, am_pp_strip(), UX_NAME, T_BG);
-    } else if (am.pers == AM_P_DUMB && am.page == AM_PG_FX) {     /* the FX pages: what holding FX does, or a knob on */
+    } else if (AM_VP() == AM_P_DUMB && am.page == AM_PG_FX) {     /* the FX pages: what holding FX does, or a knob on */
         const char *t = am.fx_dn ? (am_btn_held(AM_B_SEQ_REC) ? "FX + SEQ REC + A KNOB: CLEAR IT" : "TURN A KNOB: SAVE THE POINTER")
                         : amm.snap != AM_SN_OFF && amm.snap_kind == 1u ? "RELEASED: SNAPS TO THE SAVED SPOT"
                         : "PADS: PAGES 1-16   K1-K8: THE SLOTS";
         cv_text_in(0, CAP_IN(S, AM_STRIP_H), 240, &AF_S, t, am.fx_dn ? UX_NAME : T_MID, T_BG);
-    } else if (am.pers == AM_P_DUMB && am.page == AM_PG_PADS) {   /* the pad page: CLEAR asked, else how to save */
+    } else if (AM_VP() == AM_P_DUMB && am.page == AM_PG_PADS) {   /* the pad page: CLEAR asked, else how to save */
         cv_text_in(0, CAP_IN(S, AM_STRIP_H), 240, &AF_S,
                    am.pclr_ms ? "TURN K2 AGAIN TO CLEAR THIS PAD" : "PARA HELD + A PAD: SAVE THE POINTER",
                    am.pclr_ms ? UX_NAME : T_MID, T_BG);
-    } else if (am.pers == AM_P_DUMB && am.page == AM_PG_CONFIG) {    /* TITLE: the keybed's letters; else what the row does */
+    } else if (AM_VP() == AM_P_DUMB && am.page == AM_PG_CONFIG) {    /* TITLE: the keybed's letters; else what the row does */
         if (am_cf_kind() == AM_CR_TITLE) {
             am_strip_letters();
         } else {
@@ -944,16 +1368,16 @@ static void am_draw_strip(void)
             am_cf_hint(t, sizeof t);
             cv_text_in(0, CAP_IN(S, AM_STRIP_H), 240, &AF_S, t, UX_NAME, T_BG);
         }
-    } else if (am.pers == AM_P_DUMB && am.learn && am.nsel != 0xFFu) {
+    } else if (AM_VP() == AM_P_DUMB && am.learn && am.nsel != 0xFFu) {
         cv_text_in(0, CAP_IN(S, AM_STRIP_H), 240, &AF_S, "< > PICK, RELEASE SEQ REC: CONFIG", UX_NAME, T_BG);
-    } else if (am.pers == AM_P_DUMB && (am.page == AM_PG_GLOBAL || am.page == AM_PG_KEYS) && am.gcurve) {   /* the curve view's knobs */
+    } else if (AM_VP() == AM_P_DUMB && (am.page == AM_PG_GLOBAL || am.page == AM_PG_KEYS) && am.gcurve) {   /* the curve view's knobs */
         cv_text_in(0, CAP_IN(S, AM_STRIP_H), 240, &AF_S, "K1-K4 POINTS  K5 PRESET  K6 FIXED", UX_NAME, T_BG);
-    } else if (am.pers == AM_P_DUMB && am.page == AM_PG_GLOBAL) {     /* what the row's value does */
+    } else if (AM_VP() == AM_P_DUMB && am.page == AM_PG_GLOBAL) {     /* what the row's value does */
         uint8_t r[AM_GROWS_MAX];
         uint32_t nr = am_grows(r);
         cv_text_in(0, CAP_IN(S, AM_STRIP_H), 240, &AF_S, am_grow_hint(r[am.grow < nr ? am.grow : nr - 1u]), UX_NAME,
                    T_BG);
-    } else if (am.pers == AM_P_DUMB && am.learn) {            /* learn: the last fader's CC large, else what to do */
+    } else if (AM_VP() == AM_P_DUMB && am.learn) {            /* learn: the last fader's CC large, else what to do */
         if (am.learn_f && am.learn_last >= 8u) {
             b[0] = 'F';
             b[1] = (char)('1' + am.learn_last - 8u);
@@ -965,12 +1389,12 @@ static void am_draw_strip(void)
                        am.page == AM_PG_KNOBS ? "LEARN: TURN A KNOB OR MOVE A FADER" : "LEARN: MOVE A FADER", UX_NAME,
                        T_BG);
         }
-    } else if (am.pers == AM_P_DUMB && am.prog_ms) {
+    } else if (AM_VP() == AM_P_DUMB && am.prog_ms) {
         fmt_int(n, am.prog);
         am_strip_big("PROGRAM", "", n);
-    } else if (am.pers == AM_P_DUMB && am.wstrip_ms) {
+    } else if (AM_VP() == AM_P_DUMB && am.wstrip_ms) {
         am_strip_wheels();
-    } else if (am.pers == AM_P_DUMB && am.fstrip_ms && am.page == AM_PG_KNOBS) {
+    } else if (AM_VP() == AM_P_DUMB && am.fstrip_ms && am.page == AM_PG_KNOBS) {
         am_strip_faders();
     } else {
         am_strip_keys();
@@ -997,7 +1421,7 @@ static void am_draw_pads(void)                          /* MIDI CTRL: dim, a pad
 {
     uint32_t p;
     for (p = 0; p < PADLED_N; p++) {
-        if (am.pers == AM_P_REMOTE && p < 16u) {        /* (stage 3) FM1 REMOTE: the FM-1's white keys, lit / dim as it
+        if (AM_VP() == AM_P_REMOTE && p < 16u) {        /* (stage 3) FM1 REMOTE: the FM-1's white keys, lit / dim as it
                                                          * lights them; held: orange */
             uint32_t k = am_remote_pad_key(p);
             if ((am.rpads >> p) & 1u)
@@ -1008,22 +1432,25 @@ static void am_draw_pads(void)                          /* MIDI CTRL: dim, a pad
                 padled_set(p, 24, 24, 24);
             else
                 padled_set(p, 0, 0, 0);
-        } else if (AM_ABL() && p < 16u) {               /* ABLETON PUSH: the script's LEDs */
+        } else if (AM_ABLV() && p < 16u) {               /* ABLETON PUSH: the script's LEDs */
             uint8_t c[3];
             am_abl_pad_rgb(p, c);
             padled_set(p, c[0], c[1], c[2]);
-        } else if (am.pers == AM_P_MCU && p < 16u) {           /* DAW MODE: the page's strip buttons / functions, the DAW's
+        } else if (AM_VP() == AM_P_MCU && p < 16u) {           /* DAW MODE: the page's strip buttons / functions, the DAW's
                                                          * LEDs (a blinking one blinks) */
             uint32_t k, fn = am_mk_pad_led(am.mkpage, p, &k);
-            int lit = fn ? am_mk_led_fn(k) && !(am_mk_blink_fn(k) && ((fm1_ms / 250u) & 1u)) : am_mk_led_strip(k, p & 7u);
-            const uint8_t *c = fn ? (const uint8_t *)AM_PAD_RGB[p] : AM_MK_PADC[k];
-            if ((am.pads_held >> p) & 1u)
+            int lit = am_mk_pad_lit(am.mkpage, p);
+            const uint8_t *c = am.mkpage >= AM_MKP_SEL ? AM_MK_PGC[(am.mkpage - AM_MKP_SEL) & 3u][p]
+                               : fn ? (const uint8_t *)AM_PAD_RGB[p] : AM_MK_PADC[k];
+            if (fn == 1u && !am_mk_has(k))              /* (not in this DAW: dark) */
+                padled_set(p, 0, 0, 0);
+            else if ((am.pads_held >> p) & 1u)
                 padled_set(p, 220, 220, 220);
             else if (lit)
                 padled_set(p, c[0], c[1], c[2]);
             else
                 padled_set(p, c[0] / 12u, c[1] / 12u, c[2] / 12u);
-        } else if (am.pers != AM_P_DUMB)
+        } else if (AM_VP() != AM_P_DUMB)
             padled_set(p, 0, 0, 0);
         else if (p < 16u && (am.page == AM_PG_PATCH || apt.dn)) {   /* (stage 2p) the PATCH pads, or the page map */
             uint8_t c[3];
@@ -1279,17 +1706,36 @@ static void am_draw_kg_pads(uint32_t r, const am_ppshow_t *v)
         cv_rrect(x, 0, w, h, -4, ring, T_BG);
         if (v[q].sel || !on)
             cv_rrect(x + in, in, w - 2 * in, h - 2 * in, -3, col, ring);
+        if (AM_ABL() && v[q].n[0])                      /* (a PATCH page's small pads: no text) */
+            cv_text_in(x, CAP_IN(S, h), w, &AF_S, v[q].n,
+                       v[q].rgb[0] * 3u + v[q].rgb[1] * 6u + v[q].rgb[2] >= 750u ? RGB(0, 0, 0) : RGB(250, 250, 250), col);
     }
     cv_blit(0, (uint32_t)(AM_KG_PY + AM_KG_PH * (int32_t)r));
     am_kgp_drawn++;
 }
-static void am_draw_kgrid(int all)
+/* ABLETON PUSH's tempo: no knob, its name and the number as big as the card takes; a tenth smaller under it */
+static void am_draw_tempo(const am_card_t *c)
 {
-    am_card_t now[8];
-    am_ppshow_t v[16];
+    char n[16], *d;
+    int32_t y = 46;
+    uint16_t tc = c->dim ? T_DIM : T_TEXT;
+    cv_text_in(0, 11 - AF_S_CAP_H / 2 - AF_S_CAP_Y, AM_CARD_W, &AF_S, c->title[0] ? c->title : c->label, tc, T_SURF);
+    str_cpy(n, c->val, sizeof n);
+    for (d = n; *d && *d != '.'; d++)
+        ;
+    if (*d && d[1] == '0')
+        *d = 0;
+    if (*d && text_w(&AF_L, n) > AM_CARD_W - 4) {
+        cv_text_in(0, 68 - AF_M_CAP_H / 2 - AF_M_CAP_Y, AM_CARD_W, &AF_M, d, tc, T_SURF);
+        *d = 0;
+        y = 42;
+    }
+    cv_text_in(0, y - AF_L_CAP_H / 2 - AF_L_CAP_Y, AM_CARD_W, &AF_L, n, tc, T_SURF);
+}
+static void am_kg_paint(int all, const am_card_t *now, const am_ppshow_t *v)
+{
     uint32_t i, r;
-    am_pp_kcards(now);
-    for (i = 0; i < 8u; i++) {
+    for (i = 0; now && i < 8u; i++) {                   /* (0: the pads alone) */
         const am_card_t *c = &now[i];
         if (!all && ((am_kg_ok >> i) & 1u) && am_card_same(c, &am_kg_shown[i]))
             continue;
@@ -1297,7 +1743,10 @@ static void am_draw_kgrid(int all)
         cv_rect(0, 0, AM_CARD_W, AM_CARD_H, T_SURF);
         bk_endless = (uint8_t)(c->kind == AM_CK_ENDLESS);
         bk_cc = c->cc;
-        draw_knob_banner(i, c->title[0] ? c->title : c->label, c->val, c->unit, c->dim ? T_DIM : T_TEXT, c->ratio);
+        if (AM_ABL() && am_abl_ctl(i)->cc == AM_AC_DTEMPO)
+            am_draw_tempo(c);
+        else
+            draw_knob_banner(i, c->title[0] ? c->title : c->label, c->val, c->unit, c->dim ? T_DIM : T_TEXT, c->ratio);
         bk_endless = 0;
         bk_cc = 0;
         cv_frame(0, 0, AM_CARD_W, AM_CARD_H, T_LINE);
@@ -1306,13 +1755,243 @@ static void am_draw_kgrid(int all)
         am_kg_ok |= (uint8_t)(1u << i);
         am_kg_drawn++;
     }
-    for (i = 0; i < 16u; i++)
-        am_pp_view(i, &v[i]);
     for (r = 0; r < 2u; r++)
         if (all || !((am_kgp_ok >> r) & 1u) || memcmp(&v[r * 8u], &am_kgp_shown[r * 8u], 8u * sizeof v[0])) {
             am_draw_kg_pads(r, v);
             memcpy(&am_kgp_shown[r * 8u], &v[r * 8u], 8u * sizeof v[0]);
             am_kgp_ok |= (uint8_t)(1u << r);
+        }
+}
+static void am_draw_kgrid(int all)
+{
+    am_card_t now[8];
+    am_ppshow_t v[16];
+    uint32_t i;
+    am_pp_kcards(now);
+    for (i = 0; i < 16u; i++)
+        am_pp_view(i, &v[i]);
+    am_kg_paint(all, now, v);
+}
+
+/* ---- ABLETON PUSH: page 1 the knobs' names in two short rows, Live's box (4 scenes x 4 tracks; the two rows the pads
+ * play framed white, the others darker), the control pads 5-8 and 13-16 very short under it, to the bottom of the
+ * screen; page 3 the mixer, pages 2, 4, 5 the knobs big, over the 16 pads small ---- */
+#define AM_ABG_Y 67                                     /* clip rows: y 67, 100, 133, 166: 33 a row, the card 31 */
+#define AM_ABG_H 33
+#define AM_ABC_Y 200                                    /* control rows: y 200 and 220: 20 a row, the card 18 */
+#define AM_ABC_H 20
+static am_ppshow_t am_abl_shown[24];                    /* 16 clips, 8 controls */
+static void am_draw_abl_row(uint32_t r, const am_ppshow_t *v)
+{
+    uint32_t c;
+    int32_t rh = r < 4u ? AM_ABG_H : AM_ABC_H, h = rh - 2, rad = r < 4u ? 7 : 5;
+    cv_begin(240, (uint32_t)rh, T_BG);
+    for (c = 0; c < 4u; c++) {
+        const am_ppshow_t *q = &v[r * 4u + c];
+        int32_t x = AM_CARD_X(c), w = AM_CARD_W, in = q->sel ? 2 : 1;
+        int bright = q->rgb[0] * 3u + q->rgb[1] * 6u + q->rgb[2] >= 750u;
+        uint16_t col = q->rgb[0] | q->rgb[1] | q->rgb[2] ? RGB(q->rgb[0], q->rgb[1], q->rgb[2]) : T_SURF;
+        uint16_t ring = q->sel ? RGB(250, 250, 250) : r < 4u ? RGB(70, 70, 74) : RGB(120, 120, 124);
+        const aafont_t *f = r < 4u && text_w(&AF_M, q->n) <= w - 8 ? &AF_M : &AF_S;
+        cv_rrect(x, 0, w, h, -rad, ring, T_BG);
+        cv_rrect(x + in, in, w - 2 * in, h - 2 * in, -(rad - 1), col, ring);
+        cv_text_in(x, f == &AF_M ? CAP_IN(M, h) : CAP_IN(S, h), w, f, q->n,
+                   r < 4u && !q->sel ? RGB(190, 190, 190) : bright ? RGB(0, 0, 0) : RGB(250, 250, 250), col);
+    }
+    cv_blit(0, (uint32_t)(r < 4u ? AM_ABG_Y + AM_ABG_H * (int32_t)r : AM_ABC_Y + AM_ABC_H * (int32_t)(r - 4u)));
+}
+/* page 1, the pads as notes (PATCH): two rows of 8, as the pads lie, with Live's note names (36 = C1) */
+#define AM_ABD_H 86
+static void am_draw_abl_drums(uint32_t r, const am_ppshow_t *v)
+{
+    uint32_t c;
+    cv_begin(240, AM_ABD_H, T_BG);
+    for (c = 0; c < 8u; c++) {
+        const am_ppshow_t *q = &v[r * 8u + c];
+        int32_t x = AM_KG_PX(c), w = AM_KG_PX(c + 1u) - x - 2, h = AM_ABD_H - 2;
+        uint16_t col = RGB(q->rgb[0], q->rgb[1], q->rgb[2]);
+        cv_rrect(x, 0, w, h, -6, RGB(170, 90, 210), T_BG);
+        cv_rrect(x + 1, 1, w - 2, h - 2, -5, col, RGB(170, 90, 210));
+        cv_text_in(x, CAP_IN(S, h), w, &AF_S, q->n, q->rgb[1] > 100u ? RGB(0, 0, 0) : RGB(250, 250, 250), col);
+    }
+    cv_blit(0, (uint32_t)(AM_ABG_Y + AM_ABD_H * (int32_t)r));
+}
+/* page 3, the mixer: a channel strip for each of the box's tracks, as Live's: the volume in dB (the pan for a second
+ * after its knob moved), left the pan knob, the track's number (orange: not muted), S, the arm dot; right the fader's
+ * arrow, the level, the fader's scale (Live's is 40 dB over its whole travel down to -18, +6 at the top). The selected
+ * track's strip is framed white. A level that changed draws its bar alone */
+#define AM_MX_H 169
+#define AM_MX_Y0 160                                    /* the fader at 0; 130 px up to 127 */
+#define AM_MX_Y(v) (AM_MX_Y0 - (int32_t)(v) * 130 / 127)
+#define AM_MX_MX 30                                     /* the level bar: x, its width */
+#define AM_MX_MW 7
+typedef struct {
+    char top[10], num[5];
+    uint8_t ok, vol, pan, mute, solo, arm, sel;
+} am_mx_t;
+static am_mx_t am_mx_shown[4];
+static uint8_t am_mx_level[4];
+static uint32_t am_mx_drawn, am_mx_bars;                /* (the tests) strips, bars drawn */
+static void am_mx_bar(int32_t x, int32_t y, uint32_t v) /* the level: y = its top on the canvas */
+{
+    static const struct { uint8_t to, r, g, b; } Z[3] = {{95, 0, 210, 60}, {116, 250, 210, 0}, {127, 255, 40, 20}};
+    uint32_t i, from = 0;
+    cv_rect(x, y, AM_MX_MW, 130, RGB(4, 6, 5));
+    for (i = 0; i < 3u && v > from; i++) {
+        int32_t a = 130 - (int32_t)from * 130 / 127, b = 130 - (int32_t)(v < Z[i].to ? v : Z[i].to) * 130 / 127;
+        cv_rect(x, y + b, AM_MX_MW, a - b, RGB(Z[i].r, Z[i].g, Z[i].b));
+        from = Z[i].to;
+    }
+}
+static void am_mx_pan(int32_t cx, int32_t cy, int32_t v, int ok)      /* the arc from the top, the needle */
+{
+    static const int16_t SN[17] = {0, 40, 79, 116, 150, 181, 207, 228, 243, 253, 256, 253, 243, 228, 207, 181, 150};
+    static const int16_t CS[17] = {256, 253, 243, 228, 207, 181, 150, 116, 79, 40, 0, -40, -79, -116, -150, -181, -207};
+    int32_t i, d = v - 64, n = d < 0 ? -d : d, s = 0, c = 256;
+    cv_rrect(cx - 10, cy - 10, 21, 21, -10, RGB(70, 72, 74), T_SURF);
+    cv_rrect(cx - 7, cy - 7, 15, 15, -7, RGB(24, 26, 26), RGB(70, 72, 74));
+    for (i = 0; i <= n; i++) {                          /* 64 steps: 135 degrees, 15 of the table's */
+        int32_t q = i * 15, k = q >> 6, f = q & 63;
+        s = SN[k] + (SN[k + 1] - SN[k]) * f / 64;
+        c = CS[k] + (CS[k + 1] - CS[k]) * f / 64;
+        if (d < 0)
+            s = -s;
+        if (ok && n)
+            cv_line(cx + s * 8 / 256, cy - c * 8 / 256, cx + s * 10 / 256, cy - c * 10 / 256, BK_COL[3]);
+    }
+    cv_line_t(cx, cy, cx + s * 8 / 256, cy - c * 8 / 256, ok ? RGB(250, 250, 250) : T_DIM, 2);
+}
+static void am_mx_btn(int32_t y, const char *t, int on, uint16_t col)
+{
+    uint16_t bg = on ? col : RGB(44, 46, 48);
+    cv_rrect(3, y, 19, 32, -4, bg, T_SURF);
+    if (t)
+        cv_text_in(3, y + CAP_IN(S, 32), 19, &AF_S, t, on ? RGB(0, 0, 0) : RGB(190, 190, 190), bg);
+    else
+        cv_rrect(8, y + 11, 9, 9, -4, on ? RGB(0, 0, 0) : RGB(120, 120, 124), bg);
+}
+static void am_draw_strip_mx(uint32_t i, const am_mx_t *m, uint32_t level)
+{
+    static const struct { uint8_t v; char n[3]; } TK[6] = {{127, ""}, {108, "0"}, {89, "6"}, {70, "12"}, {51, "18"}, {0, ""}};
+    uint32_t k;
+    int32_t y;
+    cv_begin(AM_CARD_W, AM_MX_H, T_BG);
+    cv_rect(0, 0, AM_CARD_W, AM_MX_H, T_SURF);
+    cv_rrect(3, 3, AM_CARD_W - 6, 17, -5, RGB(4, 6, 5), T_SURF);
+    cv_text_in(3, 3 + CAP_IN(S, 17), AM_CARD_W - 6, &AF_S, m->top, m->ok ? T_TEXT : T_DIM, RGB(4, 6, 5));
+    am_mx_pan(12, 36, m->ok ? m->pan : 64, m->ok);
+    if (m->ok) {
+        am_mx_btn(54, m->num, !m->mute, RGB(255, 160, 50));
+        am_mx_btn(90, "S", m->solo, RGB(40, 150, 255));
+        am_mx_btn(126, 0, m->arm, RGB(255, 40, 40));
+    }
+    am_mx_bar(AM_MX_MX, AM_MX_Y0 - 130, level);
+    for (k = 0; k < 6u; k++) {
+        y = AM_MX_Y(TK[k].v);
+        cv_rect(AM_MX_MX + AM_MX_MW + 1, y, 2, 1, T_MID);
+        if (TK[k].n[0])
+            cv_text(AM_MX_MX + AM_MX_MW + 4, y - AF_S_CAP_H / 2 - AF_S_CAP_Y, &AF_S, TK[k].n, T_MID);
+    }
+    if (m->ok) {                                        /* the arrow: its tip on the bar */
+        y = AM_MX_Y(m->vol);
+        for (k = 0; k < 8u; k++)
+            cv_rect(AM_MX_MX - 1 - (int32_t)k, y - (int32_t)k * 3 / 4, 1, 2 * ((int32_t)k * 3 / 4) + 1, RGB(250, 250, 250));
+    }
+    cv_frame(0, 0, AM_CARD_W, AM_MX_H, m->sel ? RGB(250, 250, 250) : T_LINE);
+    cv_blit((uint32_t)AM_CARD_X(i), (uint32_t)AM_CARD_Y(0));
+    am_mx_drawn++;
+}
+static void am_draw_mixer(int all)
+{
+    uint32_t i;
+    for (i = 0; i < 4u; i++) {
+        am_mx_t m;
+        uint32_t level = 0;
+        const am_abl_ctl_t *pan = am_abl_ctl(4u + i);
+        memset(&m, 0, sizeof m);
+        m.ok = (uint8_t)am_abl_avail(pan);
+        if (m.ok) {
+            m.vol = abl.v[AM_AC_VOL + i];
+            m.pan = abl.v[AM_AC_PAN + i];
+            m.mute = abl.v[AM_AC_MUTE + i];
+            m.solo = abl.v[AM_AC_SOLO + i];
+            m.arm = abl.v[AM_AC_ARM + i];
+            m.sel = abl.v[AM_AC_TRACK] == (uint32_t)abl.v[AM_AC_BOX] + i;
+            level = abl.v[AM_AC_METER + i];
+            fmt_int(m.num, (int32_t)abl.v[AM_AC_BOX] + 1 + (int32_t)i);
+        }
+        am_abl_text(abl.say && abl.say->cc == pan->cc ? pan : am_abl_ctl(i), m.top);
+        if (all || !((am_kg_ok >> i) & 1u) || memcmp(&m, &am_mx_shown[i], sizeof m)) {
+            am_draw_strip_mx(i, &m, level);
+            am_mx_shown[i] = m;
+            am_kg_ok |= (uint8_t)(1u << i);
+        } else if (level != am_mx_level[i]) {
+            cv_begin(AM_MX_MW, 130, T_BG);
+            am_mx_bar(0, 0, level);
+            cv_blit((uint32_t)(AM_CARD_X(i) + AM_MX_MX), (uint32_t)(AM_CARD_Y(0) + AM_MX_Y0 - 130));
+            am_mx_bars++;
+        }
+        am_mx_level[i] = (uint8_t)level;
+    }
+}
+static void am_draw_abl(int all)
+{
+    am_card_t now[8];
+    am_ppshow_t v[24];
+    uint32_t i, k, r;
+    am_abl_cards(now);
+    memset(v, 0, sizeof v);
+    if (abl.page != AM_ABP_CLIPS) {
+        for (i = 0; i < 16u; i++) {
+            am_abl_pad_rgb(i, v[i].rgb);
+            am_abl_small_text(i, v[i].n, sizeof v[i].n);
+        }
+        if (abl.page == AM_ABP_TRACKS)
+            am_draw_mixer(all);
+        am_kg_paint(all, abl.page == AM_ABP_TRACKS ? 0 : now, v);
+        return;
+    }
+    for (i = 0; i < 16u && abl.drums; i++) {
+        am_abl_pad_rgb(i, v[i].rgb);
+        am_note_name(v[i].n, am_abl_note(i) - 12u);     /* (Live's octaves: one below am_note_name's) */
+    }
+    for (i = 0; i < 16u && !abl.drums; i++) {
+        uint32_t row = (i >> 2) - abl.v[AM_AC_ACTIVE];
+        v[i].sel = (uint8_t)(abl.linked && row < 2u);
+        str_cpy(v[i].n, am_abl_clip_text(am_abl_clip(i)), sizeof v[i].n);
+        if (v[i].sel) {
+            am_abl_pad_rgb(row * 8u + (i & 3u), v[i].rgb);
+        } else {
+            am_abl_clip_rgb(am_abl_clip(i), v[i].rgb);
+            for (k = 0; k < 3u; k++)
+                v[i].rgb[k] = (uint8_t)(v[i].rgb[k] * 2u / 5u);
+        }
+    }
+    for (i = 0; i < 8u && !abl.drums; i++) {
+        am_abl_pad_rgb((i >> 2) * 8u + 4u + (i & 3u), v[16u + i].rgb);
+        am_abl_ctl_text(i, v[16u + i].n, sizeof v[0].n);
+    }
+    for (r = 0; r < 2u; r++) {
+        int same = !all && ((am_pp_shown_ok >> r) & 1u);
+        for (i = r * 4u; same && i < r * 4u + 4u; i++)
+            same = am_card_same(&now[i], &am_ppk_shown[i]);
+        if (!same) {
+            am_draw_pp_knobs(r, now);
+            memcpy(&am_ppk_shown[r * 4u], &now[r * 4u], 4u * sizeof now[0]);
+            am_pp_shown_ok |= (uint8_t)(1u << r);
+        }
+    }
+    for (r = 0; r < 2u && abl.drums; r++)
+        if (all || !((am_pp_shown_ok >> (2u + r)) & 1u) || memcmp(&v[r * 8u], &am_abl_shown[r * 8u], 8u * sizeof v[0])) {
+            am_draw_abl_drums(r, v);
+            memcpy(&am_abl_shown[r * 8u], &v[r * 8u], 8u * sizeof v[0]);
+            am_pp_shown_ok |= (uint8_t)(4u << r);
+        }
+    for (r = 0; r < 6u && !abl.drums; r++)
+        if (all || !((am_pp_shown_ok >> (2u + r)) & 1u) || memcmp(&v[r * 4u], &am_abl_shown[r * 4u], 4u * sizeof v[0])) {
+            am_draw_abl_row(r, v);
+            memcpy(&am_abl_shown[r * 4u], &v[r * 4u], 4u * sizeof v[0]);
+            am_pp_shown_ok |= (uint8_t)(4u << r);
         }
 }
 
@@ -1463,7 +2142,7 @@ static void am_ui_frame(void)
     }
     act = (fm1_ms - am_rx_ms < 120u && am_rx_count) << 1 | (fm1_ms - am_tx_ms < 120u && am_tx_count) |
           (usb.config ? 4u : 0u);
-    if (am.pers == AM_P_DUMB && (am.page == AM_PG_MOUSE || am.page == AM_PG_PADS) && amm.vshow) {
+    if (AM_VP() == AM_P_DUMB && (am.page == AM_PG_MOUSE || am.page == AM_PG_PADS) && amm.vshow) {
         am_draw_vol((d & AM_D_BODY) != 0);              /* (the volume view: the whole screen; AM_D_ALL when it goes) */
         if (d & AM_D_PADS)
             am_draw_pads();
@@ -1472,31 +2151,45 @@ static void am_ui_frame(void)
     am_vshown_ok = 0;
     if ((d & AM_D_HEAD) || act != am_head_act)
         am_draw_head();
-    if (am.pers == AM_P_MCU && !AM_ABL()) {             /* (ABLETON PUSH: knob cards, as MIDI CTRL's) */
-        if (d & (AM_D_BODY | AM_D_CARDS))
+    if (AM_ABLV()) {
+        if (d & AM_D_BODY) {
+            lcd_fill(0, AM_HEAD_H, 240, 240 - AM_HEAD_H, T_BG);
+            am_shown_ok = 0;
+            am_pp_shown_ok = 0;
+            am_kg_ok = 0;
+            am_kgp_ok = 0;
+        }
+        if (d & (AM_D_CARDS | AM_D_BODY | AM_D_PADS))
+            am_draw_abl((d & AM_D_BODY) != 0);
+        if (d & AM_D_PADS)
+            am_draw_pads();
+        return;
+    }
+    if (AM_VP() == AM_P_MCU) {
+        if (d & (AM_D_BODY | AM_D_CARDS | AM_D_FOOT))    /* (its messages: the top line) */
             am_draw_daw();
-    } else if (am.pers == AM_P_DUMB && (am.page == AM_PG_GLOBAL || (am.page == AM_PG_KEYS && am.gcurve))) {
+    } else if (AM_VP() == AM_P_DUMB && (am.page == AM_PG_GLOBAL || (am.page == AM_PG_KEYS && am.gcurve))) {
         if (d & AM_D_BODY) {
             lcd_fill(0, AM_HEAD_H, 240, AM_STRIP_Y - AM_HEAD_H, T_BG);
             am_shown_ok = 0;
         }
         if (d & (AM_D_CARDS | AM_D_BODY))
             am_draw_global();
-    } else if (am.pers == AM_P_DUMB && am.page == AM_PG_PADS) {
+    } else if (AM_VP() == AM_P_DUMB && am.page == AM_PG_PADS) {
         if (d & AM_D_BODY) {
             lcd_fill(0, AM_HEAD_H, 240, AM_STRIP_Y - AM_HEAD_H, T_BG);
             am_shown_ok = 0;
         }
         if (d & (AM_D_CARDS | AM_D_BODY))
             am_draw_padpage();
-    } else if (am.pers == AM_P_DUMB && am.page == AM_PG_FADERS) {
+    } else if (AM_VP() == AM_P_DUMB && am.page == AM_PG_FADERS) {
         if (d & AM_D_BODY) {
             lcd_fill(0, AM_HEAD_H, 240, AM_STRIP_Y - AM_HEAD_H, T_BG);
             am_shown_ok = 0;                            /* (the knob cards: drawn again when back) */
         }
         if (d & (AM_D_CARDS | AM_D_BODY))
             am_draw_faders((d & AM_D_BODY) != 0);
-    } else if (am.pers == AM_P_DUMB && am.page == AM_PG_PATCH && apt.kgrid) {
+    } else if (AM_VP() == AM_P_DUMB && am.page == AM_PG_PATCH && apt.kgrid) {
         if (d & AM_D_BODY) {
             lcd_fill(0, AM_HEAD_H, 240, 240 - AM_HEAD_H, T_BG);   /* (the footer's room too) */
             am_shown_ok = 0;
@@ -1506,7 +2199,7 @@ static void am_ui_frame(void)
         }
         if (d & (AM_D_CARDS | AM_D_BODY | AM_D_PADS))  /* (the pads follow the LEDs) */
             am_draw_kgrid((d & AM_D_BODY) != 0);
-    } else if (am.pers == AM_P_DUMB && am.page == AM_PG_PATCH) {
+    } else if (AM_VP() == AM_P_DUMB && am.page == AM_PG_PATCH) {
         if (d & AM_D_BODY) {
             lcd_fill(0, AM_HEAD_H, 240, AM_FOOT_Y - AM_HEAD_H, T_BG);   /* (the pads: the strip's room too) */
             am_shown_ok = 0;                            /* (the knob cards: drawn again when back) */
@@ -1519,9 +2212,10 @@ static void am_ui_frame(void)
             lcd_fill(0, AM_HEAD_H, 240, AM_STRIP_Y - AM_HEAD_H, T_BG);
         am_draw_cards((d & AM_D_BODY) != 0);
     }
-    if ((d & AM_D_STRIP) && !(am.pers == AM_P_DUMB && am.page == AM_PG_PATCH))   /* (PATCH: the pads are there) */
+    if ((d & AM_D_STRIP) && !(AM_VP() == AM_P_DUMB && am.page == AM_PG_PATCH))   /* (PATCH: the pads are there) */
         am_draw_strip();
-    if ((d & AM_D_FOOT) && !(am.pers == AM_P_DUMB && am.page == AM_PG_PATCH && apt.kgrid))   /* (the knobs alone: none) */
+    if ((d & AM_D_FOOT) && AM_VP() != AM_P_MCU &&       /* (DAW MODE, the knobs alone: none) */
+        !(AM_VP() == AM_P_DUMB && am.page == AM_PG_PATCH && apt.kgrid))
         am_draw_foot();
     if (d & AM_D_PADS)
         am_draw_pads();

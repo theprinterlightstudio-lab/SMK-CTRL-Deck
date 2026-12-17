@@ -100,6 +100,8 @@ static const char *const AM_RF_SHORT[AM_RF_N] = {"SB", "BIN", "2C"};
 static uint32_t am_blink(void);
 static void am_mk_pads_release(void);                  /* (DAW MODE, below) */
 static void am_mk_send_end(void);
+static void am_mk_mods_end(uint32_t all);
+static void am_mk_prof(void);
 static void am_omni_set(uint32_t g);                   /* (v13, the shortcuts and the MODES / ZONES / CALIBRATE tabs) */
 static void am_split_set(uint32_t mode, uint32_t k);
 static void am_wcal_start(void);
@@ -110,9 +112,19 @@ static void am_abl_start(void);                         /* (am_ableton.c) DAW MO
 static void am_abl_stop(void);
 static int am_abl_event(const am_ev_t *e);
 static void am_abl_rx(const uint8_t *p);
+static void am_abl_poll(void);
 static void am_abl_title(char *b, uint32_t n);
 static void am_abl_cards(am_card_t *out);
 #define AM_ABL() (am.pers == AM_P_MCU && am.dawm == AM_DW_ABL)
+/* MIDI CTRL's Mouse Mode opened in ABLETON PUSH (GLOBE + PARA): am.page says so; its screen, knobs and pads are MIDI
+ * CTRL's: AM_VP() the personality the screen shows, AM_ABLV() ABLETON PUSH's own pages shown */
+#define AM_ABL_MOUSE() (AM_ABL() && (am.page == AM_PG_MOUSE || am.page == AM_PG_PADS))
+#define AM_ABLV() (AM_ABL() && !AM_ABL_MOUSE())
+/* the keybed as MIDI CTRL plays it (scale, curve, overrides, ARP, NOTE REPEAT, CHORD, OMNI, SPLIT): FM1 REMOTE too */
+#define AM_KB() (am.pers == AM_P_DUMB || am.pers == AM_P_REMOTE)
+#define AM_VP() (AM_ABL_MOUSE() ? (uint32_t)AM_P_DUMB : (uint32_t)am.pers)
+static int am_ctrl_event(const am_ev_t *e);
+static void am_page_to(uint32_t pg);
 
 static struct {
     uint8_t pers, dirty;
@@ -134,10 +146,12 @@ static struct {
     uint8_t sport[8];                                   /* (stage 2q) each source's port (AM_SRC_*: AM_PT_*) */
     uint8_t sch[4];                                     /* .. the bend's, mod wheel's, pedal's, pads' channel (AM_SCH_*) */
     uint8_t kch[AM_KBANKS][8], fch[AM_FBANKS][4];       /* .. each knob's, fader's channel */
-    uint8_t mkpage;                                     /* DAW MODE: the page (AM_MKP_*: KNOB BANK) */
+    uint8_t mkpage;                                     /* DAW MODE: the page (AM_MKP_*: FADER BANK next, KNOB BANK back) */
+    uint8_t mkmod, mkmod_dn, mkmod_used;                /* .. SHIFT OPTION CTRL ALT armed, their pads down, used (bits) */
+    uint8_t mkfs;                                       /* .. page SELECTED: the strip + 1 its pads pressed */
+    uint8_t mkdaw;                                      /* .. whose MCU button codes (AM_MKD_*) */
+    uint8_t mkfown[4];                                  /* .. GROUP A / B: the strip + 1 a fader took over last */
     uint8_t mkpad[16];                                  /* DAW MODE: a pad held: page * 16 + pad + 1 at its press (0 none) */
-    uint32_t mkpad_ms[16];                              /* .. when it went down (| 1) */
-    uint16_t mkpad_long;                                /* .. its long press sent */
     uint8_t mkplay;                                     /* SEQ PLAY held: the function it pressed (PLAY / STOP) + 1 */
     uint8_t dped, dpmode, dped_dn;                      /* (stage 2s) DAW MODE's pedal: AM_DP_*, AM_DPM_*, down now */
     int8_t mkjog;                                       /* the last JOG turn (signed ticks), shown */
@@ -160,6 +174,14 @@ static struct {
     uint8_t rkeys;                                      /* (stage 3) FM1 REMOTE: the keybed presses the FM-1's keys */
     uint8_t rkey[AM_KEYS];                              /* .. the FM-1 key a keybed key holds (+1) */
     uint16_t rpads;                                     /* .. the pads held (the FM-1's white keys) */
+    uint8_t rch;                                        /* .. the keys' channel (+1; 0: the FM-1's selected track) */
+    uint8_t rb_st[2];                                   /* .. ARP, GLOBE: AM_RB_* (am_remote_btn) */
+    uint32_t rb_ms[2];
+    uint8_t rb_smk;                                     /* .. ARP .. CHORD pressed with GLOBE held (bit each): the SMK's */
+    uint8_t rprog[16], rsel;                             /* .. < >: each track's program sent (+1, 0 none); the track */
+    uint8_t rfail;                                      /* .. 1: a program sent, its name not seen yet */
+    uint32_t rprog_ms;
+    char rname[17], reng[16][9];                         /* .. the sound before it; the engine the numbers are for */
     uint8_t rvol[5];                                    /* .. MASTER's last turn (1 +, 2 -); the track volumes sent */
     uint8_t learn;                                      /* SEQ REC held in MIDI CTRL */
     uint8_t learn_k, learn_f;                           /* the knobs / faders changed in this hold (bit each) */
@@ -353,6 +375,8 @@ static const char *am_pp_foot(void);
 static uint8_t am_src_cbl(uint32_t src)
 {
     uint32_t t = am.sport[src % AM_SRC_N];
+    if (am.pers == AM_P_REMOTE)                         /* FM1 REMOTE: port 1, the one the Deck's FM-1 link reads */
+        return AM_CBL_MIDI;
     return (uint8_t)(t == AM_PT_KEYS ? AM_CBL_KEYS : t == AM_PT_BOTH ? AM_CBL_BOTH : AM_CBL_MIDI);
 }
 #define AM_PAD_CBL() am_src_cbl(AM_SRC_PADS)
@@ -372,6 +396,8 @@ static const char *const AM_OM_NAME[AM_OM_N] = {"OFF", "1-4", "5-8", "9-12", "13
 /* the layered group the pads, faders and KNOB BANK work on: OMNI's, or SPLIT 4 CH's 1-8 (lower 1-4, upper 5-8) */
 static uint32_t am_omni_eff(void) { return am.split == AM_SPL_4CH ? AM_OM_1_8 : am.omni % AM_OM_N; }
 static int am_split_upper(uint32_t k) { return am.split != AM_SPL_OFF && k >= am.spoint; }
+/* FM1 REMOTE: the channel GLOBE + a key set, else the FM-1's selected track's */
+static uint32_t am_remote_ch(void) { return am.rch ? (am.rch - 1u) & 15u : amp.linked ? amp.sel & 3u : 0u; }
 /* the channel a zone's keys play on (upper: SPLIT's upper zone): SPLIT SINGLE ch 1 / 2, 4 CH the groups 1-4 / 5-8;
  * else OMNI's group, else the KEYS channel */
 static uint32_t am_zone_ch(uint32_t upper)
@@ -380,7 +406,7 @@ static uint32_t am_zone_ch(uint32_t upper)
         return upper ? 1u : 0u;
     if (am.split == AM_SPL_4CH)
         return AM_OM_CH + (upper ? AM_OM_5_8 : AM_OM_1_4);
-    return am.omni ? AM_OM_CH + am.omni : am.kb.ch;
+    return am.omni ? AM_OM_CH + am.omni : am.pers == AM_P_REMOTE ? am_remote_ch() : am.kb.ch;
 }
 static uint32_t am_keys_ch(void) { return am_zone_ch(0); }   /* (the arp: SPLIT's lower zone) */
 static int am_omni_in(uint32_t c)                       /* channel c (0..15) is in the layered group */
@@ -393,10 +419,12 @@ static int am_omni_in(uint32_t c)                       /* channel c (0..15) is 
  * The pedal keeps it at the press (am.ped_ch): its release goes there */
 static uint32_t am_perf_ch(uint32_t s)
 {
-    if (am.pers == AM_P_DUMB && am.split == AM_SPL_SINGLE)
+    if (AM_KB() && am.split == AM_SPL_SINGLE)
         return AM_OM_CH + AM_OM_SPL1;
-    if (am.pers == AM_P_DUMB && am_omni_eff())
+    if (AM_KB() && am_omni_eff())
         return AM_OM_CH + am_omni_eff();
+    if (am.pers == AM_P_REMOTE)
+        return am_remote_ch();
     return am.sch[s & 3u] & 15u;
 }
 static void am_tx(const am_proto_t *p, uint32_t type, uint32_t ch, uint32_t d1, uint32_t d2, int32_t val)
@@ -724,7 +752,7 @@ static void am_clk_rx(uint32_t b)
     am.clk_last = fm1_ms;
     am.clk_ms = fm1_ms | 1u;
     am.clk_n++;
-    if (am.pers != AM_P_DUMB)
+    if (!AM_KB())
         return;
     if (AM_KX_ARP() && am.apool_n) {                    /* (SWING: the 2nd step of a pair d ticks late) */
         uint32_t t = AM_RT_TICKS[am.kx.rate % AM_RT_N], d = am_arp_swing_us(t, am.swing), p = am.clk_n % (2u * t);
@@ -820,7 +848,7 @@ static void am_kx_poll(void)                            /* the chord notes due; 
     }
     if (am.anote && am.aoff_ms && (int32_t)(fm1_ms - (am.aoff_ms & ~1u)) >= 0)
         am_arp_off();
-    if (am.pers != AM_P_DUMB)
+    if (!AM_KB())
         return;
     if (!AM_KX_ARP() || !am.apool_n) {
         if (am.anote)
@@ -1262,6 +1290,7 @@ static void am_save_now(void)
     memcpy(r->kdisp, am.kdisp, sizeof r->kdisp);
     r->dped = am.dped;
     r->dpmode = am.dpmode;
+    r->mkdaw = am.mkdaw;
     memcpy(r->fader_ch, am.fch, sizeof r->fader_ch);
     r->padport = am.sport[AM_SRC_PADS] == AM_PT_KEYS;
     r->mkproto = (uint8_t)(am.dawm | (am.dawp == AM_DW_HUI ? 4u : 0u));   /* (0 MCU, 1 HUI as before; v13: 2 ABLETON
@@ -1696,9 +1725,12 @@ static void am_ctl_upload(void)
 static void am_daw_leave(void)
 {
     if (am.dawm == AM_DW_ABL) {
+        if (am.page == AM_PG_MOUSE || am.page == AM_PG_PADS)
+            am_page_to(am.mret);
         am_abl_stop();
     } else {
         am_mk_pads_release();
+        am_mk_mods_end(1);
         am_mk_send_end();
         memset(am.mksend_pos, 0, sizeof am.mksend_pos);
         if (am.mkplay) {
@@ -1716,6 +1748,7 @@ static void am_daw_enter(void)                          /* DAW MODE's flavour st
         am_abl_start();
         return;
     }
+    am_mk_prof();
     am_mk_set_proto(am.dawm == AM_DW_HUI ? AM_MK_HUI : AM_MK_MCU);
     am_tx(&AM_PROTO_MCU, AM_M_ACTIVATE, 0, 0, 0, 1);
 }
@@ -1753,6 +1786,8 @@ static void am_pers_set(uint32_t p)
     am.pers = (uint8_t)(p % AM_P_COUNT);
     am.panel_btns = 0;
     am.rpads = 0;                                       /* (the FM-1 keys: let go with ACTIVATE 0) */
+    memset(am.rb_st, 0, sizeof am.rb_st);
+    am.rb_smk = 0;
     memset(am.rkey, 0, sizeof am.rkey);
     am.fstrip_ms = 0;
     am.prog_ms = 0;
@@ -1818,6 +1853,7 @@ static void am_pers_init(void)                          /* (am_store_load before
     memcpy(am.kdisp, am_st.cur.kdisp, sizeof am.kdisp);
     am.dped = am_st.cur.dped < AM_DP_ALL ? am_st.cur.dped : AM_DP_PLAYSTOP;
     am.dpmode = am_st.cur.dpmode < AM_DPM_N ? am_st.cur.dpmode : AM_DPM_TAP;
+    am.mkdaw = am_st.cur.mkdaw < AM_MKD_N ? am_st.cur.mkdaw : AM_MKD_GEN;
     memcpy(am.fch, am_st.cur.fader_ch, sizeof am.fch);
     am.dawm = am_st.cur.mkproto & 3u;
     am.dawp = (am_st.cur.mkproto & 4u) || am.dawm == AM_DW_HUI ? AM_DW_HUI : AM_DW_MCU;
@@ -2359,9 +2395,21 @@ static void am_wcal_keep(void)
                                                                                                     : "NOT MOVED");
     am.dirty |= AM_D_CARDS | AM_D_STRIP;
 }
+static void am_remote_sel(uint32_t was);
 static void am_sc_globe(uint32_t n)
 {
-    if (n >= 48u && n <= 63u)
+    if (n >= 48u && n <= 63u && am.pers == AM_P_REMOTE) {   /* FM1 REMOTE: its own channel; the same key again: the
+                                                         * FM-1's selected track */
+        uint32_t was = am_remote_ch(), c = n - 48u;
+        am_notes_off();
+        am.rch = (uint8_t)(am.rch == c + 1u ? 0u : c + 1u);
+        am_remote_sel(was);
+        if (am.rch)
+            am_show_num("KEYS CHANNEL", (int32_t)c + 1);
+        else
+            am_show("KEYS CHANNEL", "FM-1 TRACK");
+        am.dirty |= AM_D_FOOT;
+    } else if (n >= 48u && n <= 63u)
         am_kch_set(n - 48u);
     else if (n >= 72u && n <= 78u)
         am_omni_set(n - 72u);
@@ -3323,26 +3371,36 @@ static int am_ctrl_event(const am_ev_t *e)
 /* one physical event */
 /* ---- DAW MODE (stage 2n, Arbi's layout): the controls as a Mackie Control / HUI surface on ARBI MACKIE
  * (am_proto_mcu.c). The DAW is authoritative: what it sends back overwrites what the SMK shows.
- *   KNOB BANK         the next page: 1 FADERS, 2 V-POTS, 3 NAVIGATION
+ *   FADER BANK        the next page: GROUP A (tracks 1-4), GROUP B (5-8), V-POTS, NAVIGATION, SELECTED, SHIFT, F-KEYS,
+ *                     VIEWS; KNOB BANK: the page before
  *   OCTAVE- / +       BANK < >                      < >           the previous / next track selected
  *   SEQ REC           RECORD                        SEQ PLAY      PLAY, or STOP while the DAW's PLAY LED is lit
  *   PATCH             RETURN TO ZERO                PARA / FX     REWIND / FAST FWD
  *   SEQ STOP, SCALE CYCLE, CHORD MARKER, BT UNDO, ARP SAVE, NOTE REPEAT CLICK; GLOBE + FADER BANK: MCU -> HUI -> ABLETON PUSH -> FL STUDIO
- *   F1 the selected track's fader, F4 MASTER (MCU fader 9), F2 / F3 the selected track's sends (not yet: proposed);
+ *   the other pages: F1 the selected track's fader, F2 MASTER (MCU fader 9; both soft takeover), F3 / F4 the selected track's sends;
  *   picked up against the DAW's value (no motors)
- *   page 1 FADERS     K1..K8 track faders 1-8 (relative: touch at the first detent, released 300 ms after the last);
- *                     upper pads MUTE 1-8, lower SOLO 1-8 (held 400 ms: REC ARM)
- *   page 2 V-POTS     K1..K8 V-Pots; upper pads SELECT 1-8 (held: V-POT PUSH), lower V-Pot ASSIGN TRACK SEND PAN EQ
+ *   GROUP A / B       the group's 4 tracks: F1..F4 their faders (soft takeover: am_mk_grp_fader), K1..K4 the same,
+ *                     relative (touch at the first detent, released 300 ms after the last), K5..K8 their V-Pots (pan
+ *                     while the DAW's assign is PAN); pads 1-4 MUTE, 5-8 REC ARM, 9-12 SOLO, 13-16 SELECT
+ *   V-POTS            K1..K8 V-Pots; pads 1-8 V-POT SELECT (its push), 9-16 V-Pot ASSIGN TRACK SEND PAN EQ
  *                     PLUG-IN INSTRUMENT, FLIP, GLOBAL (HUI: INPUT, SEND A, PAN, SEND B, SEND C, OUTPUT, SEND D, E)
- *   page 3 NAVIGATION K1 JOG (accelerated), K2 ZOOM < >, K3 ZOOM up / down, K4 TRACK, K5 MARKER < >, K6 NUDGE < >,
+ *   NAVIGATION        K1 JOG (accelerated), K2 ZOOM < >, K3 ZOOM up / down, K4 TRACK, K5 MARKER < >, K6 NUDGE < >,
  *                     K7 BANK, K8 CHANNEL; upper pads ZOOM SCRUB MARKER CYCLE CLICK DROP REPLACE SAVE, lower F1-F8
- * The keybed, the wheels, the pedal play MIDI on ARBI KEYS (am_map.c AM_MAP_MCU). A pad with a long press acts on its
- * release when let go before 400 ms. */
-enum { AM_MKP_FADERS, AM_MKP_VPOTS, AM_MKP_NAV, AM_MKP_N };
-#define AM_MK_LONG_MS 400u
+ *   SELECTED          K1 its V-Pot (pan), K2 / K3 sends 1 / 2, K4 TRACK; pads MUTE SOLO REC MONITOR, READ WRITE TOUCH
+ *                     LATCH, UNDO REDO TRACK < >, STOP PLAY RECORD CYCLE
+ *   SHIFT             pads SHIFT OPTION CTRL ALT, UNDO REDO CANCEL ENTER, CHAN < > NAME/VAL SMPTE, TRIM GROUP NUDGE SOLO;
+ *                     a modifier tapped stays on (over the pages too) until the next button is let go, or it is tapped again
+ *   F-KEYS            pads F1-F8, SHIFT + F1-F8 (Live: F9-F16)
+ *   VIEWS             pads the 8 track views, MARKER DROP REPLACE CLICK, CYCLE SAVE USER A USER B
+ *   SHIFT F-KEYS VIEWS: K1 CHANNEL, K2 BANK, K3 JOG, K4 MASTER, K5 MARKER, K6 NUDGE, K7 TRACK, K8 the DAW (am_mk_prof)
+ * The keybed, the wheels, the pedal play MIDI on ARBI KEYS (am_map.c AM_MAP_MCU). */
+enum { AM_MKP_TRK_A, AM_MKP_TRK_B, AM_MKP_VPOTS, AM_MKP_NAV, AM_MKP_SEL, AM_MKP_SHIFT, AM_MKP_FKEYS, AM_MKP_VIEWS, AM_MKP_N };
+#define AM_MK_BTNS(pg) ((pg) == AM_MKP_VPOTS || (pg) >= AM_MKP_SEL)   /* a page with its pads' buttons on the screen */
+#define AM_MK_GRP(pg) ((pg) <= AM_MKP_TRK_B)            /* a page of 4 strips */
+static void am_mk_pads_release(void);
 #define AM_MK_KNOB_TOUCH_MS 300u
 #define AM_MK_SEND_IDLE_MS 500u                         /* F2 / F3: the V-Pot assign put back this long after a move */
-static const char *const AM_MKP_NAME[AM_MKP_N] = {"PAGE 1: FADERS", "PAGE 2: V-POTS", "PAGE 3: NAVIGATION"};
+static const char *const AM_MKP_NAME[AM_MKP_N] = {"TRACKS 1-4", "TRACKS 5-8", "V-POTS", "NAV", "SELECTED", "SHIFT", "F-KEYS", "VIEWS"};
 static const uint8_t AM_MK_BTN_FN[AM_NBTN] = {          /* a button's plain function (0xFF: its own handling) */
     0xFF, 0xFF, 0xFF, 0xFF, AM_MKF_BANK_L, AM_MKF_BANK_R, AM_MKF_SAVE, AM_MKF_CLICK, AM_MKF_CYCLE, AM_MKF_MARKER,
     0xFF, AM_MKF_UNDO, 0xFF, AM_MKF_REW, AM_MKF_FF, AM_MKF_STOP, 0xFF, AM_MKF_REC};
@@ -3354,103 +3412,299 @@ static const uint8_t AM_MK_NAV_PAD[16] = {
     AM_MKF_F1, AM_MKF_F1 + 1, AM_MKF_F1 + 2, AM_MKF_F1 + 3, AM_MKF_F1 + 4, AM_MKF_F1 + 5, AM_MKF_F1 + 6, AM_MKF_F1 + 7};
 static const uint8_t AM_MK_ASSIGN_PAD[8] = {AM_MKF_A_TRACK, AM_MKF_A_SEND, AM_MKF_A_PAN, AM_MKF_A_EQ, AM_MKF_A_PLUG,
                                             AM_MKF_A_INST, AM_MKF_FLIP, AM_MKF_GLOBAL};
-/* a pad on a page: what its LED shows. kind: 0 a strip button (*k AM_MKS_*), 1 a function (*k AM_MKF_*) */
+static const uint8_t AM_MK_PADF[3][16] = {              /* pages SHIFT, F-KEYS, VIEWS */
+    {AM_MKF_SHIFT, AM_MKF_OPTION, AM_MKF_CTRL, AM_MKF_ALT, AM_MKF_UNDO, AM_MKF_REDO, AM_MKF_CANCEL, AM_MKF_ENTER,
+     AM_MKF_CH_L, AM_MKF_CH_R, AM_MKF_NAMEVAL, AM_MKF_SMPTE, AM_MKF_TRIM, AM_MKF_GROUP, AM_MKF_NUDGE, AM_MKF_SOLO},
+    {AM_MKF_F1, AM_MKF_F1 + 1, AM_MKF_F1 + 2, AM_MKF_F1 + 3, AM_MKF_F1 + 4, AM_MKF_F1 + 5, AM_MKF_F1 + 6, AM_MKF_F1 + 7,
+     AM_MKF_SF1, AM_MKF_SF1 + 1, AM_MKF_SF1 + 2, AM_MKF_SF1 + 3, AM_MKF_SF1 + 4, AM_MKF_SF1 + 5, AM_MKF_SF1 + 6, AM_MKF_SF1 + 7},
+    {AM_MKF_V1, AM_MKF_V1 + 1, AM_MKF_V1 + 2, AM_MKF_V1 + 3, AM_MKF_V1 + 4, AM_MKF_V1 + 5, AM_MKF_V1 + 6, AM_MKF_V1 + 7,
+     AM_MKF_MARKER, AM_MKF_DROP, AM_MKF_REPLACE, AM_MKF_CLICK, AM_MKF_CYCLE, AM_MKF_SAVE, AM_MKF_USERA, AM_MKF_USERB}};
+static const uint8_t AM_MK_SELF[16] = {                 /* page SELECTED: pads 4-9 and 12-15; 0-2 strip buttons, 10 11 TRACK < > */
+    AM_MKS_MUTE, AM_MKS_SOLO, AM_MKS_REC, AM_MKF_MON, AM_MKF_READ, AM_MKF_WRITE, AM_MKF_TOUCH, AM_MKF_LATCH, AM_MKF_UNDO,
+    AM_MKF_REDO, 0, 1, AM_MKF_STOP, AM_MKF_PLAY, AM_MKF_REC, AM_MKF_CYCLE};
+static const uint8_t AM_MK_MODF[4] = {AM_MKF_SHIFT, AM_MKF_OPTION, AM_MKF_CTRL, AM_MKF_ALT};
+/* a pad on a page: what its LED shows. kind: 0 a strip button (*k AM_MKS_*), 1 a function (*k AM_MKF_*), 2 TRACK < > */
 static uint32_t am_mk_pad_led(uint32_t pg, uint32_t p, uint32_t *k)
 {
-    if (pg == AM_MKP_FADERS) {
-        *k = p < 8u ? AM_MKS_MUTE : AM_MKS_SOLO;
+    if (AM_MK_GRP(pg)) {
+        static const uint8_t K[4] = {AM_MKS_MUTE, AM_MKS_REC, AM_MKS_SOLO, AM_MKS_SEL};
+        *k = K[(p >> 2) & 3u];
         return 0;
     }
     if (pg == AM_MKP_VPOTS && p < 8u) {
-        *k = AM_MKS_SEL;
+        *k = AM_MKS_VPUSH;
         return 0;
     }
-    *k = pg == AM_MKP_VPOTS ? AM_MK_ASSIGN_PAD[p & 7u] : AM_MK_NAV_PAD[p & 15u];
+    if (pg == AM_MKP_SEL) {
+        *k = AM_MK_SELF[p & 15u];
+        return p < 3u ? 0u : p == 10u || p == 11u ? 2u : 1u;
+    }
+    *k = pg == AM_MKP_VPOTS ? AM_MK_ASSIGN_PAD[p & 7u]
+         : pg >= AM_MKP_SHIFT ? AM_MK_PADF[(pg - AM_MKP_SHIFT) % 3u][p & 15u] : AM_MK_NAV_PAD[p & 15u];
     return 1;
 }
-static int am_mk_pad_has_long(uint32_t pg, uint32_t p)
+static uint32_t am_mk_pad_strip(uint32_t pg, uint32_t p)   /* .. and the strip of a strip button */
 {
-    return (pg == AM_MKP_FADERS && p >= 8u) || (pg == AM_MKP_VPOTS && p < 8u);
+    return AM_MK_GRP(pg) ? pg * 4u + (p & 3u) : pg == AM_MKP_SEL ? (uint32_t)am_mk_selected() : p & 7u;
+}                                                       /* (SELECTED, none: 0xFFFFFFFF) */
+static uint32_t am_mk_mod_of(uint32_t f)                /* f is SHIFT OPTION CTRL ALT: its bit, else 0 */
+{
+    uint32_t i;
+    for (i = 0; i < 4u; i++)
+        if (AM_MK_MODF[i] == f)
+            return 1u << i;
+    return 0;
 }
-static void am_mk_pad_short(uint32_t pg, uint32_t p, uint32_t on)   /* a pad's plain press (on 1) / release (0) */
+static int am_mk_pad_lit(uint32_t pg, uint32_t p)       /* its LED: the DAW's, blinking with it; a modifier armed here */
 {
-    uint32_t k;
-    if (am_mk_pad_led(pg, p, &k))
+    uint32_t k, s, kind = am_mk_pad_led(pg, p, &k);
+    if (kind == 2u)
+        return 0;
+    if (kind)
+        return (am.mkmod & am_mk_mod_of(k)) || (am_mk_led_fn(k) && !(am_mk_blink_fn(k) && ((fm1_ms / 250u) & 1u)));
+    s = am_mk_pad_strip(pg, p);
+    return s < AM_MK_STRIPS && am_mk_led_strip(k, s);
+}
+/* the modifiers armed let go: all of them, or (a button was let go) the ones whose pad is up; one still held: with it */
+static void am_mk_mods_end(uint32_t all)
+{
+    uint32_t i;
+    for (i = 0; i < 4u; i++) {
+        if (!((am.mkmod >> i) & 1u))
+            continue;
+        if (!all && ((am.mkmod_dn >> i) & 1u)) {
+            am.mkmod_used |= (uint8_t)(1u << i);
+            continue;
+        }
+        am_mk_fn(AM_MK_MODF[i], 0);
+        am.mkmod &= (uint8_t)~(1u << i);
+        am.dirty |= AM_D_BODY | AM_D_PADS;
+    }
+    if (all)
+        am.mkmod_dn = 0;
+}
+static void am_mk_mod_pad(uint32_t b, uint32_t f, uint32_t on)
+{
+    if (on && (am.mkmod & b)) {                         /* (tapped again: off) */
+        am_mk_fn(f, 0);
+        am.mkmod &= (uint8_t)~b;
+    } else if (on) {
+        am_mk_fn(f, 1);
+        am.mkmod |= (uint8_t)b;
+        am.mkmod_dn |= (uint8_t)b;
+        am.mkmod_used &= (uint8_t)~b;
+    } else {
+        am.mkmod_dn &= (uint8_t)~b;
+        if (am.mkmod & am.mkmod_used & b) {             /* (held while something was pressed: off with the pad) */
+            am_mk_fn(f, 0);
+            am.mkmod &= (uint8_t)~b;
+        }
+    }
+    am.dirty |= AM_D_BODY;
+}
+static void am_mk_prof(void)                            /* the DAW's button codes: MCU alone (FL STUDIO: the Mackie names) */
+{
+    am_mk.prof = am.dawm == AM_DW_MCU ? am.mkdaw : AM_MKD_GEN;
+}
+static void am_mk_pad_press(uint32_t pg, uint32_t p, uint32_t on)   /* a pad's press (on 1) / release (0) */
+{
+    uint32_t k, s, kind = am_mk_pad_led(pg, p, &k);
+    if (kind == 1u && !am_mk_has(k)) {
+        if (on)
+            am_say(am_mk_not_in(), 0);
+        return;
+    }
+    if (kind == 1u && am_mk_mod_of(k)) {
+        am_mk_mod_pad(am_mk_mod_of(k), k, on);
+        return;
+    }
+    if (kind == 2u) {
+        if (on)
+            am_mk_track_step(k ? 1 : -1);
+    } else if (kind) {
         am_mk_fn(k, on);
-    else
-        am_mk_strip_btn(k, p & 7u, on);
+    } else {
+        s = am_mk_pad_strip(pg, p);
+        if (pg == AM_MKP_SEL) {                         /* (let go on the strip it pressed, whatever is selected then) */
+            if (on)
+                am.mkfs = (uint8_t)(s + 1u);
+            else
+                s = am.mkfs - 1u;
+            if (on && s >= AM_MK_STRIPS)
+                am_say("SEL OFF BANK", 0);
+        }
+        if (s < AM_MK_STRIPS)
+            am_mk_strip_btn(k, s, on);
+    }
+    if (!on)
+        am_mk_mods_end(0);
 }
-static void am_mk_pad_long(uint32_t pg, uint32_t p, uint32_t on)    /* .. its long press: REC ARM, V-POT PUSH */
-{
-    am_mk_strip_btn(pg == AM_MKP_FADERS ? AM_MKS_REC : AM_MKS_VPUSH, p & 7u, on);
-}
-/* a fader (or knob) at v (14 bit) for strip s, picked up: the DAW's value set and the control not within 2 of it:
- * nothing sent until it is (no motors) */
-static void am_mk_pick(uint32_t s, uint32_t v7)
+/* fader f moved from was to v (0..127) on strip s, soft takeover: taken when it stood at the DAW's value (2
+ * either way), reaches it or passes it, or while its own touch lasts (the DAW's echo comes late) */
+static int am_mk_taken(uint32_t f, uint32_t s, uint32_t was, uint32_t v)
 {
     uint32_t h = am_mk.fader[s] >> 7;
-    if (((am_mk.fknown >> s) & 1u) && !((am_mk.touched >> s) & 1u) && (v7 > h ? v7 - h : h - v7) > 2u)
+    if (!((am_mk.fknown >> s) & 1u) || (am.mkfown[f] == s + 1u && ((am_mk.touched >> s) & 1u)))
+        return 1;
+    if (was > 127u)                                     /* (not read yet) */
+        was = v;
+    return (was < v ? was : v) <= h + 2u && (was > v ? was : v) + 2u >= h;
+}
+static void am_mk_take_fader(uint32_t f, uint32_t s, uint32_t was, uint32_t v)
+{
+    if (!am_mk_taken(f, s, was, v))
         return;
-    am_mk_fader(s, v7 * 16383u / 127u);
+    am.mkfown[f] = (uint8_t)(s + 1u);
+    am_mk_fader(s, v * 16383u / 127u);
+}
+static void am_mk_page_step(int32_t dir)
+{
+    am_mk_pads_release();
+    am.mkpage = (uint8_t)((am.mkpage + AM_MKP_N + (uint32_t)dir) % AM_MKP_N);
+    am.msg_ms = 0;                                      /* (the top line names the page) */
+    am.dirty |= AM_D_HEAD | AM_D_PADS | AM_D_BODY;
+}
+static void am_mk_send_d(uint32_t slot, int32_t d);
+static void am_mk_tracks(int32_t d)                     /* TRACK: d steps */
+{
+    int32_t i;
+    for (i = 0; i < (d < 0 ? -d : d) && i < 8; i++)
+        am_mk_track_step(d < 0 ? -1 : 1);
+}
+static void am_mk_jog_turn(uint32_t k, int32_t d)
+{
+    int32_t t = am_accel(k, d);
+    am_mk_jog(t);
+    am.mkjog = (int8_t)(t < -63 ? -63 : t > 63 ? 63 : t);
+    am.mkjog_ms = fm1_ms | 1u;
+}
+static void am_mk_marker_turn(int32_t d)
+{
+    int32_t i;
+    if (am_mk.proto != AM_MK_MCU)                       /* (HUI's MEM LOC opens a window: no marker steps) */
+        am_say("MARKER: NOT IN HUI", 0);
+    else if (am_mk.prof == AM_MKD_GEN)
+        am_mk_mode_steps(AM_MKF_MARKER, AM_MKF_LEFT, AM_MKF_RIGHT, d);
+    else                                                /* (Cubase, Live: the previous / next marker has its own key) */
+        for (i = 0; i < (d < 0 ? -d : d) && i < 8; i++) {
+            uint32_t n = am_mk.prof == AM_MKD_CUBASE ? (d < 0 ? 88u : 90u) : (d < 0 ? 84u : 85u);
+            am_mk_note(n, 1);
+            am_mk_note(n, 0);
+        }
+}
+static void am_mk_nudge_turn(int32_t d)
+{
+    if (am_mk.proto == AM_MK_MCU && am_mk.prof == AM_MKD_GEN)
+        am_mk_mode_steps(AM_MKF_NUDGE, AM_MKF_LEFT, AM_MKF_RIGHT, d);
+    else
+        am_say("NUDGE:", am_mk_not_in());
+}
+static void am_mk_window_turn(uint32_t l, uint32_t r, int32_t d)   /* BANK / CHANNEL */
+{
+    int32_t i;
+    for (i = 0; i < (d < 0 ? -d : d) && i < 8; i++)
+        am_mk_tap(d < 0 ? l : r);
 }
 static void am_mk_knob(uint32_t k, int32_t d)
 {
     switch (am.mkpage) {
-    case AM_MKP_FADERS: {                               /* a track fader, relative from the DAW's value */
-        int32_t v = (int32_t)am_mk.fader[k] + am_accel(k, d) * 129;
+    case AM_MKP_TRK_A:
+    case AM_MKP_TRK_B: {                                /* K1-K4 a track fader, relative from the DAW's value; K5-K8 pan */
+        uint32_t s = am.mkpage * 4u + (k & 3u);
+        int32_t v;
+        if (k >= 4u) {
+            am_mk_vpot(s, d);
+            break;
+        }
+        v = (int32_t)am_mk.fader[s] + am_accel(k, d) * 129;
         v = v < 0 ? 0 : v > 16383 ? 16383 : v;
-        am_mk_fader_t(k, (uint32_t)v, AM_MK_KNOB_TOUCH_MS);
+        am.mkfown[k] = 0;                               /* (its fader waits again) */
+        am_mk_fader_t(s, (uint32_t)v, AM_MK_KNOB_TOUCH_MS);
         break;
     }
     case AM_MKP_VPOTS:
         am_mk_vpot(k, d);
         break;
-    default:
+    case AM_MKP_SEL: {
+        int s = am_mk_selected();
+        if (k == 3u)
+            am_mk_tracks(d);
+        else if (k < 3u && s < 0)
+            am_say("SEL OFF BANK", 0);
+        else if (k == 0u)
+            am_mk_vpot((uint32_t)s, d);
+        else if (k < 3u)
+            am_mk_send_d(k, d);
+        break;
+    }
+    case AM_MKP_SHIFT:
+    case AM_MKP_FKEYS:
+    case AM_MKP_VIEWS:
         switch (k) {
-        case 0: {
-            int32_t t = am_accel(0, d);
-            am_mk_jog(t);
-            am.mkjog = (int8_t)(t < -63 ? -63 : t > 63 ? 63 : t);
-            am.mkjog_ms = fm1_ms | 1u;
+        case 0: am_mk_window_turn(AM_MKF_CH_L, AM_MKF_CH_R, d); break;
+        case 1: am_mk_window_turn(AM_MKF_BANK_L, AM_MKF_BANK_R, d); break;
+        case 2: am_mk_jog_turn(2, d); break;
+        case 3:
+            if (am_mk.proto == AM_MK_HUI) {
+                am_say("NO MASTER FADER IN HUI", 0);
+            } else {
+                int32_t v = (int32_t)am_mk.fader[AM_MK_STRIPS] + am_accel(3, d) * 129;
+                am.mkfown[1] = 0;
+                am_mk_fader_t(AM_MK_STRIPS, (uint32_t)(v < 0 ? 0 : v > 16383 ? 16383 : v), AM_MK_KNOB_TOUCH_MS);
+            }
+            break;
+        case 4: am_mk_marker_turn(d); break;
+        case 5: am_mk_nudge_turn(d); break;
+        case 6: am_mk_tracks(d); break;
+        default:                                        /* the DAW whose button codes are sent */
+            if (am.dawm != AM_DW_MCU) {
+                am_say("DAW: MCU ONLY", 0);
+                break;
+            }
+            am_mk_pads_release();                       /* (let go with the codes they were pressed with) */
+            am_mk_mods_end(1);
+            am_mk_send_end();
+            am.mkdaw = (uint8_t)((am.mkdaw + (d < 0 ? AM_MKD_N - 1u : 1u)) % AM_MKD_N);
+            am_mk_prof();
+            am_save_later(AM_SAVE_NAV_MS);
+            am_say("DAW:", AM_MKD_NAME[am.mkdaw]);
+            am.dirty |= AM_D_PADS | AM_D_STRIP;
             break;
         }
+        break;
+    default:
+        switch (k) {
+        case 0:
+            am_mk_jog_turn(0, d);
+            break;
         case 1:
             am_mk_mode_steps(AM_MKF_ZOOM, AM_MKF_LEFT, AM_MKF_RIGHT, d);
             break;
         case 2:
             am_mk_mode_steps(AM_MKF_ZOOM, AM_MKF_DOWN, AM_MKF_UP, d);
             break;
-        case 3: {
-            int32_t i;
-            for (i = 0; i < (d < 0 ? -d : d) && i < 8; i++)
-                am_mk_track_step(d < 0 ? -1 : 1);
+        case 3:
+            am_mk_tracks(d);
             break;
-        }
         case 4:
-            if (am_mk.proto == AM_MK_MCU)               /* (HUI's MEM LOC opens a window: no marker steps) */
-                am_mk_mode_steps(AM_MKF_MARKER, AM_MKF_LEFT, AM_MKF_RIGHT, d);
-            else
-                am_say("MARKER: NOT IN HUI", 0);
+            am_mk_marker_turn(d);
             break;
         case 5:
-            if (am_mk_has(AM_MKF_NUDGE))
-                am_mk_mode_steps(AM_MKF_NUDGE, AM_MKF_LEFT, AM_MKF_RIGHT, d);
-            else
-                am_say("NUDGE: NOT IN HUI", 0);
+            am_mk_nudge_turn(d);
             break;
-        default: {
-            int32_t i;
-            for (i = 0; i < (d < 0 ? -d : d) && i < 8; i++)
-                am_mk_tap(k == 6u ? (d < 0 ? AM_MKF_BANK_L : AM_MKF_BANK_R) : (d < 0 ? AM_MKF_CH_L : AM_MKF_CH_R));
+        case 6:
+            am_mk_window_turn(AM_MKF_BANK_L, AM_MKF_BANK_R, d);
             break;
-        }
+        default:
+            am_mk_window_turn(AM_MKF_CH_L, AM_MKF_CH_R, d);
+            break;
         }
         break;
     }
     am.dirty |= AM_D_BODY;
 }
-/* F2 / F3 (MCU, all on ARBI MACKIE): the selected strip's V-Pot in SEND assign. The first move: the assign lit is
- * noted, SEND tapped if it is not lit (the V-Pots then drive send slot 1), and for F3 SEND tapped once more (slot 2:
+/* F3 / F4 (MCU, all on ARBI MACKIE; page SELECTED: K2 / K3 too): the selected strip's V-Pot in SEND assign. The first move: the assign lit is
+ * noted, SEND tapped if it is not lit (the V-Pots then drive send slot 1), and for send 2 SEND tapped once more (slot 2:
  * Cubase / Logic step the send slot on a second SEND press). The fader's movement goes out as V-Pot ticks on the
  * selected strip (relative: no absolute level comes back; the ring shows it). 500 ms after the last move the assign
  * lit before is tapped again (none lit: SEND stays). HUI: no V-Pot SEND per strip of this kind: not available */
@@ -3464,23 +3718,28 @@ static void am_mk_send_end(void)
     am.mksend_ms = 0;
     am.dirty |= AM_D_BODY;
 }
-static void am_mk_send(uint32_t f, uint32_t v)
+static void am_mk_send(uint32_t slot, uint32_t v)        /* its fader moved to v */
 {
-    uint32_t slot = f, i = f - 1u, a;
-    int s = am_mk_selected();
+    uint32_t i = slot - 1u;
     int32_t d;
-    if (am_mk.proto == AM_MK_HUI) {
-        am_say("SENDS: NOT IN HUI", 0);
-        return;
-    }
     if (!am.mksend_pos[i]) {                            /* (the first reading: the reference only) */
         am.mksend_pos[i] = (uint8_t)(v + 1u);
         return;
     }
     d = (int32_t)v - (int32_t)(am.mksend_pos[i] - 1u);
     am.mksend_pos[i] = (uint8_t)(v + 1u);
+    am_mk_send_d(slot, d);
+}
+static void am_mk_send_d(uint32_t slot, int32_t d)
+{
+    uint32_t a;
+    int s = am_mk_selected();
     if (!d)
         return;
+    if (am_mk.proto == AM_MK_HUI) {
+        am_say("SENDS: NOT IN HUI", 0);
+        return;
+    }
     if (s < 0) {
         am_say("SEL OFF BANK", 0);
         return;
@@ -3505,20 +3764,23 @@ static void am_mk_send(uint32_t f, uint32_t v)
 static void am_mk_fader_ev(uint32_t f, uint32_t v)
 {
     int s;
+    uint32_t was = am.fphys[f];
     am.fphys[f] = (uint8_t)v;
-    if (f == 0u) {                                      /* F1: the selected track */
+    if (AM_MK_GRP(am.mkpage)) {
+        am_mk_take_fader(f, am.mkpage * 4u + f, was, v);
+    } else if (f == 0u) {                                      /* F1: the selected track */
         s = am_mk_selected();
         if (s < 0)
             am_say("SEL OFF BANK", 0);
         else
-            am_mk_pick((uint32_t)s, v);
-    } else if (f == 3u) {                               /* F4: MASTER */
+            am_mk_take_fader(0, (uint32_t)s, was, v);
+    } else if (f == 1u) {                               /* F2: MASTER */
         if (am_mk.proto == AM_MK_HUI)
             am_say("NO MASTER FADER IN HUI", 0);
         else
-            am_mk_pick(AM_MK_STRIPS, v);
-    } else {                                            /* F2 / F3: the selected track's send 1 / 2 (am_mk_send) */
-        am_mk_send(f, v);
+            am_mk_take_fader(1, AM_MK_STRIPS, was, v);
+    } else {                                            /* F3 / F4: the selected track's send 1 / 2 (am_mk_send) */
+        am_mk_send(f - 1u, v);
     }
     am.dirty |= AM_D_BODY;
 }
@@ -3530,40 +3792,16 @@ static void am_mk_pad_ev(uint32_t p, uint32_t vel)
         if (am.mkpad[p])
             return;
         am.mkpad[p] = (uint8_t)(am.mkpage * 16u + p + 1u);
-        am.mkpad_ms[p] = fm1_ms | 1u;
-        am.mkpad_long &= (uint16_t)~(1u << p);
         am.pads_held |= (uint16_t)(1u << p);
-        if (!am_mk_pad_has_long(am.mkpage, p))
-            am_mk_pad_short(am.mkpage, p, 1);
+        am_mk_pad_press(am.mkpage, p, 1);
     } else {
-        uint32_t pg;
         if (!am.mkpad[p])
             return;
-        pg = (am.mkpad[p] - 1u) / 16u;
-        if (!am_mk_pad_has_long(pg, p)) {
-            am_mk_pad_short(pg, p, 0);
-        } else if ((am.mkpad_long >> p) & 1u) {
-            am_mk_pad_long(pg, p, 0);
-        } else {                                        /* let go before 400 ms: the short press, now */
-            am_mk_pad_short(pg, p, 1);
-            am_mk_pad_short(pg, p, 0);
-        }
+        am_mk_pad_press((am.mkpad[p] - 1u) / 16u, p, 0);
         am.mkpad[p] = 0;
         am.pads_held &= (uint16_t)~(1u << p);
     }
-    am.dirty |= AM_D_PADS;
-}
-static void am_mk_poll_pads(void)                       /* a pad held 400 ms: its long press */
-{
-    uint32_t p;
-    for (p = 0; p < 16u; p++)
-        if (am.mkpad[p] && !((am.mkpad_long >> p) & 1u) && fm1_ms - (am.mkpad_ms[p] & ~1u) >= AM_MK_LONG_MS) {
-            uint32_t pg = (am.mkpad[p] - 1u) / 16u;
-            if (am_mk_pad_has_long(pg, p)) {
-                am.mkpad_long |= (uint16_t)(1u << p);
-                am_mk_pad_long(pg, p, 1);
-            }
-        }
+    am.dirty |= AM_D_PADS | (AM_MK_BTNS(am.mkpage) ? AM_D_BODY : 0u);   /* (its cards, its buttons) */
 }
 static void am_mk_pads_release(void)                    /* leaving DAW MODE / a page: pads held let go */
 {
@@ -3572,7 +3810,7 @@ static void am_mk_pads_release(void)                    /* leaving DAW MODE / a 
         if (am.mkpad[p])
             am_mk_pad_ev(p, 0);
 }
-static int am_mcu_event(const am_ev_t *e)
+static int am_mcu_event0(const am_ev_t *e)
 {
     switch (e->kind) {
     case AM_EV_ENC:
@@ -3586,19 +3824,11 @@ static int am_mcu_event(const am_ev_t *e)
         return 1;
     case AM_EV_BTN: {
         uint32_t on = e->val != 0;
-        if (e->id == AM_B_FADER_BANK) {                 /* (GLOBE + FADER BANK: am_pers_event) */
-            if (on)
-                am_say("GLOBE + FADER BANK: NEXT DAW", 0);
-            return 1;
-        }
         switch (e->id) {
+        case AM_B_FADER_BANK:                           /* (GLOBE + FADER BANK, GLOBE + KNOB BANK: am_pers_event) */
         case AM_B_KNOB_BANK:
-            if (on) {
-                am_mk_pads_release();
-                am.mkpage = (uint8_t)((am.mkpage + 1u) % AM_MKP_N);
-                am_say(AM_MKP_NAME[am.mkpage], 0);
-                am.dirty |= AM_D_PADS | AM_D_BODY;
-            }
+            if (on)
+                am_mk_page_step(e->id == AM_B_FADER_BANK ? 1 : -1);
             return 1;
         case AM_B_LEFT:
         case AM_B_RIGHT:
@@ -3622,7 +3852,7 @@ static int am_mcu_event(const am_ev_t *e)
         case AM_B_PATCH:
             am_mk_rtz(on);
             if (on) {
-                am_say("RETURN TO ZERO", 0);
+                am_say(am_mk_fn_name(AM_MKF_RTZ), 0);
                 am.mkflash = AM_MKF_RTZ + 1u;
                 am.mkflash_ms = fm1_ms | 1u;
                 am.dirty |= AM_D_STRIP;
@@ -3635,7 +3865,7 @@ static int am_mcu_event(const am_ev_t *e)
             uint32_t f = AM_MK_BTN_FN[e->id];
             am_mk_fn(f, on);
             if (on) {
-                am_say(am_mk_has(f) ? am_mk_fn_name(f) : "NOT IN HUI", 0);
+                am_say(am_mk_has(f) ? am_mk_fn_name(f) : am_mk_not_in(), 0);
                 am.mkflash = (uint8_t)(f + 1u);
                 am.mkflash_ms = fm1_ms | 1u;
                 am.dirty |= AM_D_STRIP;
@@ -3647,6 +3877,14 @@ static int am_mcu_event(const am_ev_t *e)
     default:
         return 0;
     }
+}
+
+static int am_mcu_event(const am_ev_t *e)
+{
+    int r = am_mcu_event0(e);
+    if (e->kind == AM_EV_BTN && !e->val && e->id != AM_B_FADER_BANK && e->id != AM_B_KNOB_BANK && e->id != AM_B_GLOBE)
+        am_mk_mods_end(0);                              /* (a modifier tapped: for one button) */
+    return r;
 }
 
 /* (stage 2s) DAW MODE's pedal: its function pressed (and let go) as an MCU / HUI button. TAP: each press does it
@@ -3723,8 +3961,171 @@ static int am_remote_btn_lit(uint32_t i)
         return 0;
     return ((amp.lb >> a->num) & 1u) || (a->num == FB_PLAY && ((amp.lb >> 14) & 1u));
 }
+static int am_txt_same(const char *a, const char *b)     /* (no strcmp in this build) */
+{
+    while (*a && *a == *b) {
+        a++;
+        b++;
+    }
+    return *a == *b;
+}
+/* < >: MIDI Program Change on the FM-1's selected track, its programs counted from 0 per track and engine. The first
+ * press sends 0 (the FM-1 does not tell its number). A program past the last one leaves the sound as it was (its name
+ * on the face): the number goes back */
+static void am_remote_prog(int32_t dir)
+{
+    uint32_t t = am_remote_ch();
+    int32_t p;
+    if (amp.linked && t == (amp.sel & 3u) && !am_txt_same(am.reng[t], amp.engine)) {  /* (another engine: its own list) */
+        str_cpy(am.reng[t], amp.engine, sizeof am.reng[t]);
+        am.rprog[t] = 0;
+        am.rfail = 0;
+    }
+    p = (int32_t)am.rprog[t] - 1;
+    if (am.rfail && am.rsel == t && amp.linked && t == (amp.sel & 3u) && p > 0 && fm1_ms - am.rprog_ms > 400u && am_txt_same(am.rname, amp.name))
+        p--;
+    p = p < 0 || p + dir < 0 ? 0 : p + dir > 127 ? 127 : p + dir;
+    am.rfail = dir > 0;
+    am.rprog[t] = (uint8_t)(p + 1);
+    am.rprog_ms = fm1_ms;
+    am.rsel = (uint8_t)t;
+    str_cpy(am.rname, amp.name, sizeof am.rname);
+    am_tx(am_midi_proto(), AM_M_PC, t, (uint32_t)p, 0, 0);
+    am_say_num("PROGRAM", p);
+}
+/* the FM-1's selected track changed: the wheels held go with it (the old one's back to rest) */
+static void am_remote_sel(uint32_t was)
+{
+    uint32_t ch = am_remote_ch();
+    if (was == ch || am.split || am.omni)               /* (OMNI / SPLIT: their own channels) */
+        return;
+    if (am.bend) {
+        am_tx(am_midi_proto(), AM_M_BEND, was, 0, 0, 0);
+        am_tx(am_midi_proto(), AM_M_BEND, ch, 0, 0, am.bend);
+    }
+    if (am.modw) {
+        am_tx(am_midi_proto(), AM_M_CC, was, 1, 0, 0);
+        am_tx(am_midi_proto(), AM_M_CC, ch, 1, am.modw, 0);
+    }
+}
+/* GLOBE held + ARP, NOTE REPEAT, SCALE, CHORD: the SMK's own on / off (GLOBE + CHORD + a key: SPLIT); without GLOBE they
+ * are the FM-1's. ARP and GLOBE are the FM-1's buttons and, held with a key, MIDI CTRL's shortcuts
+ * (am_sc_event): the press waits. Tapped: the FM-1's press, AM_RB_TAP_MS long; held with a pad, a knob or another
+ * button, or AM_RB_WAIT_MS alone: the FM-1's, held as long as it is; a key played meanwhile: the shortcut, nothing to
+ * the FM-1 (already pressed there: kept AM_RB_LONG_MS, so it is no tap) */
+enum { AM_RB_IDLE, AM_RB_WAIT, AM_RB_SENT, AM_RB_TAP };
+#define AM_RB_TAP_MS 60u
+#define AM_RB_WAIT_MS 400u
+#define AM_RB_LONG_MS 700u                              /* (past the FM-1's longest HOLD, 600 ms) */
+static void am_remote_panel(uint32_t i, int on)         /* the FM-1 button of slot i (0 ARP, 1 GLOBE) */
+{
+    uint32_t l = 1u << (i ? FB_GLO : FB_ARP), b = on ? am.panel_btns | l : am.panel_btns & ~l;
+    if (b != am.panel_btns) {
+        am.panel_btns = b;
+        am_tx(&AM_PROTO_PANEL, AM_M_PANEL_BTNS, 0, 0, 0, (int32_t)b);
+    }
+}
+static int am_remote_used(uint32_t i) { return i ? am.globe_used : am.kxb_used & 1u; }
+static void am_remote_press(uint32_t i)                 /* a waiting press goes to the FM-1 now */
+{
+    if (am.rb_st[i] == AM_RB_WAIT && !am_remote_used(i)) {
+        am_remote_panel(i, 1);
+        am.rb_st[i] = AM_RB_SENT;
+        am.rb_ms[i] = fm1_ms;
+    }
+}
+static void am_remote_flush(void)
+{
+    uint32_t i;
+    for (i = 0; i < 2u; i++)
+        am_remote_press(i);
+}
+static void am_remote_btn(uint32_t i, int down)
+{
+    if (down) {
+        if (am.rb_st[i] == AM_RB_TAP)                   /* (the tap before not over: ended) */
+            am_remote_panel(i, 0);
+        am.rb_ms[i] = fm1_ms;
+        if (i) {
+            am.globe_down = 1;
+            am.globe_used = 0;
+        } else {
+            am.kxb_dn |= 1u;
+            am.kxb_used &= (uint8_t)~1u;
+        }
+        am.rb_st[i] = AM_RB_WAIT;
+        if (am.globe_down && (am.kxb_dn & 1u))          /* (both: the FM-1's, in the order pressed) */
+            am_remote_flush();
+        return;
+    }
+    if (am.rb_st[i] == AM_RB_WAIT) {
+        if (!am_remote_used(i)) {
+            am_remote_press(i);
+            am.rb_st[i] = AM_RB_TAP;                    /* (its release: the poll, AM_RB_TAP_MS on) */
+        } else {
+            am.rb_st[i] = AM_RB_IDLE;
+        }
+    } else if (am.rb_st[i] == AM_RB_SENT) {
+        am.rb_st[i] = AM_RB_TAP;
+    }
+    if (i)
+        am.globe_down = 0;
+    else
+        am.kxb_dn &= (uint8_t)~1u;
+}
+static void am_remote_btn_poll(void)
+{
+    uint32_t i;
+    for (i = 0; i < 2u; i++) {
+        if (am.rb_st[i] == AM_RB_WAIT && fm1_ms - am.rb_ms[i] >= AM_RB_WAIT_MS)
+            am_remote_press(i);
+        else if (am.rb_st[i] == AM_RB_TAP && fm1_ms - am.rb_ms[i] >= (am_remote_used(i) ? AM_RB_LONG_MS : AM_RB_TAP_MS)) {
+            am_remote_panel(i, 0);
+            am.rb_st[i] = AM_RB_IDLE;
+        }
+    }
+}
 static int am_remote_event(const am_ev_t *e)            /* 1: taken */
 {
+    if (am_sc_event(e))                                 /* a key with GLOBE / ARP held: as in MIDI CTRL */
+        return 1;
+    if (e->kind == AM_EV_BTN && e->id >= AM_B_ARP && e->id <= AM_B_CHORD && e->val && am.globe_down) {
+        uint8_t m = (uint8_t)(1u << (e->id - AM_B_ARP));
+        am.globe_used = 1;                              /* (GLOBE's release: nothing to the FM-1) */
+        am.rb_smk |= m;
+        am.kxb_used &= (uint8_t)~m;
+        if (e->id == AM_B_CHORD)
+            am.kxb_dn |= m;                             /* (am_sc_event: SPLIT) */
+        return 1;
+    }
+    if (e->kind == AM_EV_BTN && e->id >= AM_B_ARP && e->id <= AM_B_CHORD && ((am.rb_smk >> (e->id - AM_B_ARP)) & 1u)) {
+        uint8_t m = (uint8_t)(1u << (e->id - AM_B_ARP));
+        am.rb_smk &= (uint8_t)~m;
+        am.kxb_dn &= (uint8_t)~m;
+        if (!(am.kxb_used & m))
+            am_kx_toggle(e->id - AM_B_ARP);
+        return 1;
+    }
+    if (e->kind == AM_EV_BTN && (e->id == AM_B_ARP || e->id == AM_B_GLOBE)) {
+        am_remote_btn(e->id == AM_B_GLOBE, e->val != 0);
+        return 1;
+    }
+    if ((e->kind == AM_EV_PAD && e->val) || (e->kind == AM_EV_ENC && e->val) || (e->kind == AM_EV_BTN && e->val))
+        am_remote_flush();                              /* (the FM-1's own holds: a button + its keys, knobs, buttons) */
+    if (e->kind == AM_EV_BTN && (e->id == AM_B_LEFT || e->id == AM_B_RIGHT)) {
+        if (e->val)
+            am_remote_prog(e->id == AM_B_RIGHT ? 1 : -1);
+        return 1;
+    }
+    if (e->kind == AM_EV_BTN && (e->id == AM_B_OCT_DN || e->id == AM_B_OCT_UP) && e->val) {
+        int32_t o = am.oct + (e->id == AM_B_OCT_UP ? 1 : -1);   /* the FM-1's OCT (below) does not move MIDI notes */
+        if (am_btn_held(e->id == AM_B_OCT_UP ? AM_B_OCT_DN : AM_B_OCT_UP))
+            o = 0;                                      /* (both: 0, as on the FM-1) */
+        if (o >= -3 && o <= 3) {
+            am.oct = (int8_t)o;
+            am_say_num("OCTAVE", o);
+        }
+    }
     if (e->kind == AM_EV_PAD && e->id < 16u) {          /* the FM-1's white keys */
         uint16_t b = (uint16_t)(1u << e->id), was = am.rpads;
         am.rpads = e->val > 0 ? (uint16_t)(am.rpads | b) : (uint16_t)(am.rpads & ~b);
@@ -3735,7 +4136,7 @@ static int am_remote_event(const am_ev_t *e)            /* 1: taken */
         return 1;
     }
     if (e->kind == AM_EV_KEY && e->id < AM_KEYS && (am.rkeys || am.rkey[e->id])) {
-        int32_t n = AM_KEY_BASE + e->id + 12 * am.oct - AM_RK_LO;
+        int32_t n = AM_KEY_BASE + e->id - AM_RK_LO;     /* (the FM-1 adds its own octave) */
         if (e->val > 0 && am.rkeys) {
             if (n < 0 || n > 26)
                 return 1;                               /* (outside the FM-1's 27 keys: nothing) */
@@ -3773,14 +4174,14 @@ static void am_pers_event(const am_ev_t *e)
         }
         return;
     }
-    if (AM_ABL() && e->kind != AM_EV_PEDAL && am_abl_event(e))
-        return;                                         /* (ABLETON PUSH: its controls; the keys, wheels, pedal as
+    if (AM_ABL() && am_abl_event(e))
+        return;                                         /* (ABLETON PUSH: its controls; the keys, wheels as
                                                          * DAW MODE's) */
     if (e->kind == AM_EV_PEDAL && am.pers == AM_P_DUMB && am_pp_pedal(e->val != 0))
         return;                                         /* (v13) a PATCH page's pedal slot: its action, no CC 64 */
     if (e->kind == AM_EV_PEDAL) {                       /* the sustain pedal: CC 64 (any personality) */
         if (am.pers == AM_P_MCU && !AM_ABL() && am.dped != AM_DP_OFF && !am.pedal) {   /* (stage 2s) DAW MODE: a DAW
-                                                                                    * function (not ABLETON: CC 64) */
+                                                                                    * function (ABLETON: am_abl_event) */
             am_mk_pedal(e->val != 0);
             return;
         }
@@ -3809,7 +4210,7 @@ static void am_pers_event(const am_ev_t *e)
             uint32_t ch = a->ch, vel = (uint32_t)e->val, kind = AM_KO_SCALE;
             int32_t n;
             am_key_end(e->id);                          /* (a press without its release: end it first) */
-            if (am.pers == AM_P_DUMB) {                 /* MIDI CTRL: the keybed's channel, curve, scale, overrides */
+            if (AM_KB()) {                              /* MIDI CTRL, FM1 REMOTE: the keybed's channel, curve, scale, overrides */
                 ch = am_zone_ch((uint32_t)am_split_upper(e->id));   /* (OMNI / a SPLIT zone: every channel of
                                                                      * its group) */
                 vel = am_vc_eval(am.kb.vc[0], vel);
@@ -3824,7 +4225,7 @@ static void am_pers_event(const am_ev_t *e)
             if (n < 0)
                 break;
             am.key_ch[e->id] = (uint8_t)ch;
-            if (am.pers == AM_P_DUMB && kind != AM_KO_CC && !am_split_upper(e->id) &&   /* (SPLIT: ARP / CHORD
+            if (AM_KB() && kind != AM_KO_CC && !am_split_upper(e->id) &&   /* (SPLIT: ARP / CHORD
                                                                                          * the lower zone's) */
                 am_kx_key(e->id, n, vel, ch)) {
                 am.kdown |= (uint64_t)1u << e->id;      /* (CHORD / the arp: the KEYS page's) */
@@ -3871,16 +4272,21 @@ static void am_pers_event(const am_ev_t *e)
         fmt_int(l + 2, (int32_t)a->num);
         if (e->kind == AM_EV_MODW)
             am_txc = am_src_cbl(AM_SRC_MODW);            /* (the mod wheel: its port) */
-        am_tx(am_midi_proto(), AM_M_CC, a->ch, a->num, (uint32_t)e->val, 0);
+        am_tx(am_midi_proto(), AM_M_CC, am.pers == AM_P_REMOTE ? am_remote_ch() : a->ch, a->num, (uint32_t)e->val, 0);
         if (e->kind == AM_EV_MODW)
             am.modw = (uint8_t)e->val;
+        if (am.pers == AM_P_REMOTE && e->kind == AM_EV_FADER) {
+            static const char *const FN[4] = {"CUTOFF", "RESONANCE", "DELAY", "REVERB"};
+            am_say_num(FN[e->id & 3u], e->val);
+            break;
+        }
         am_say_num(l, e->val);
         break;
     }
     case AM_A_BEND:
         am.bend = e->val;
         am_txc = am_src_cbl(AM_SRC_BEND);
-        am_tx(am_midi_proto(), AM_M_BEND, a->ch, 0, 0, e->val);
+        am_tx(am_midi_proto(), AM_M_BEND, am.pers == AM_P_REMOTE ? am_remote_ch() : a->ch, 0, 0, e->val);
         break;
     case AM_A_OCT:
         if (e->val && !am_btn_held(a->num ? AM_B_OCT_DN : AM_B_OCT_UP)) {   /* (both held: the UBOOT combo) */
@@ -3931,13 +4337,14 @@ static void am_pers_event(const am_ev_t *e)
         if (e->val) {
             uint32_t i;
             for (i = 0; i < AM_KEYS; i++)               /* (the keys held end where they started) */
-                if (am.key_note[i] || am.rkey[i]) {
+                if (am.key_note[i] || am.rkey[i] || am.kn_n[i] || ((am.kdown >> i) & 1u)) {
                     am_ev_t up;
                     up.kind = AM_EV_KEY;
                     up.id = (uint8_t)i;
                     up.val = 0;
                     am_pers_event(&up);
                 }
+            am_arp_stop();                              /* (a latched arp) */
             am.rkeys ^= 1u;
             am_say(am.rkeys ? "KEYS: FM-1 PANEL" : "KEYS: MIDI", 0);
             am.dirty |= AM_D_FOOT | AM_D_STRIP;
@@ -4009,10 +4416,12 @@ static void am_pers_rx_cable(const uint8_t *p, uint32_t cable)
         am_clk_rx(p[0]);
         return;
     }
+    if (AM_ABL() && cable == AM_CBL_KEYS) {             /* (ABLETON PUSH: the script's feedback, Port 2) */
+        am_abl_rx(p);
+        return;
+    }
     if (cable == AM_CBL_MACKIE) {
-        if (AM_ABL())
-            am_abl_rx(p);                               /* (ABLETON PUSH: the script's feedback) */
-        else if (am.pers == AM_P_MCU)
+        if (am.pers == AM_P_MCU && !AM_ABL())
             AM_PROTO_MCU.on_rx(p, 3);
         return;
     }
@@ -4029,11 +4438,13 @@ static void am_pers_rx_mackie_sx(const uint8_t *p, uint32_t n)
 static void am_pers_rx_sysex(const uint8_t *p, uint32_t n)
 {
     uint8_t was = amp.linked;
-    uint32_t g = amp.face_gen;
+    uint32_t g = amp.face_gen, ch = am_remote_ch();
     AM_PROTO_PANEL.on_rx(p, n);                         /* (the link state, whatever the personality; MCU / HUI SysEx
                                                          * comes on ARBI MACKIE: am_pers_rx_mackie_sx) */
     if (am.pers == AM_P_REMOTE && (was != amp.linked || g != amp.face_gen))
         am.dirty |= AM_D_CARDS | AM_D_FOOT | AM_D_PADS;   /* (stage 3: the pads show the FM-1's key LEDs) */
+    if (am.pers == AM_P_REMOTE)
+        am_remote_sel(ch);
 }
 
 static void am_pers_poll(void)
@@ -4046,6 +4457,8 @@ static void am_pers_poll(void)
         am.bn_ms = 0;                                   /* (the mode takeover over: the page again, all of it) */
         am.dirty |= AM_D_ALL;
     }
+    if (AM_ABL())
+        am_abl_poll();
     am_wcal_poll();
     if (am.pers == AM_P_DUMB && am.page == AM_PG_GLOBAL && am.gtab == AM_GT_CAL && !am.gcurve) {
         static uint32_t seen, seen_ms;                  /* (CALIBRATE: the raw readings live, 10 / s at most) */
@@ -4063,9 +4476,8 @@ static void am_pers_poll(void)
             if (am.mkgen != am_mk.gen)
                 am.dirty |= AM_D_PADS | AM_D_STRIP;
             am.mkgen = am_mk.gen;
-            am.dirty |= AM_D_BODY;
+            am.dirty |= AM_D_BODY | (am_mk.vu_ms[AM_MK_STRIPS] ? AM_D_HEAD : 0u);   /* (the header's MASTER meter) */
         }
-        am_mk_poll_pads();
         if (am.mksend && fm1_ms - (am.mksend_ms & ~1u) >= AM_MK_SEND_IDLE_MS)
             am_mk_send_end();
         if (am.mkflash_ms && fm1_ms - (am.mkflash_ms & ~1u) >= 150u) {
@@ -4077,7 +4489,7 @@ static void am_pers_poll(void)
             am.mkblink_ph = (uint8_t)((fm1_ms / 250u) & 1u);
             for (f = 0; f < AM_MKF_N; f++)
                 if (am_mk_blink_fn(f))
-                    am.dirty |= AM_D_STRIP | AM_D_PADS;
+                    am.dirty |= AM_D_STRIP | AM_D_PADS | (AM_MK_BTNS(am.mkpage) ? AM_D_BODY : 0u);
         }
         if (am.mkjog_ms && fm1_ms - (am.mkjog_ms & ~1u) >= 600u) {
             am.mkjog_ms = 0;                            /* (the jog arrow fades) */
@@ -4086,6 +4498,10 @@ static void am_pers_poll(void)
         }
         for (i = 0; i < AM_NBTN && i < SMK_NLED; i++)
             fm1_led[i] = (uint8_t)(AM_MK_BTN_LED[i] != 0xFFu && am_mk_led_fn(AM_MK_BTN_LED[i]));
+    }
+    if (am.pers == AM_P_REMOTE) {
+        am_kx_poll();
+        am_remote_btn_poll();
     }
     if (am.pers == AM_P_DUMB) {                         /* the player; a play button held: its page; MIN held: MIN7 */
         uint32_t i;
@@ -4339,15 +4755,15 @@ static void am_pers_cards(am_card_t *out)
 {
     uint32_t i, b = am.kbank;
     char l[10], v[10], u[6];
-    if (AM_ABL()) {                                     /* ABLETON PUSH: its page's 8 knobs */
+    if (AM_ABLV()) {                                     /* ABLETON PUSH: its page's 8 knobs */
         am_abl_cards(out);
         return;
     }
-    if (am.pers == AM_P_DUMB && am.page == AM_PG_PATCH) {   /* (stage 2p) the PATCH page's knobs */
+    if (AM_VP() == AM_P_DUMB && am.page == AM_PG_PATCH) {   /* (stage 2p) the PATCH page's knobs */
         am_pp_cards(out);
         return;
     }
-    if (am.pers == AM_P_DUMB && am.page == AM_PG_FX) {  /* the FX pages: a flat card per slot */
+    if (AM_VP() == AM_P_DUMB && am.page == AM_PG_FX) {  /* the FX pages: a flat card per slot */
         static const char *const V[AM_FB_N] = {"SNAP", "SNAP", "SCRL", "SCRL"};
         static const char *const U[AM_FB_N] = {"UP DN", "L  R", "UP DN", "L  R"};
         for (i = 0; i < 8u; i++) {
@@ -4374,7 +4790,7 @@ static void am_pers_cards(am_card_t *out)
         }
         return;
     }
-    if (am.pers == AM_P_DUMB && am.page == AM_PG_MOUSE) {   /* Mouse Mode: flat cards, SNAP DRAG MOVE SCROLL */
+    if (AM_VP() == AM_P_DUMB && am.page == AM_PG_MOUSE) {   /* Mouse Mode: flat cards, SNAP DRAG MOVE SCROLL */
         static const char *const L[8] = {"SNAP", "SNAP", "DRAG", "DRAG", "MOVE", "MOVE", "SCROLL", "SCROLL"};
         static const char *const V[8] = {"L  R", "UP DN", "L  R", "UP DN", "L  R", "UP DN", "L  R", "UP DN"};
         for (i = 0; i < 8u; i++) {
@@ -4384,7 +4800,7 @@ static void am_pers_cards(am_card_t *out)
         }
         return;
     }
-    if (am.pers == AM_P_DUMB && am.page == AM_PG_KEYS) {    /* a play page: a flat card per setting (dim: off) */
+    if (AM_VP() == AM_P_DUMB && am.page == AM_PG_KEYS) {    /* a play page: a flat card per setting (dim: off) */
         static const char *const L[4][8] = {
             {"PATTERN", "RATE", "GATE", "OCTAVES", "LATCH", "BPM", "SWING", ""},
             {"RATE", "GATE", "BPM", "", "", "", "", ""},
@@ -4446,7 +4862,7 @@ static void am_pers_cards(am_card_t *out)
         }
         return;
     }
-    if (am.pers == AM_P_DUMB && am.page == AM_PG_CONFIG) {  /* the config page: a flat card per row, no knobs drawn */
+    if (AM_VP() == AM_P_DUMB && am.page == AM_PG_CONFIG) {  /* the config page: a flat card per row, no knobs drawn */
         static const char *const L[AM_CR_N] = {"MODE", "CC", "FORMAT", "STEP", "CW CC", "CW VAL", "CCW CC", "CCW VAL",
                                                "TITLE", "CHANNEL", "SHOW"};
         static const char *const MS[AM_KM_N] = {"ABS", "REL", "CW/CCW"};
@@ -4478,7 +4894,7 @@ static void am_pers_cards(am_card_t *out)
         }
         return;
     }
-    if (am.pers == AM_P_DUMB) {
+    if (AM_VP() == AM_P_DUMB) {
         for (i = 0; i < 8u; i++) {
             uint32_t m = am.kmode[b][i], hot = am.khot_ms[i] != 0, named = am.kname[b][i][0] != 0;
             uint32_t kd = am.kdisp[b][i];
@@ -4533,7 +4949,7 @@ static void am_pers_cards(am_card_t *out)
         }
         return;
     }
-    if (am.pers == AM_P_REMOTE) {                       /* K1 MASTER (stage 4); K2..K4 SELECT ALGO PRESETS; K5..K8 the
+    if (AM_VP() == AM_P_REMOTE) {                       /* K1 MASTER (stage 4); K2..K4 SELECT ALGO PRESETS; K5..K8 the
                                                          * FM-1's KNOB 1..4 as its face shows them */
         if (amp.linked) {
             am_card_set(&out[0], "MASTER", am.rvol[0] == 1u ? "+" : am.rvol[0] == 2u ? "-" : "VOL", "", -1, 0);
@@ -4561,18 +4977,20 @@ static void am_pers_cards(am_card_t *out)
         am_card_set(&out[i], "", "", "", -1, 1);
 }
 
-/* the header's right side: the page and bank in MIDI CTRL, else the personality's name */
+/* the header's left side: the mode's name (ABLETON PUSH also over its Mouse Mode) */
+static void am_mode_name(char *b, uint32_t n)
+{
+    str_cpy(b, am.pers == AM_P_MCU && am.dawm >= AM_DW_ABL ? AM_DW_NAME[am.dawm % AM_DW_N] : AM_PERS_NAME[am.pers], n);
+}
+
+/* the header's right side: the page and bank in MIDI CTRL, ABLETON PUSH's page, DAW MODE's group or protocol, else nothing */
 static void am_pers_title(char *b, uint32_t n)
 {
-    if (AM_ABL()) {
+    if (AM_ABLV()) {
         am_abl_title(b, n);
         return;
     }
-    if (am.pers == AM_P_MCU && am.dawm == AM_DW_FL) {
-        str_cpy(b, "FL STUDIO", n);
-        return;
-    }
-    if (am.pers == AM_P_DUMB) {
+    if (AM_VP() == AM_P_DUMB) {
         if (am.page == AM_PG_GLOBAL) {                  /* "GLOBAL"; (v13) the other tabs: "MODES", "ZONES", "CALIBRATE" */
             str_cpy(b, am.gtab ? AM_GT_NAME[am.gtab % AM_GT_N] : "GLOBAL", n);
             return;
@@ -4619,7 +5037,11 @@ static void am_pers_title(char *b, uint32_t n)
         b[str_len(b)] = (char)('A' + (am.page == AM_PG_KNOBS ? am.kbank : am.fbank));
         return;
     }
-    str_cpy(b, AM_PERS_NAME[am.pers], n);
+    if (am.pers == AM_P_MCU && AM_MK_GRP(am.mkpage)) {
+        str_cpy(b, am.mkpage == AM_MKP_TRK_A ? "GROUP A" : "GROUP B", n);
+        return;
+    }
+    str_cpy(b, am.pers == AM_P_MCU && am.dawm < AM_DW_ABL ? AM_DW_NAME[am.dawm] : "", n);
 }
 
 /* the footer's line when no message shows */
@@ -4629,36 +5051,32 @@ static void am_pers_foot(char *b, uint32_t n)
         str_cpy(b, am.msg, n);
         return;
     }
-    if (AM_ABL()) {
-        str_cpy(b, "KNOB BANK: PAGE   GLOBE + FADER BANK: DAW", n);
-        return;
-    }
-    if (am.pers == AM_P_DUMB && am.page == AM_PG_MOUSE) {
+    if (AM_VP() == AM_P_DUMB && am.page == AM_PG_MOUSE) {
         str_cpy(b, amm.linked ? "HELPER OK" : "NO HELPER", n);
         str_cpy(b + str_len(b), "   PARA: TAP EXIT, HOLD PADS", n - str_len(b));
-    } else if (am.pers == AM_P_DUMB && am.page == AM_PG_PATCH) {
+    } else if (AM_VP() == AM_P_DUMB && am.page == AM_PG_PATCH) {
         str_cpy(b, am_pp_foot(), n);
-    } else if (am.pers == AM_P_DUMB && am.page == AM_PG_FX) {
+    } else if (AM_VP() == AM_P_DUMB && am.page == AM_PG_FX) {
         str_cpy(b, !amm.linked ? "NO HELPER   FX: TAP EXIT" : am.fx_dn ? "KNOB: SAVE  < > BEHAVIOUR" : "PAD: PAGE   HOLD FX: ASSIGN", n);
-    } else if (am.pers == AM_P_DUMB && am.page == AM_PG_PADS) {
+    } else if (AM_VP() == AM_P_DUMB && am.page == AM_PG_PADS) {
         str_cpy(b, amm.linked ? "< > PAD  K1 ACT  K2 CLR  K3 MODE" : "NO HELPER: PADS CAN NOT SAVE", n);
-    } else if (am.pers == AM_P_DUMB && am.page == AM_PG_CONFIG) {
+    } else if (AM_VP() == AM_P_DUMB && am.page == AM_PG_CONFIG) {
         str_cpy(b, am_cf_kind() == AM_CR_TITLE ? "OCT- DEL  OCT+ CLR  SEQ REC SAVE" : "< > ROW  SEQ REC SAVE  GLOBE CANCEL", n);
-    } else if (am.pers == AM_P_DUMB && am.learn && am.nsel != 0xFFu) {
+    } else if (AM_VP() == AM_P_DUMB && am.learn && am.nsel != 0xFFu) {
         str_cpy(b, "< > PICK   RELEASE: CONFIG", n);
-    } else if (am.pers == AM_P_DUMB && am.learn) {
+    } else if (AM_VP() == AM_P_DUMB && am.learn) {
         str_cpy(b, "LEARN: RELEASE SEQ REC TO KEEP", n);
-    } else if (am.pers == AM_P_DUMB && am.page == AM_PG_KEYS && am.gcurve) {
+    } else if (AM_VP() == AM_P_DUMB && am.page == AM_PG_KEYS && am.gcurve) {
         str_cpy(b, "< > KEYS / PADS  SEQ REC: BACK", n);
-    } else if (am.pers == AM_P_DUMB && am.page == AM_PG_KEYS) {
+    } else if (AM_VP() == AM_P_DUMB && am.page == AM_PG_KEYS) {
         str_cpy(b, am.kxpage == AM_KXP_SCALE ? "SEQ REC: CURVES  SCALE: BACK" :
                    am.kxpage == AM_KXP_ARP ? "ARP / GLOBE: BACK" : am.kxpage == AM_KXP_RPT ? "NOTE REPEAT / GLOBE: BACK" :
                    "CHORD / GLOBE: BACK  PADS: TYPE, FEEL", n);
-    } else if (am.pers == AM_P_DUMB && am.page == AM_PG_GLOBAL && am.gcurve) {
+    } else if (AM_VP() == AM_P_DUMB && am.page == AM_PG_GLOBAL && am.gcurve) {
         str_cpy(b, "SEQ REC / GLOBE: BACK TO THE ROWS", n);
-    } else if (am.pers == AM_P_DUMB && am.page == AM_PG_GLOBAL) {
+    } else if (AM_VP() == AM_P_DUMB && am.page == AM_PG_GLOBAL) {
         str_cpy(b, "< > ROW  KNOB SET  OCT-/+ TAB", n);   /* (v13: the tabs) */
-    } else if (am.pers == AM_P_DUMB) {
+    } else if (AM_VP() == AM_P_DUMB) {
         char o[8];
         str_cpy(b, "MIDI CTRL  OCT ", n);
         if (am.oct > 0) str_cpy(b + str_len(b), "+", n - str_len(b));
@@ -4667,9 +5085,15 @@ static void am_pers_foot(char *b, uint32_t n)
         str_cpy(b + str_len(b), "  PROG ", n - str_len(b));
         fmt_int(o, am.prog);
         str_cpy(b + str_len(b), o, n - str_len(b));
-    } else if (am.pers == AM_P_REMOTE) {
-        str_cpy(b, amp.linked ? (am.rkeys ? "FM-1 LINKED  KEYS: PANEL" : "FM-1 LINKED (PANEL)")
+    } else if (AM_VP() == AM_P_REMOTE) {
+        str_cpy(b, amp.linked ? (am.rkeys ? "FM-1 LINKED  KEYS: PANEL" : "FM-1 LINKED")
                               : (am.rkeys ? "NOT LINKED  KEYS: PANEL" : "FM-1 NOT LINKED (USB)"), n);
+        if (am.rch && !am.rkeys) {                      /* (a channel of its own: GLOBE + a key) */
+            char c[4];
+            fmt_int(c, am.rch);
+            str_cpy(b + str_len(b), "  KEYS CH ", n - str_len(b));
+            str_cpy(b + str_len(b), c, n - str_len(b));
+        }
     } else {
         str_cpy(b, "GLOBE + KNOB BANK: NEXT MODE", n);
     }

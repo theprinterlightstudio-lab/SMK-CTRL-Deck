@@ -39,20 +39,27 @@ WORKDIR /app
 COPY . /app/
 
 # Download and extract JieLi Toolchain
-RUN if [ -f toolchain.tar.xz ]; then \
-        mkdir -p /root/.jieli && \
+RUN mkdir -p /root/.jieli && \
+    if [ -f toolchain.tar.xz ]; then \
         tar -xf toolchain.tar.xz -C /root/.jieli && \
-        echo "✓ Toolchain extracted"; \
+        TC=$(ls -d /root/.jieli/jieli-linux-toolchains-* 2>/dev/null | sort | tail -1) && \
+        if [ -n "$TC" ]; then \
+            ln -sfn "$(basename "$TC")" /root/.jieli/toolchain && \
+            echo "✓ Toolchain extracted and linked"; \
+        else \
+            echo "⚠ Toolchain extracted but folder not found"; \
+        fi; \
     else \
         echo "⚠ toolchain.tar.xz not found"; \
     fi
 
-# Download AC79 SDK (if not present, comment out or add download URL)
-# RUN if [ ! -d /root/ac79 ]; then \
-#        mkdir -p /root/ac79 && \
-#        wget -O /tmp/ac79-sdk.tar.gz https://example.com/ac79-sdk.tar.gz && \
-#        tar -xzf /tmp/ac79-sdk.tar.gz -C /root/ac79; \
-#    fi
+# Copy AC79 SDK from build context (if present)
+RUN if [ -d fw-AC79_AIoT_SDK ]; then \
+        cp -r fw-AC79_AIoT_SDK /root/ac79 && \
+        echo "✓ SDK copied"; \
+    else \
+        echo "⚠ fw-AC79_AIoT_SDK not found in build context"; \
+    fi
 
 # Set up environment
 ENV PYTHON=python3

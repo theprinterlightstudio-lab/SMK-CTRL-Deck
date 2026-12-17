@@ -150,9 +150,10 @@ namespace ArbiMouseHelper
         Button[] pportRow = new Button[3];
         int PortSel;
         PortGrid pgridP;
-        CheckBox relayOn;
-        Label pmsg, pinfoHead, pinfo;
+        CheckBox relayOn, fm1On;
+        Label pmsg, pinfoHead, pinfo, fm1State;
         public Relay Rel;                                         // (the tray's; null: --editor-shot)
+        public Fm1Link Fm1;                                       // (the tray's; null: --editor-shot)
         List<string> loopNames = new List<string>(), devIns = new List<string>(), devOuts = new List<string>();
         string loopErr = "";
         bool portsRead;
@@ -222,15 +223,54 @@ namespace ArbiMouseHelper
                    "handshake and LCD). A missing port is tried again (3 s, doubling up to 30 s).\n\n" +
                    "In a DAW pick either the ARBI USB ports or the loopbacks, not both (input would arrive twice). " +
                    "The USB ports always work without this relay.", 16, 388, 390, DIM, 8.5f, false).Height = 130;
+            L(prt, "FM-1 LINK  ·  FM1 REMOTE", 16, 528, 390, DIM, 8.5f, true);
+            fm1On = Check(prt, "Link the SMK-37 and the FM-1 automatically", 16, 548, 380);
+            fm1On.CheckedChanged += delegate {
+                if (loading) return;
+                SavePort("fm1", fm1On.Checked);
+                if (Fm1 != null) Fm1.Set(fm1On.Checked);
+                ShowFm1();
+            };
+            fm1State = L(prt, "", 16, 578, 390, TXT, 9.5f, false);
+            fm1State.Height = 50;
+            System.Windows.Forms.Timer ft = new System.Windows.Forms.Timer();
+            ft.Interval = 500;
+            ft.Tick += delegate { if (portPan.Visible) ShowFm1(); };
+            ft.Start();
+            Disposed += delegate { ft.Dispose(); };
         }
         public static string RelayFile(Helper h) { return Path.Combine(Path.GetDirectoryName(h.P.Path), "ports.ini"); }
         public static bool RelaySaved(Helper h)
         {
             try { return File.Exists(RelayFile(h)) && File.ReadAllText(RelayFile(h)).Contains("relay=1"); } catch (Exception) { return false; }
         }
-        void SaveRelay(bool v)
+        void SaveRelay(bool v) { SavePort("relay", v); }
+        // ports.ini with one setting changed, the others kept
+        public static string PortsText(string was, string key, bool v)
         {
-            try { File.WriteAllText(RelayFile(h), "; SMK CTRL Deck: the PORTS tab's relay\r\nrelay=" + (v ? 1 : 0) + "\r\n"); } catch (Exception) { }
+            string t = "; SMK CTRL Deck: the PORTS tab\r\n";
+            foreach (string l in (was ?? "").Replace("\r", "").Split('\n'))
+                if (l.Length > 0 && l[0] != ';' && !l.StartsWith(key + "=")) t += l + "\r\n";
+            return t + key + "=" + (v ? 1 : 0) + "\r\n";
+        }
+        void SavePort(string key, bool v)
+        {
+            string f = RelayFile(h);
+            try { File.WriteAllText(f, PortsText(File.Exists(f) ? File.ReadAllText(f) : "", key, v)); } catch (Exception) { }
+        }
+        // the FM-1 link: on unless switched off; without Windows MIDI Services a port opens for one program only, so there
+        // it is off until switched on (it would keep the SMK's port from a DAW)
+        public static bool Fm1Saved(Helper h)
+        {
+            try {
+                string t = File.Exists(RelayFile(h)) ? File.ReadAllText(RelayFile(h)) : "";
+                return t.Contains("fm1=1") || (!t.Contains("fm1=0") && Ports.MidiExe() != null);
+            } catch (Exception) { return false; }
+        }
+        void ShowFm1()
+        {
+            string s = Fm1 == null ? "-" : Fm1.State + (Fm1.ToFm1 > 0 ? "\n" + Fm1.ToFm1 + " messages to the FM-1, " + Fm1.ToSmk + " back" : "");
+            if (fm1State.Text != s) fm1State.Text = s;
         }
         void ReadPorts()
         {
@@ -302,6 +342,9 @@ namespace ArbiMouseHelper
             loading = true;
             relayOn.Checked = Rel != null ? Rel.On : RelaySaved(h);
             relayOn.Enabled = Rel != null;
+            fm1On.Checked = Fm1 != null ? Fm1.On : Fm1Saved(h);
+            fm1On.Enabled = Fm1 != null;
+            ShowFm1();
             loading = was;
             int s = PortSel;
             pinfoHead.Text = Ports.SMK[s];

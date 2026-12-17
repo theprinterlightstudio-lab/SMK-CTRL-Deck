@@ -45,8 +45,10 @@ typedef struct {
     uint8_t ring[AM_MK_STRIPS];                         /* the V-Pot rings' raw value (pos 0-3, mode 4-5, centre 6) */
     uint16_t fader[AM_MK_STRIPS + 1u];                  /* the fader positions (14 bit), [8] master */
     uint16_t fknown;                                    /* the host has sent the fader (bit per strip) */
-    uint8_t vu[AM_MK_STRIPS];                           /* the meter step 0..12 */
-    uint32_t vu_ms[AM_MK_STRIPS];
+    uint8_t vu[AM_MK_STRIPS + 2u];                      /* the meter step 0..12; [8] [9] MASTER L R (D1: some DAWs) */
+    uint32_t vu_ms[AM_MK_STRIPS + 2u];
+    uint8_t prof;                                       /* MCU: whose button codes (AM_MKD_*) */
+    uint8_t shift_dn;                                   /* the host holds SHIFT down */
     uint8_t over;                                       /* MCU overload bits */
     uint8_t led[16];                                    /* MCU LED per note 0..127 */
     uint8_t blink[16];                                  /* MCU LED blinking (velocity 01, the MCU spec; SMB: on) */
@@ -124,6 +126,7 @@ static void am_mk_response(const uint8_t *c, uint8_t *r)
 /* ---- the surface's controls (the personality calls these) ---- */
 /* MCU note / HUI zone + port of a function; zone 0xFF: none in HUI */
 typedef struct { uint8_t note, zone, port; } am_mk_fn_t;
+#define AM_MK_SH 0x80u                                  /* a note / a port: pressed with SHIFT held (UNDO: REDO) */
 /* the functions the SMK's buttons and pads send (MCU note: SMB's Generic.xml / mcu-glyphs.ts; HUI zone / port:
  * hui-control-definitions.ts; zone 0xFF: none in HUI). The V-Pot assign row: MCU's 8, HUI's zone 0B (no TRACK / EQ /
  * PLUG-IN / INSTRUMENT / FLIP / GLOBAL in HUI: its INPUT, SEND A-E, OUTPUT take those pads) */
@@ -131,12 +134,15 @@ enum { AM_MKF_BANK_L, AM_MKF_BANK_R, AM_MKF_CH_L, AM_MKF_CH_R, AM_MKF_REW, AM_MK
        AM_MKF_REC, AM_MKF_RTZ, AM_MKF_OPTION, AM_MKF_CYCLE, AM_MKF_MARKER, AM_MKF_UNDO, AM_MKF_SAVE, AM_MKF_CLICK,
        AM_MKF_A_TRACK, AM_MKF_A_SEND, AM_MKF_A_PAN, AM_MKF_A_EQ, AM_MKF_A_PLUG, AM_MKF_A_INST, AM_MKF_FLIP,
        AM_MKF_GLOBAL, AM_MKF_ZOOM, AM_MKF_SCRUB, AM_MKF_UP, AM_MKF_DOWN, AM_MKF_LEFT, AM_MKF_RIGHT, AM_MKF_NUDGE,
-       AM_MKF_DROP, AM_MKF_REPLACE, AM_MKF_F1, AM_MKF_N = AM_MKF_F1 + 8 };
+       AM_MKF_DROP, AM_MKF_REPLACE, AM_MKF_F1, AM_MKF_SHIFT = AM_MKF_F1 + 8, AM_MKF_CTRL, AM_MKF_ALT, AM_MKF_READ,
+       AM_MKF_WRITE, AM_MKF_TRIM, AM_MKF_TOUCH, AM_MKF_LATCH, AM_MKF_GROUP, AM_MKF_REDO, AM_MKF_CANCEL, AM_MKF_ENTER,
+       AM_MKF_SOLO, AM_MKF_NAMEVAL, AM_MKF_SMPTE, AM_MKF_V1, AM_MKF_USERA = AM_MKF_V1 + 8, AM_MKF_USERB, AM_MKF_MON,
+       AM_MKF_SF1, AM_MKF_N = AM_MKF_SF1 + 8 };
 static const am_mk_fn_t AM_MK_FN[AM_MKF_N] = {
     {46, 0x0A, 1}, {47, 0x0A, 3}, {48, 0x0A, 0}, {49, 0x0A, 2},   /* bank / channel < > */
     {91, 0x0E, 1}, {92, 0x0E, 2}, {93, 0x0E, 3}, {94, 0x0E, 4}, {95, 0x0E, 5},   /* REW FFWD STOP PLAY REC */
     {0xFF, 0x0F, 0},                                               /* RTZ: HUI's own; MCU: OPTION + REWIND (am_mk_rtz) */
-    {71, 0xFF, 0},                                                 /* OPTION (MCU) */
+    {71, 0x08, 5},                                                 /* OPTION */
     {86, 0x0F, 3}, {84, 0x09, 3}, {81, 0x08, 3}, {80, 0x08, 7},   /* cycle / loop, marker / mem loc, undo, save */
     {89, 0xFF, 0},                                                 /* click */
     {40, 0x0B, 1}, {41, 0x0B, 7}, {42, 0x0B, 2}, {44, 0x0B, 6},   /* assign TRACK / SEND / PAN / EQ (HUI: INPUT,
@@ -149,23 +155,83 @@ static const am_mk_fn_t AM_MK_FN[AM_MKF_N] = {
     {87, 0x0F, 4}, {88, 0xFF, 0},                                 /* DROP (HUI: QUICKPUNCH), REPLACE (HUI: none) */
     {54, 0x1B, 0}, {55, 0x1B, 1}, {56, 0x1B, 2}, {57, 0x1B, 3},   /* F1..F8 (HUI zone 1B) */
     {58, 0x1B, 4}, {59, 0x1B, 5}, {60, 0x1B, 6}, {61, 0x1B, 7},
+    {70, 0x08, 1}, {72, 0x08, 0}, {73, 0x08, 4},                  /* SHIFT CTRL ALT */
+    {74, 0x18, 2}, {75, 0x18, 4}, {76, 0x18, 0}, {77, 0x18, 5}, {78, 0x18, 1}, {79, 0x19, 5},   /* READ WRITE TRIM TOUCH
+                                                                  * LATCH GROUP */
+    {81u | AM_MK_SH, 0x08, 3u | AM_MK_SH},                        /* REDO: SHIFT + UNDO */
+    {82, 0xFF, 0}, {83, 0x14, 0}, {90, 0xFF, 0}, {52, 0xFF, 0}, {53, 0xFF, 0},   /* CANCEL ENTER SOLO NAME/VALUE SMPTE */
+    {62, 0x09, 0}, {63, 0x09, 1}, {64, 0x09, 2}, {65, 0x09, 3},   /* the track views MIDI INPUTS AUDIO INSTR AUX BUSES
+                                                                  * OUTPUTS USER (HUI: its windows, SUSPEND, CREATE) */
+    {66, 0x09, 4}, {67, 0x09, 5}, {68, 0x19, 3}, {69, 0x19, 4},
+    {102, 0xFF, 0}, {103, 0xFF, 0},                               /* USER A / B (the foot switches) */
+    {61, 0x19, 1},                                                 /* MONITOR: MCU has none: F8, for the DAW to assign */
+    {54u | AM_MK_SH, 0xFF, 0}, {55u | AM_MK_SH, 0xFF, 0}, {56u | AM_MK_SH, 0xFF, 0}, {57u | AM_MK_SH, 0xFF, 0},   /* SHIFT +
+                                                                  * F1..F8 */
+    {58u | AM_MK_SH, 0xFF, 0}, {59u | AM_MK_SH, 0xFF, 0}, {60u | AM_MK_SH, 0xFF, 0}, {61u | AM_MK_SH, 0xFF, 0},
 };
 static const char *const AM_MKF_NAME[AM_MKF_N] = {
     "BANK <", "BANK >", "CHAN <", "CHAN >", "REWIND", "FAST FWD", "STOP", "PLAY", "RECORD", "RETURN TO ZERO",
     "OPTION", "CYCLE", "MARKER", "UNDO", "SAVE", "CLICK", "TRACK", "SEND", "PAN", "EQ", "PLUG-IN", "INSTRUMENT",
     "FLIP", "GLOBAL", "ZOOM", "SCRUB", "UP", "DOWN", "LEFT", "RIGHT", "NUDGE", "DROP", "REPLACE", "F1", "F2", "F3",
-    "F4", "F5", "F6", "F7", "F8"};
+    "F4", "F5", "F6", "F7", "F8", "SHIFT", "CTRL", "ALT", "READ", "WRITE", "TRIM", "TOUCH", "LATCH", "GROUP", "REDO",
+    "CANCEL", "ENTER", "SOLO", "NAME/VAL", "SMPTE", "MIDI", "INPUTS", "AUDIO", "INSTR", "AUX", "BUSES", "OUTPUTS", "USER",
+    "USER A", "USER B", "MONITOR", "SH F1", "SH F2", "SH F3", "SH F4", "SH F5", "SH F6", "SH F7", "SH F8"};
+/* whose codes the MCU's buttons have: the notes are the same on every surface, what a DAW does with some is its own.
+ * GENERIC: the Mackie names (Logic, REAPER, Studio One). CUBASE: SMB's Cubase Nuendo.xml. LIVE: the MackieControl script
+ * of Live 12 (its consts). Only what differs; 0xFF: not there */
+enum { AM_MKD_GEN, AM_MKD_CUBASE, AM_MKD_LIVE, AM_MKD_N };
+static const char *const AM_MKD_NAME[AM_MKD_N] = {"MCU", "CUBASE", "LIVE"};
+typedef struct { uint8_t f, note; const char *name; } am_mk_ovr_t;
+static const am_mk_ovr_t AM_MK_OVR_CUBASE[] = {
+    {AM_MKF_RTZ, 84, "LEFT LOC"}, {AM_MKF_SHIFT, 83, "SHIFT"}, {AM_MKF_OPTION, 0xFF, "OPTION"}, {AM_MKF_CTRL, 0xFF, "CTRL"},
+    {AM_MKF_ALT, 0xFF, "ALT"}, {AM_MKF_UNDO, 70, "UNDO"}, {AM_MKF_REDO, 71, "REDO"}, {AM_MKF_SAVE, 72, "SAVE"},
+    {AM_MKF_CANCEL, 73, "REVERT"}, {AM_MKF_ENTER, 79, "MOTORS"}, {AM_MKF_MARKER, 89, "ADD MRK"}, {AM_MKF_CLICK, 85, "RIGHT LOC"},
+    {AM_MKF_NUDGE, 77, "PROJECT"}, {AM_MKF_DROP, 87, "PUNCH"}, {AM_MKF_REPLACE, 78, "MIXER"}, {AM_MKF_SOLO, 82, "SOLO OFF"},
+    {AM_MKF_TRIM, 80, "INSTR"}, {AM_MKF_GROUP, 81, "MASTER"}, {AM_MKF_TOUCH, 0xFF, "TOUCH"}, {AM_MKF_LATCH, 0xFF, "LATCH"},
+    {AM_MKF_A_TRACK, 40, "FIRST"}, {AM_MKF_A_SEND, 45, "SEND"}, {AM_MKF_A_INST, 41, "LAST"}, {AM_MKF_GLOBAL, 51, "EDIT"},
+    {AM_MKF_V1, 62, "BANK 1"}, {AM_MKF_V1 + 1, 63, "BANK 2"}, {AM_MKF_V1 + 2, 64, "BANK 3"}, {AM_MKF_V1 + 3, 65, "BANK 4"},
+    {AM_MKF_V1 + 4, 66, "BANK 5"}, {AM_MKF_V1 + 5, 67, "BANK 6"}, {AM_MKF_V1 + 6, 68, "BANK 7"}, {AM_MKF_V1 + 7, 69, "BANK 8"}};
+static const am_mk_ovr_t AM_MK_OVR_LIVE[] = {
+    {AM_MKF_RTZ, 89, "HOME"}, {AM_MKF_UNDO, 76, "UNDO"}, {AM_MKF_REDO, 79, "REDO"}, {AM_MKF_SAVE, 80, "BACK ARR"},
+    {AM_MKF_CANCEL, 84, "LOC <"}, {AM_MKF_ENTER, 85, "LOC >"}, {AM_MKF_MARKER, 82, "SET LOC"}, {AM_MKF_CLICK, 90, "TO END"},
+    {AM_MKF_NUDGE, 0xFF, "NUDGE"}, {AM_MKF_DROP, 87, "PNCH IN"}, {AM_MKF_REPLACE, 88, "PNCH OUT"}, {AM_MKF_SOLO, 0xFF, "SOLO"},
+    {AM_MKF_READ, 74, "SESS/ARR"}, {AM_MKF_WRITE, 75, "CLIP/DEV"}, {AM_MKF_TOUCH, 77, "BROWSER"}, {AM_MKF_LATCH, 78, "DETAIL"},
+    {AM_MKF_TRIM, 81, "DRAW"}, {AM_MKF_GROUP, 83, "FOLLOW"}, {AM_MKF_NAMEVAL, 52, "METERS"}, {AM_MKF_A_TRACK, 40, "I/O"},
+    {AM_MKF_A_EQ, 44, "PAGE <"}, {AM_MKF_A_INST, 45, "PAGE >"}, {AM_MKF_GLOBAL, 51, "RETURNS"},
+    {AM_MKF_V1, 74, "SESS/ARR"}, {AM_MKF_V1 + 1, 75, "CLIP/DEV"}, {AM_MKF_V1 + 2, 77, "BROWSER"}, {AM_MKF_V1 + 3, 78, "DETAIL"},
+    {AM_MKF_V1 + 4, 81, "DRAW"}, {AM_MKF_V1 + 5, 83, "FOLLOW"}, {AM_MKF_V1 + 6, 51, "RETURNS"}, {AM_MKF_V1 + 7, 52, "METERS"},
+    {AM_MKF_SF1, 62, "F9"}, {AM_MKF_SF1 + 1, 63, "F10"}, {AM_MKF_SF1 + 2, 64, "F11"}, {AM_MKF_SF1 + 3, 65, "F12"},
+    {AM_MKF_SF1 + 4, 66, "F13"}, {AM_MKF_SF1 + 5, 67, "F14"}, {AM_MKF_SF1 + 6, 68, "F15"}, {AM_MKF_SF1 + 7, 69, "F16"}};
+static const am_mk_ovr_t *am_mk_ovr(uint32_t f)         /* the DAW's own entry for f, 0: the generic one */
+{
+    const am_mk_ovr_t *o = am_mk.prof == AM_MKD_CUBASE ? AM_MK_OVR_CUBASE : AM_MK_OVR_LIVE;
+    uint32_t n = am_mk.prof == AM_MKD_CUBASE ? sizeof AM_MK_OVR_CUBASE / sizeof *o : sizeof AM_MK_OVR_LIVE / sizeof *o;
+    if (am_mk.proto == AM_MK_HUI || am_mk.prof == AM_MKD_GEN)
+        return 0;
+    for (; n--; o++)
+        if (o->f == f)
+            return o;
+    return 0;
+}
+static uint32_t am_mk_note_of(uint32_t f)               /* f's MCU note (| AM_MK_SH), 0xFF none */
+{
+    const am_mk_ovr_t *o = am_mk_ovr(f % AM_MKF_N);
+    return o ? o->note : AM_MK_FN[f % AM_MKF_N].note;
+}
+static const char *const AM_MKF_HWIN[8] = {"MIX", "EDIT", "TRANSP", "MEM LOC", "STATUS", "ALT WIN", "SUSPEND", "CREATE"};
 static const char *const AM_MKF_HNAME[8] = {"INPUT", "SEND A", "PAN", "SEND B", "SEND C", "OUTPUT", "SEND D", "SEND E"};
 static const char *am_mk_fn_name(uint32_t f)
 {
     f %= AM_MKF_N;
     if (am_mk.proto == AM_MK_HUI && f >= AM_MKF_A_TRACK && f <= AM_MKF_GLOBAL)
         return AM_MKF_HNAME[f - AM_MKF_A_TRACK];
+    if (am_mk.proto == AM_MK_HUI && f >= AM_MKF_V1 && f < AM_MKF_V1 + 8u)
+        return AM_MKF_HWIN[f - AM_MKF_V1];
     if (am_mk.proto == AM_MK_HUI && f == AM_MKF_ZOOM)
         return "MODE (ZOOM)";
     if (am_mk.proto == AM_MK_HUI && f == AM_MKF_DROP)
         return "QUICKPUNCH";
-    return AM_MKF_NAME[f];
+    return am_mk_ovr(f) ? am_mk_ovr(f)->name : AM_MKF_NAME[f];
 }
 /* a strip's buttons: MCU note base, HUI port (V-POT PUSH: MCU 0x20+s, HUI zone s port 5 "V-Sel") */
 enum { AM_MKS_REC, AM_MKS_SOLO, AM_MKS_MUTE, AM_MKS_SEL, AM_MKS_VPUSH, AM_MKS_N };
@@ -177,20 +243,49 @@ static void am_mk_hui_switch(uint32_t zone, uint32_t port, uint32_t on)
     am_mk_short(0xB0, 0x2F, ((on ? 0x40u : 0u) | (port & 0x0Fu)) & 0x7Fu);
 }
 static void am_mk_note(uint32_t note, uint32_t on) { am_mk_short(0x90, note & 0x7Fu, on ? 0x7Fu : 0u); }
-static void am_mk_fn(uint32_t f, uint32_t on)
+static void am_mk_fn1(uint32_t f, uint32_t on)          /* f's own switch, no SHIFT */
 {
-    const am_mk_fn_t *x = &AM_MK_FN[f % AM_MKF_N];
+    const am_mk_fn_t *x = &AM_MK_FN[f];
+    uint32_t n = am_mk_note_of(f);
     if (am_mk.proto == AM_MK_HUI) {
         if (x->zone != 0xFFu)
-            am_mk_hui_switch(x->zone, x->port, on);
-    } else if (x->note != 0xFFu) {
-        am_mk_note(x->note, on);
+            am_mk_hui_switch(x->zone, x->port & 7u, on);
+    } else if (n != 0xFFu) {
+        am_mk_note(n & 127u, on);
+    }
+    if (f == AM_MKF_SHIFT)
+        am_mk.shift_dn = (uint8_t)(on != 0u);
+}
+static int am_mk_shifted(uint32_t f)                    /* f is a button pressed with SHIFT held */
+{
+    uint32_t n = am_mk_note_of(f);
+    if (am_mk.proto == AM_MK_HUI)
+        return AM_MK_FN[f % AM_MKF_N].zone != 0xFFu && (AM_MK_FN[f % AM_MKF_N].port & AM_MK_SH);
+    return n != 0xFFu && (n & AM_MK_SH);
+}
+static void am_mk_fn(uint32_t f, uint32_t on)
+{
+    static uint8_t sh;                                  /* (the SHIFT pressed here; one held already is left alone) */
+    f %= AM_MKF_N;
+    if (on && am_mk_shifted(f) && !am_mk.shift_dn) {
+        am_mk_fn1(AM_MKF_SHIFT, 1);
+        sh = 1;
+    }
+    am_mk_fn1(f, on);
+    if (!on && am_mk_shifted(f) && sh) {
+        am_mk_fn1(AM_MKF_SHIFT, 0);
+        sh = 0;
     }
 }
-static int am_mk_has(uint32_t f)                        /* the function exists in the protocol */
+static int am_mk_has(uint32_t f)                        /* the function exists in the protocol (and the DAW) */
 {
-    const am_mk_fn_t *x = &AM_MK_FN[f % AM_MKF_N];
-    return am_mk.proto == AM_MK_HUI ? x->zone != 0xFFu : (x->note != 0xFFu || f == AM_MKF_RTZ);
+    f %= AM_MKF_N;
+    return am_mk.proto == AM_MK_HUI ? AM_MK_FN[f].zone != 0xFFu : (am_mk_note_of(f) != 0xFFu || f == AM_MKF_RTZ);
+}
+static const char *am_mk_not_in(void)
+{
+    return am_mk.proto == AM_MK_HUI ? "NOT IN HUI" : am_mk.prof == AM_MKD_CUBASE ? "NOT IN CUBASE"
+           : am_mk.prof == AM_MKD_LIVE ? "NOT IN LIVE" : "NOT IN MCU";
 }
 static void am_mk_tap(uint32_t f)                       /* press + release at once (SMB's sendMomentary) */
 {
@@ -201,7 +296,7 @@ static void am_mk_tap(uint32_t f)                       /* press + release at on
  * start). on: the press, 0: the release */
 static void am_mk_rtz(uint32_t on)
 {
-    if (am_mk.proto == AM_MK_HUI) {
+    if (am_mk.proto == AM_MK_HUI || am_mk_note_of(AM_MKF_RTZ) != 0xFFu) {   /* (Cubase: the left locator; Live: HOME) */
         am_mk_fn(AM_MKF_RTZ, on);
     } else if (on) {
         am_mk_fn(AM_MKF_OPTION, 1);
@@ -268,13 +363,13 @@ static int am_mk_led_fn(uint32_t f)
 {
     const am_mk_fn_t *x = &AM_MK_FN[f % AM_MKF_N];
     if (am_mk.proto == AM_MK_HUI)
-        return x->zone != 0xFFu && ((am_mk.hled[x->zone & 31u] >> x->port) & 1);
-    return x->note != 0xFFu && am_mk_led_note(x->note);
+        return x->zone != 0xFFu && !am_mk_shifted(f) && ((am_mk.hled[x->zone & 31u] >> x->port) & 1);
+    return am_mk_note_of(f) < 128u && am_mk_led_note(am_mk_note_of(f));
 }
 static int am_mk_blink_fn(uint32_t f)
 {
-    const am_mk_fn_t *x = &AM_MK_FN[f % AM_MKF_N];
-    return am_mk.proto == AM_MK_MCU && x->note != 0xFFu && ((am_mk.blink[(x->note >> 3) & 15u] >> (x->note & 7u)) & 1);
+    uint32_t n = am_mk_note_of(f);
+    return am_mk.proto == AM_MK_MCU && n < 128u && ((am_mk.blink[(n >> 3) & 15u] >> (n & 7u)) & 1);
 }
 static int am_mk_led_strip(uint32_t kind, uint32_t s)
 {
@@ -350,10 +445,12 @@ static int am_mk_online(void)
 /* the meter 0..1000 as SMB's MeterBank shows it: the level held 300 ms, then falling 0.0006 of full scale a ms */
 static uint32_t am_mk_vu_shown(uint32_t s)
 {
-    uint32_t l = am_mk.vu[s & 7u] * 1000u / 12u, dt;
-    if (!l || !am_mk.vu_ms[s & 7u])
+    uint32_t l, dt;
+    s %= AM_MK_STRIPS + 2u;
+    l = am_mk.vu[s] * 1000u / 12u;
+    if (!l || !am_mk.vu_ms[s])
         return 0;
-    dt = fm1_ms - (am_mk.vu_ms[s & 7u] & ~1u);
+    dt = fm1_ms - (am_mk.vu_ms[s] & ~1u);
     if (dt <= AM_MK_VU_HOLD_MS)
         return l;
     dt = (dt - AM_MK_VU_HOLD_MS) * 6u / 10u;
@@ -362,7 +459,7 @@ static uint32_t am_mk_vu_shown(uint32_t s)
 static int am_mk_vu_any(void)
 {
     uint32_t s;
-    for (s = 0; s < AM_MK_STRIPS; s++)
+    for (s = 0; s < AM_MK_STRIPS + 2u; s++)
         if (am_mk.vu[s] && am_mk_vu_shown(s))
             return 1;
     return 0;
@@ -418,7 +515,9 @@ static void am_mk_clear(void)                           /* the host's state forg
     am_mk.tcdot = 0;
     memset(am_mk.ring, 0, sizeof am_mk.ring);
     memset(am_mk.vu, 0, sizeof am_mk.vu);
+    memset(am_mk.vu_ms, 0, sizeof am_mk.vu_ms);
     am_mk.over = 0;
+    am_mk.shift_dn = 0;
     am_mk.fknown = 0;
     memset(am_mk.led, 0, sizeof am_mk.led);
     memset(am_mk.blink, 0, sizeof am_mk.blink);
@@ -555,6 +654,11 @@ static void am_mk_rx_short(const uint8_t *p)
             return;
         am_mk.fader[ch] = (uint16_t)(d2 << 7 | d1);
         am_mk.fknown |= (uint16_t)(1u << ch);
+    } else if (p[0] == 0xD1u) {                         /* MASTER's meter, where the DAW sends it: L / R << 4 | step */
+        if ((d1 >> 4) > 1u || (d1 & 15u) > 12u)
+            return;
+        am_mk.vu[AM_MK_STRIPS + (d1 >> 4)] = (uint8_t)(d1 & 15u);
+        am_mk.vu_ms[AM_MK_STRIPS + (d1 >> 4)] = fm1_ms | 1u;
     } else if (p[0] == 0xD0u) {                         /* a meter: strip << 4 | step */
         uint32_t s = d1 >> 4, v = d1 & 15u;
         if (s >= AM_MK_STRIPS)
