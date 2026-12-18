@@ -28,6 +28,9 @@ CC_TRACK = 32
 CC_TEMPO = 33
 CC_PAD = 40             # 40-55 from the SMK: pads 1-16, 127 / 0
 CC_CLIP = 40            # 40-55 to the SMK: the box's clips' states, row by row
+CC_DEVICE_ON = 56       # PARAM pad 1: pressed 127 toggles the selected device's Device On; back: 127 on / 0 off
+CC_HOT_SWAP = 57        # PARAM pad 2: 127 Hot-Swap on, 1 off (0: let go); back: 127 on / 0 off
+CC_DEVICE_PICK = 58     # PARAM pads 9-16: 1-8 selects device 1-8 (the selected one again: its next 8 parameters)
 CC_TRACK_PREV = 60
 CC_TRACK_NEXT = 61
 CC_DEVICE_PREV = 62
@@ -235,6 +238,24 @@ class SMK_AbletonPush(ControlSurface):
             index = devices.index(selected) + steps if selected in devices else 0
             self.song().view.select_device(devices[clamp(index, 0, len(devices) - 1)])
 
+    def _pick_device(self, index):
+        devices = self._devices()
+        if index < len(devices):
+            if self.song().view.selected_track.view.selected_device == devices[index]:
+                self._device_bank += 1
+            else:
+                self.song().view.select_device(devices[index])
+
+    def _hot_swap(self, on):
+        view = Live.Application.get_application().view
+        if bool(view.browse_mode) != on:
+            view.toggle_browse()
+
+    def _device_on(self):
+        """The selected device's parameter 0, Device On."""
+        device = self.song().view.selected_track.view.selected_device
+        return list(device.parameters)[0] if device is not None and len(device.parameters) else None
+
     def _device_parameters(self):
         """The selected device's 8 parameters in the bank (parameter 0, Device On, left out)."""
         device = self.song().view.selected_track.view.selected_device
@@ -261,6 +282,12 @@ class SMK_AbletonPush(ControlSurface):
             self._on_absolute(cc, value)
         elif CC_ROWS <= cc <= CC_TEMPO:
             self._on_relative(cc, value - 64)
+        elif cc == CC_DEVICE_PICK:
+            if value:
+                self._pick_device(value - 1)
+        elif cc == CC_HOT_SWAP:
+            if value:
+                self._hot_swap(value == 127)
         elif CC_PAD <= cc < CC_PAD + 16:
             pad = cc - CC_PAD
             if value:
@@ -380,6 +407,10 @@ class SMK_AbletonPush(ControlSurface):
             self._select_device(-1 if cc == CC_DEVICE_PREV else 1)
         elif cc == CC_DEVICE_BANK:
             self._device_bank += 1
+        elif cc == CC_DEVICE_ON:
+            switch = self._device_on()
+            if switch is not None and switch.is_enabled:
+                switch.value = switch.min if switch.value > switch.min else switch.max
         elif cc == CC_TAP_TEMPO:
             song.tap_tempo()
         elif cc in (CC_REWIND, CC_FORWARD):
@@ -473,6 +504,9 @@ class SMK_AbletonPush(ControlSurface):
         device = selected.view.selected_device
         self._send_cc(CC_DEVICE_COUNT, len(devices))
         self._send_cc(CC_DEVICE_INDEX, devices.index(device) + 1 if device in devices else 0)
+        switch = self._device_on()
+        self._send_cc(CC_DEVICE_ON, 127 if switch is not None and switch.value > switch.min else 0)
+        self._send_cc(CC_HOT_SWAP, 127 if Live.Application.get_application().view.browse_mode else 0)
         parameters = self._device_parameters()
         self._send_cc(CC_PARAM_COUNT, len(parameters))
         for index, parameter in enumerate(parameters):
