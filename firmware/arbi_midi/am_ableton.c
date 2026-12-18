@@ -53,7 +53,7 @@ enum {
     AM_AC_TRKNEXT, AM_AC_DEVPREV, AM_AC_DEVNEXT, AM_AC_DEVBANK = 65, AM_AC_TAP, AM_AC_BEAT, AM_AC_DEV, AM_AC_NDEV,
     AM_AC_REW = 71, AM_AC_FWD, AM_AC_STOP,
     AM_AC_PLAY, AM_AC_REC, AM_AC_METER = 76, AM_AC_DB = 80, AM_AC_ARM = 86, AM_AC_NPARAM = 90, AM_AC_NTRACK, AM_AC_NSEND, AM_AC_ACTIVE, AM_AC_CTL, AM_AC_TRACK = 102,
-    AM_AC_SCENE = 104, AM_AC_BOX, AM_AC_BPM_HI, AM_AC_BPM_LO, AM_AC_HELLO = 110,
+    AM_AC_SCENE = 104, AM_AC_BOX, AM_AC_BPM_HI, AM_AC_BPM_LO, AM_AC_SMETER = 108, AM_AC_HELLO = 110,
     AM_AC_MUTE = 112, AM_AC_SOLO = 116
 };
 /* AM_AC_DEVON: pressed 127 (the device on / off), back 127 on / 0 off; AM_AC_HOTSWAP: 127 on, 1 off, back 127 / 0;
@@ -108,6 +108,8 @@ static struct {
     uint32_t lrn_ms, bname_ms;
     char lname[21], bname[13];                          /* LEARN's control; the bank's name (shown from bname_ms) */
     char ainame[10], aitext[10];                        /* the AI KNOB's control: its name, its value */
+    uint8_t mr[4], stereo;                              /* MIXER: the right sides (CC 76-79 on channel 10; none: the left) */
+    uint8_t smr;                                        /* STRIP: the selected track's right side (CC 108 on channel 10) */
 } abl;
 
 static void am_abl_cc(uint32_t cc, uint32_t v)
@@ -660,6 +662,23 @@ static int am_abl_event(const am_ev_t *e)
 static void am_abl_rx(const uint8_t *p)
 {
     uint32_t cc = p[1] & 127u, v = p[2] & 127u;
+    if (p[0] == (0xB0u | (AM_ABL_CH + 1u)) && cc >= AM_AC_METER && cc < AM_AC_METER + 4u) {
+        abl.stereo = 1;                                 /* a right side (script v7): as Live sent it, the next frame */
+        if (abl.mr[cc - AM_AC_METER] != v) {
+            abl.mr[cc - AM_AC_METER] = (uint8_t)v;
+            if (abl.page == AM_ABP_TRACKS)
+                am.dirty |= AM_D_METER;
+        }
+        return;
+    }
+    if (p[0] == (0xB0u | (AM_ABL_CH + 1u)) && cc == AM_AC_SMETER) {   /* (script v8) STRIP's meter, its right side */
+        if (abl.smr != v) {
+            abl.smr = (uint8_t)v;
+            if (abl.page == AM_ABP_SEL)
+                am.dirty |= AM_D_METER;
+        }
+        return;
+    }
     if (p[0] != (0xB0u | AM_ABL_CH))
         return;
     abl.rx_ms = fm1_ms;
@@ -717,12 +736,19 @@ static void am_abl_rx(const uint8_t *p)
     }
     if (cc == AM_AC_HELLO || abl.v[cc] == v)
         return;
-    abl.v[cc] = (uint8_t)v;
     if (cc >= AM_AC_METER && cc < AM_AC_METER + 4u) {   /* (a level: the mixer page's alone) */
+        abl.v[cc] = (uint8_t)v;                         /* (as Live sent it: its bar alone, on the next frame) */
         if (abl.page == AM_ABP_TRACKS)
-            am.dirty |= AM_D_CARDS;
+            am.dirty |= AM_D_METER;
         return;
     }
+    if (cc == AM_AC_SMETER) {                           /* (script v8) the selected track's level, left: STRIP's meter */
+        abl.v[cc] = (uint8_t)v;
+        if (abl.page == AM_ABP_SEL)
+            am.dirty |= AM_D_METER;
+        return;
+    }
+    abl.v[cc] = (uint8_t)v;
     am.dirty |= AM_D_CARDS | AM_D_PADS | (cc == AM_AC_DEV || cc == AM_AC_NDEV || cc == AM_AC_PBANK ? AM_D_HEAD : 0u);
 }
 static void am_abl_title(char *b, uint32_t n)

@@ -174,6 +174,7 @@ static struct {
     uint32_t mkflash_ms;
     uint8_t mkblink_ph;
     uint32_t mkgen, mkdraw_ms;                          /* DAW MODE: the host state drawn, when */
+    uint32_t mkvgen, mkhead_ms;                         /* DAW MODE: the meters drawn; the header's MASTER meter, when */
     uint8_t pad_fb[16];                                 /* a pad's LED as the DAW set it (value + 1; 0 = not set) */
     uint32_t fb_in, fb_echo;                            /* DAW messages taken / ignored as our own echo (the tests) */
     uint8_t pad_note[16];                               /* the note a pad sounded (+1) */
@@ -292,7 +293,8 @@ static struct {
     uint8_t dawp;                                       /* .. GLOBE + KNOB BANK's DAW MODE: AM_DW_MCU / AM_DW_HUI */
 } am;
 #define AM_BANNER_MS 500u
-enum { AM_D_HEAD = 1, AM_D_CARDS = 2, AM_D_STRIP = 4, AM_D_FOOT = 8, AM_D_BODY = 16, AM_D_PADS = 32, AM_D_ALL = 63 };
+enum { AM_D_HEAD = 1, AM_D_CARDS = 2, AM_D_STRIP = 4, AM_D_FOOT = 8, AM_D_BODY = 16, AM_D_PADS = 32, AM_D_ALL = 63,
+       AM_D_METER = 64 };                                /* (the level meters alone: DAW MODE, PUSH MIXER) */
 
 static void am_say(const char *a, const char *b)       /* the footer's message for AM_MSG_MS */
 {
@@ -3406,13 +3408,257 @@ static int am_ctrl_event(const am_ev_t *e)
  *   VIEWS             pads the 8 track views, MARKER DROP REPLACE CLICK, CYCLE SAVE USER A USER B
  *   SHIFT F-KEYS VIEWS: K1 CHANNEL, K2 BANK, K3 JOG, K4 MASTER, K5 MARKER, K6 NUDGE, K7 TRACK, K8 the DAW (am_mk_prof)
  * The keybed, the wheels, the pedal play MIDI on ARBI KEYS (am_map.c AM_MAP_MCU). */
-enum { AM_MKP_TRK_A, AM_MKP_TRK_B, AM_MKP_VPOTS, AM_MKP_NAV, AM_MKP_SEL, AM_MKP_SHIFT, AM_MKP_FKEYS, AM_MKP_VIEWS, AM_MKP_N };
-#define AM_MK_BTNS(pg) ((pg) == AM_MKP_VPOTS || (pg) >= AM_MKP_SEL)   /* a page with its pads' buttons on the screen */
+/* DAW MODE's VU METER page: analog VU meters from the DAW's levels (MCU D0 / HUI A0: 13 steps, 0..12). 1 CH: the
+ * selected track's (none selected: the group's first) large; 4 CH: the group's 4 (A: strips 1-4, B: 5-8). Pads 1-8
+ * SELECT strips 1-8; 13 / 14 GROUP A / B; 16 1 CH / 4 CH. GLOBE tapped: CALIBRATE (K1 REF LEVEL, K2 BALLISTICS, K3
+ * NEEDLE TRIM, K4 PEAK LED; kept with the titles, am_tt.x.vu*), GLOBE again: back.
+ *   A step's level (dBFS), as MCU documents it: 0 none, 1 -60, 2 -50, 3 -40, 4 -30, 5 -20, 6 -14, 7 -10, 8 -8, 9 -6,
+ *   10 -4, 11 -2, 12 0. VU = dBFS - REF LEVEL + TRIM; the needle's place is the VU scale's (linear in voltage: 0 VU at
+ *   1 / 1.41 of the scale, +3 VU its end). BALLISTICS: VU (a real VU: 99 % in 300 ms, a time constant of 65 ms), FAST
+ *   (15 ms), PEAK (none: the level as sent). The needle can be no finer than the 13 steps: it glides between them. */
+enum { AM_VB_VU, AM_VB_FAST, AM_VB_PEAK, AM_VB_N };
+static const int8_t AM_VU_STEP_DB[13] = {-99, -60, -50, -40, -30, -20, -14, -10, -8, -6, -4, -2, 0};
+static const int8_t AM_VU_REF[7] = {-24, -22, -20, -18, -16, -14, -12};   /* REF LEVEL: 0 VU's dBFS (default -18) */
+static const int8_t AM_VU_PK[7] = {-12, -10, -8, -6, -4, -2, 0};          /* PEAK LED: its dBFS (default -2) */
+static const char *const AM_VB_NAME[AM_VB_N] = {"VU 300 ms", "FAST", "PEAK"};
+#define AM_VU_PK_HOLD_MS 300u                           /* the PEAK LED lit this long after the last level over it */
+static struct {
+    uint8_t cal;                                        /* CALIBRATE shown */
+    uint32_t pos[AM_MK_STRIPS];                         /* the needles: their place on the scale, 0..1060000 (1000000: +3 VU) */
+    uint32_t pk_ms[AM_MK_STRIPS];                       /* the PEAK LEDs: last over (| 1) */
+    uint32_t ms;                                        /* the needles last moved, at */
+    uint32_t pkon;                                      /* the PEAK LEDs lit (a bit per strip) */
+    uint8_t kstrip;                                     /* 1 CH: the strip + 1 of the knob turned last (0 none) */
+    int8_t ksel;                                        /* .. the strip selected then (another selected since: that one) */
+} am_vu;
+static uint32_t am_vu_ref_i(void) { return am_tt.x.vuref >= 1u && am_tt.x.vuref <= 7u ? am_tt.x.vuref - 1u : 3u; }
+static uint32_t am_vu_pk_i(void) { return am_tt.x.vupk >= 1u && am_tt.x.vupk <= 7u ? am_tt.x.vupk - 1u : 5u; }
+static uint32_t am_vu_bal(void) { return am_tt.x.vubal < AM_VB_N ? am_tt.x.vubal : AM_VB_VU; }
+static int32_t am_vu_trim(void) { return am_tt.x.vutrim >= -6 && am_tt.x.vutrim <= 6 ? am_tt.x.vutrim : 0; }
+static uint32_t am_vu_grp(void) { return am_tt.x.vugrp & 1u; }
+static uint32_t am_vu_one(void) { return am_tt.x.vuview == 0u; }   /* 1 CH (the default) */
+static uint32_t am_vu_strip(void)                       /* 1 CH's strip: the knob's turned last, until another track is
+                                                         * selected; else the selected; none: the group's first */
+{
+    int s = am_mk_selected();
+    if (am_vu.kstrip && s == am_vu.ksel)
+        return (am_vu.kstrip - 1u) % AM_MK_STRIPS;
+    am_vu.kstrip = 0;
+    return s >= 0 ? (uint32_t)s : am_vu_grp() * 4u;
+}
+/* 10^(dB / 20) / 1.4125 x 1000000, dB -30..+5: a level's place on the VU scale (0 VU at 0.708, +3 VU at 1.0) */
+static const uint32_t AM_VU_LIN[36] = {
+    22388u, 25120u, 28185u, 31624u, 35482u, 39812u, 44670u, 50120u, 56236u,
+    63097u, 70796u, 79435u, 89127u, 100003u, 112205u, 125896u, 141258u, 158494u,
+    177833u, 199532u, 223878u, 251195u, 281846u, 316236u, 354823u, 398118u, 446695u,
+    501201u, 562356u, 630974u, 707965u, 794349u, 891275u, 1000027u, 1122048u, 1258959u};
+static uint32_t am_vu_place(int32_t hdb)                /* a level in half VU dB: its place on the scale (0..1060000) */
+{
+    int32_t i;
+    uint32_t v;
+    if (hdb < -60)
+        return 0;
+    if (hdb >= 10)
+        return 1060000u;                                /* (+5 VU and over: pinned) */
+    i = (hdb - (hdb < 0 ? 1 : 0)) / 2 + 30;             /* (the dB under it) */
+    v = AM_VU_LIN[i];
+    if (hdb & 1)                                        /* (a half dB: between the two) */
+        v = (v + AM_VU_LIN[i + 1]) / 2u;
+    return v > 1060000u ? 1060000u : v;
+}
+static uint32_t am_vu_target(uint32_t s)                /* strip s's level now: its place on the scale */
+{
+    uint32_t st = am_mk.vu[s % AM_MK_STRIPS], l = am_mk_vu_shown(s % AM_MK_STRIPS);
+    int32_t db;
+    if (am_mkl_on()) {                                  /* LIVE: Live's own level, to half a dB */
+        int32_t d10 = am_mkl_db10(s);
+        if (d10 <= -900)
+            return 0;
+        d10 -= AM_VU_REF[am_vu_ref_i()] * 10;
+        return am_vu_place((d10 >= 0 ? d10 + 2 : d10 - 2) / 5 + am_vu_trim());
+    }
+    if (!st || !l)
+        return 0;
+    st = (l * 12u + 999u) / 1000u;                      /* (falling, a DAW silent 2 s: the step it fell to) */
+    if (st > 12u)
+        st = 12u;
+    db = AM_VU_STEP_DB[st];
+    if (db < -90)
+        return 0;
+    return am_vu_place((db - AM_VU_REF[am_vu_ref_i()]) * 2 + am_vu_trim());
+}
+static int am_vu_peak(uint32_t s)                       /* its PEAK LED lit */
+{
+    return am_vu.pk_ms[s % AM_MK_STRIPS] && fm1_ms - (am_vu.pk_ms[s % AM_MK_STRIPS] & ~1u) < AM_VU_PK_HOLD_MS;
+}
+/* each loop: the needles toward their levels (BALLISTICS), the PEAK LEDs; 1: something to draw */
+static int am_vu_step(void)
+{
+    static const uint32_t TAU[AM_VB_N] = {65u, 15u, 0u};
+    uint32_t s, dt = fm1_ms - am_vu.ms, tau = TAU[am_vu_bal()];
+    int moved = 0;
+    if (!dt)
+        return 0;
+    am_vu.ms = fm1_ms;
+    if (dt > 200u)
+        dt = 200u;
+    for (s = 0; s < AM_MK_STRIPS; s++) {
+        uint32_t t = am_vu_target(s), p = am_vu.pos[s];
+        if (am_mkl_on() ? am_mkl_db10(s) >= AM_VU_PK[am_vu_pk_i()] * 10 :
+                          am_mk.vu[s] && am_mk_vu_shown(s) && AM_VU_STEP_DB[am_mk.vu[s] > 12u ? 12u : am_mk.vu[s]] >=
+                                                                  AM_VU_PK[am_vu_pk_i()])
+            am_vu.pk_ms[s] = fm1_ms | 1u;
+        if (!tau || dt >= tau)
+            p = t;
+        else if (t > p)
+            p += (uint32_t)((uint64_t)(t - p) * dt / tau) + 1u;
+        else if (t < p)
+            p -= (uint32_t)((uint64_t)(p - t) * dt / tau) + 1u;
+        if ((t > am_vu.pos[s] && p > t) || (t < am_vu.pos[s] && p < t))
+            p = t;
+        if (p != am_vu.pos[s]) {
+            am_vu.pos[s] = p;
+            moved = 1;
+        }
+    }
+    {
+        uint32_t on = 0;
+        for (s = 0; s < AM_MK_STRIPS; s++)
+            on |= (uint32_t)am_vu_peak(s) << s;
+        if (on != am_vu.pkon) {                         /* (an LED on / off: drawn too) */
+            am_vu.pkon = on;
+            moved = 1;
+        }
+    }
+    return moved;
+}
+static uint32_t am_vu_pgrp(void)                        /* the pads' group (a TRACKS page): 4 CH's; 1 CH: its strip's */
+{
+    return am_vu_one() ? am_vu_strip() / 4u : am_vu_grp();
+}
+static void am_vu_keep(void)                            /* a VU setting changed: kept with the titles 1 s later */
+{
+    amm.tt_ms = fm1_ms | 1u;
+    am.dirty |= AM_D_BODY | AM_D_PADS;
+}
+/* LIVE meters (am_proto_mcu.c am_mkl): the bank's first track set right from a selected strip (held 150 ms, the two
+ * sides' news apart), asked for each second (am_mkl_ask's SysEx on ARBI KEYS: SMK_AbletonPush), LIVE shown / gone */
+static void am_mkl_poll(void)
+{
+    static uint8_t live;
+    int s = am_mk_selected();
+    if (s >= 0 && am_mkl.sel >= 0 && am_mkl.sel - s >= 0) {
+        int16_t c = (int16_t)(am_mkl.sel - s);
+        if (c == am_mkl.off) {
+            am_mkl.cand = -1;
+        } else if (c != am_mkl.cand) {
+            am_mkl.cand = c;
+            am_mkl.cand_ms = fm1_ms;
+        } else if (fm1_ms - am_mkl.cand_ms >= 150u) {
+            am_mkl.off = c;
+            am_mkl.cand = -1;
+        }
+    }
+    if (am_mkl.off != am_mkl.req_off || fm1_ms - am_mkl.req_ms >= 1000u) {
+        am_mkl.req_off = am_mkl.off;
+        am_mkl.req_ms = fm1_ms;
+        am_mkl_ask((uint32_t)am_mkl.off);
+    }
+    if ((uint8_t)am_mkl_on() != live) {                 /* (LIVE shown / gone: the page again) */
+        live = (uint8_t)am_mkl_on();
+        am.dirty |= AM_D_BODY | AM_D_STRIP;
+        am_mk.vgen++;
+    }
+}
+static void am_vu_view_next(void)                       /* OCT- + OCT+ tapped together: 1 CH, 4 CH A, 4 CH B, 1 CH */
+{
+    if (am_vu_one()) {
+        am_tt.x.vuview = 1;
+        am_tt.x.vugrp = 0;
+    } else if (!am_vu_grp()) {
+        am_tt.x.vugrp = 1;
+    } else {
+        am_tt.x.vuview = 0;
+        am_tt.x.vugrp = 0;
+    }
+    am_say("VU METER", am_vu_one() ? "1 CH" : am_vu_grp() ? "4 CH GROUP B" : "4 CH GROUP A");
+    am_vu_keep();
+}
+/* VU METER: OCT- / OCT+ as BANK < > on the other pages, but tapped on their release, so that both pressed together
+ * (the second while the first is held, both let go within AM_VU_BOTH_MS) step the view and send no BANK. Held longer:
+ * nothing here (am_main.c: 5 s held is UBOOT, a countdown from 2 s, read from the buttons themselves: untouched) */
+#define AM_VU_BOTH_MS 1000u
+static struct {
+    uint8_t dn, both;                                   /* OCT- bit 0, OCT+ bit 1 held; both were held this press */
+    uint32_t ms;                                        /* the first went down at */
+} am_vu_oct;
+static void am_vu_oct_ev(uint32_t up_btn, uint32_t on)
+{
+    uint8_t b = (uint8_t)(up_btn ? 2u : 1u);
+    if (on) {
+        if (!am_vu_oct.dn) {
+            am_vu_oct.both = 0;
+            am_vu_oct.ms = fm1_ms;
+        }
+        am_vu_oct.dn |= b;
+        if (am_vu_oct.dn == 3u)
+            am_vu_oct.both = 1;
+        return;
+    }
+    if (!(am_vu_oct.dn & b)) {                          /* (pressed on another page: its BANK let go) */
+        am_mk_fn(up_btn ? AM_MKF_BANK_R : AM_MKF_BANK_L, 0);
+        return;
+    }
+    am_vu_oct.dn &= (uint8_t)~b;
+    if (am_vu_oct.dn)                                   /* (the other still held: wait for it) */
+        return;
+    if (am_vu_oct.both) {
+        if (fm1_ms - am_vu_oct.ms < AM_VU_BOTH_MS)
+            am_vu_view_next();
+        return;
+    }
+    am_mk_fn(up_btn ? AM_MKF_BANK_R : AM_MKF_BANK_L, 1);  /* (a lone tap: BANK, pressed and let go) */
+    am_mk_fn(up_btn ? AM_MKF_BANK_R : AM_MKF_BANK_L, 0);
+    am_say(am_mk_fn_name(up_btn ? AM_MKF_BANK_R : AM_MKF_BANK_L), 0);
+}
+static void am_vu_cal_turn(uint32_t k, int32_t d)       /* CALIBRATE: K1-K4 */
+{
+    int32_t v;
+    if (!d)
+        return;
+    d = d < 0 ? -1 : 1;
+    switch (k) {
+    case 0:
+        v = (int32_t)am_vu_ref_i() + d;
+        am_tt.x.vuref = (uint8_t)((v < 0 ? 0 : v > 6 ? 6 : v) + 1);
+        break;
+    case 1:
+        v = (int32_t)am_vu_bal() + d;
+        am_tt.x.vubal = (uint8_t)(v < 0 ? 0 : v >= AM_VB_N ? AM_VB_N - 1 : v);
+        break;
+    case 2:
+        v = am_vu_trim() + d;
+        am_tt.x.vutrim = (int8_t)(v < -6 ? -6 : v > 6 ? 6 : v);
+        break;
+    case 3:
+        v = (int32_t)am_vu_pk_i() + d;
+        am_tt.x.vupk = (uint8_t)((v < 0 ? 0 : v > 6 ? 6 : v) + 1);
+        break;
+    default:
+        return;
+    }
+    am_vu_keep();
+}
+enum { AM_MKP_TRK_A, AM_MKP_TRK_B, AM_MKP_VPOTS, AM_MKP_NAV, AM_MKP_SEL, AM_MKP_SHIFT, AM_MKP_FKEYS, AM_MKP_VIEWS, AM_MKP_VU,
+       AM_MKP_N };
+#define AM_MK_BTNS(pg) ((pg) == AM_MKP_VPOTS || ((pg) >= AM_MKP_SEL && (pg) <= AM_MKP_VIEWS))   /* a page with its pads'
+                                                                                      * buttons on the screen */
 #define AM_MK_GRP(pg) ((pg) <= AM_MKP_TRK_B)            /* a page of 4 strips */
 static void am_mk_pads_release(void);
 #define AM_MK_KNOB_TOUCH_MS 300u
 #define AM_MK_SEND_IDLE_MS 500u                         /* F2 / F3: the V-Pot assign put back this long after a move */
-static const char *const AM_MKP_NAME[AM_MKP_N] = {"TRACKS 1-4", "TRACKS 5-8", "V-POTS", "NAV", "SELECTED", "SHIFT", "F-KEYS", "VIEWS"};
+static const char *const AM_MKP_NAME[AM_MKP_N] = {"TRACKS 1-4", "TRACKS 5-8", "V-POTS", "NAV", "SELECTED", "SHIFT", "F-KEYS", "VIEWS",
+                                                     "VU METER"};
 static const uint8_t AM_MK_BTN_FN[AM_NBTN] = {          /* a button's plain function (0xFF: its own handling) */
     0xFF, 0xFF, 0xFF, 0xFF, AM_MKF_BANK_L, AM_MKF_BANK_R, AM_MKF_SAVE, AM_MKF_CLICK, AM_MKF_CYCLE, AM_MKF_MARKER,
     0xFF, AM_MKF_UNDO, 0xFF, AM_MKF_REW, AM_MKF_FF, AM_MKF_STOP, 0xFF, AM_MKF_REC};
@@ -3438,6 +3684,8 @@ static const uint8_t AM_MK_MODF[4] = {AM_MKF_SHIFT, AM_MKF_OPTION, AM_MKF_CTRL, 
 /* a pad on a page: what its LED shows. kind: 0 a strip button (*k AM_MKS_*), 1 a function (*k AM_MKF_*), 2 TRACK < > */
 static uint32_t am_mk_pad_led(uint32_t pg, uint32_t p, uint32_t *k)
 {
+    if (pg == AM_MKP_VU)                                /* VU METER: the pads as on TRACKS, its group's */
+        pg = am_vu_pgrp();
     if (AM_MK_GRP(pg)) {
         static const uint8_t K[4] = {AM_MKS_MUTE, AM_MKS_REC, AM_MKS_SOLO, AM_MKS_SEL};
         *k = K[(p >> 2) & 3u];
@@ -3457,6 +3705,8 @@ static uint32_t am_mk_pad_led(uint32_t pg, uint32_t p, uint32_t *k)
 }
 static uint32_t am_mk_pad_strip(uint32_t pg, uint32_t p)   /* .. and the strip of a strip button */
 {
+    if (pg == AM_MKP_VU)
+        pg = am_vu_pgrp();
     return AM_MK_GRP(pg) ? pg * 4u + (p & 3u) : pg == AM_MKP_SEL ? (uint32_t)am_mk_selected() : p & 7u;
 }                                                       /* (SELECTED, none: 0xFFFFFFFF) */
 static uint32_t am_mk_mod_of(uint32_t f)                /* f is SHIFT OPTION CTRL ALT: its bit, else 0 */
@@ -3574,6 +3824,7 @@ static void am_mk_take_fader(uint32_t f, uint32_t s, uint32_t was, uint32_t v)
 static void am_mk_page_step(int32_t dir)
 {
     am_mk_pads_release();
+    am_vu.cal = 0;                                      /* (the VU METER's calibration: closed with its page) */
     am.mkpage = (uint8_t)((am.mkpage + AM_MKP_N + (uint32_t)dir) % AM_MKP_N);
     am.msg_ms = 0;                                      /* (the top line names the page) */
     am.dirty |= AM_D_HEAD | AM_D_PADS | AM_D_BODY;
@@ -3638,6 +3889,31 @@ static void am_mk_knob(uint32_t k, int32_t d)
     }
     case AM_MKP_VPOTS:
         am_mk_vpot(k, d);
+        break;
+    case AM_MKP_VU:                                     /* VU METER: its calibration (GLOBE), else as TRACKS: K1-K4 the
+                                                         * shown strips' faders, K5-K8 their pan */
+        if (am_vu.cal) {
+            am_vu_cal_turn(k, d);
+        } else if (am_vu_one()) {                       /* 1 CH: K1-K8 the V-Pots of strips 1-8 (as V-POTS), the meter
+                                                         * showing the knob's track */
+            if (am_vu.kstrip != k + 1u || am_vu_strip() != k) {
+                am_vu.ksel = (int8_t)am_mk_selected();
+                am_vu.kstrip = (uint8_t)(k + 1u);
+                am.dirty |= AM_D_BODY | AM_D_PADS;
+            }
+            am_mk_vpot(k & 7u, d);
+        } else {
+            uint32_t s = am_vu_pgrp() * 4u + (k & 3u);
+            int32_t v;
+            if (k >= 4u) {
+                am_mk_vpot(s, d);
+                break;
+            }
+            v = (int32_t)am_mk.fader[s] + am_accel(k, d) * 129;
+            v = v < 0 ? 0 : v > 16383 ? 16383 : v;
+            am.mkfown[k] = 0;
+            am_mk_fader_t(s, (uint32_t)v, AM_MK_KNOB_TOUCH_MS);
+        }
         break;
     case AM_MKP_SEL: {
         int s = am_mk_selected();
@@ -3782,8 +4058,8 @@ static void am_mk_fader_ev(uint32_t f, uint32_t v)
     int s;
     uint32_t was = am.fphys[f];
     am.fphys[f] = (uint8_t)v;
-    if (AM_MK_GRP(am.mkpage)) {
-        am_mk_take_fader(f, am.mkpage * 4u + f, was, v);
+    if (AM_MK_GRP(am.mkpage) || am.mkpage == AM_MKP_VU) {   /* (VU METER: its group's, as TRACKS) */
+        am_mk_take_fader(f, (am.mkpage == AM_MKP_VU ? am_vu_pgrp() : am.mkpage) * 4u + f, was, v);
     } else if (f == 0u) {                                      /* F1: the selected track */
         s = am_mk_selected();
         if (s < 0)
@@ -3850,6 +4126,27 @@ static int am_mcu_event0(const am_ev_t *e)
         case AM_B_RIGHT:
             if (on)
                 am_mk_track_step(e->id == AM_B_LEFT ? -1 : 1);
+            return 1;
+        case AM_B_OCT_DN:
+        case AM_B_OCT_UP:
+            if (am.mkpage != AM_MKP_VU && !am_vu_oct.dn)
+                break;                                  /* (BANK < >, as AM_MK_BTN_FN) */
+            am_vu_oct_ev(e->id == AM_B_OCT_UP, on);
+            return 1;
+        case AM_B_GLOBE:                                /* VU METER: tapped, its calibration opens / closes (GLOBE + a
+                                                         * bank button: am_pers_event's, not a tap); elsewhere: nothing */
+            if (am.mkpage != AM_MKP_VU)
+                return 0;
+            if (on) {
+                am.globe_down = 1;
+                am.globe_used = 0;
+            } else if (am.globe_down) {
+                am.globe_down = 0;
+                if (!am.globe_used) {
+                    am_vu.cal = (uint8_t)!am_vu.cal;
+                    am.dirty |= AM_D_BODY | AM_D_HEAD;
+                }
+            }
             return 1;
         case AM_B_SEQ_PLAY:                             /* PLAY / STOP: STOP while the DAW plays */
             if (on) {
@@ -4436,6 +4733,8 @@ static void am_pers_rx_cable(const uint8_t *p, uint32_t cable)
         am_abl_rx(p);
         return;
     }
+    if (am.pers == AM_P_MCU && cable == AM_CBL_KEYS && am_mkl_rx(p))
+        return;                                         /* (MCU / HUI: SMK_AbletonPush's LIVE meters) */
     if (cable == AM_CBL_MACKIE) {
         if (am.pers == AM_P_MCU && !AM_ABL())
             AM_PROTO_MCU.on_rx(p, 3);
@@ -4488,11 +4787,21 @@ static void am_pers_poll(void)
     if (am.pers == AM_P_MCU && !AM_ABL()) {             /* DAW MODE: the host's state redrawn (25 / s at most), the
                                                          * meters falling; the button LEDs from the DAW's */
         uint32_t i;
-        if (fm1_ms - am.mkdraw_ms >= 40u && (am.mkgen != am_mk.gen || am_mk_vu_any())) {
-            if (am.mkgen != am_mk.gen)
-                am.dirty |= AM_D_PADS | AM_D_STRIP;
+        am_mkl_poll();
+        if (fm1_ms - am.mkdraw_ms >= 40u && am.mkgen != am_mk.gen) {    /* (the host's state: 25 / s at most) */
             am.mkgen = am_mk.gen;
-            am.dirty |= AM_D_BODY | (am_mk.vu_ms[AM_MK_STRIPS] ? AM_D_HEAD : 0u);   /* (the header's MASTER meter) */
+            am.dirty |= AM_D_PADS | AM_D_STRIP | AM_D_BODY;
+        } else if (am.mkpage == AM_MKP_VU) {           /* VU METER: the needles move (BALLISTICS): their regions alone */
+            if (am_vu_step())
+                am.dirty |= AM_D_METER;
+        } else if (am.mkvgen != am_mk.vgen || am_mk_vu_any()) {   /* the meters alone: each frame (~60 / s), only the
+                                                                 * bars that change drawn */
+            am.mkvgen = am_mk.vgen;
+            am.dirty |= AM_D_METER;
+            if (am_mk.vu_ms[AM_MK_STRIPS] && fm1_ms - am.mkhead_ms >= 40u) {
+                am.mkhead_ms = fm1_ms;                  /* (the header's MASTER meter: 25 / s) */
+                am.dirty |= AM_D_HEAD;
+            }
         }
         if (am.mksend && fm1_ms - (am.mksend_ms & ~1u) >= AM_MK_SEND_IDLE_MS)
             am_mk_send_end();
@@ -5061,8 +5370,8 @@ static void am_pers_title(char *b, uint32_t n)
         b[str_len(b)] = (char)('A' + (am.page == AM_PG_KNOBS ? am.kbank : am.fbank));
         return;
     }
-    if (am.pers == AM_P_MCU && AM_MK_GRP(am.mkpage)) {
-        str_cpy(b, am.mkpage == AM_MKP_TRK_A ? "GROUP A" : "GROUP B", n);
+    if (am.pers == AM_P_MCU && (AM_MK_GRP(am.mkpage) || am.mkpage == AM_MKP_VU)) {
+        str_cpy(b, (am.mkpage == AM_MKP_VU ? am_vu_pgrp() : am.mkpage) == AM_MKP_TRK_A ? "GROUP A" : "GROUP B", n);
         return;
     }
     str_cpy(b, am.pers == AM_P_MCU && am.dawm < AM_DW_ABL ? AM_DW_NAME[am.dawm] : "", n);

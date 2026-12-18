@@ -83,7 +83,15 @@ CC_STOP = 73
 CC_PLAY = 74
 CC_RECORD = 75
 CC_DB = 80              # 80-85 (to the SMK): volumes 1-4, selected, master: 0 = -inf, else dB + 110
-CC_METER = 76           # 76-79: the box's tracks' levels
+CC_METER = 76           # 76-79: the box's tracks' left levels (the right: the same CCs on channel 10): sent from
+                        # Live's meter listeners as they change, 40 / s at
+METER_S = 0.025         # most per track (update_display, 10 / s, sends what a listener skipped)
+CC_SMETER = 108         # the selected track's levels, as CC_METER (left channel 9, right channel 10): STRIP's meter
+SMETER = 4              # (its place among the meters listened to, after the box's 4)
+MCU_ASK = (0xF0, 0x7D, 0x53, 0x4D, 0x4B, 0x01)   # the SMK in MCU / HUI mode asks (each second, SysEx: no track records it):
+                        # ... <the Mackie bank's first track> F7: the bank's 8 tracks' levels (visible tracks, then the
+MCU_STATUS = 0xBA       # returns: as Live's Mackie script counts them), left channel 11 CC 0-7, right channel 12
+MCU_S = 3.0             # sent while asked for, this long after the last ask
 CC_ARM = 86             # 86-89, the box's tracks: pressed 127 / 0; back: on 127, off 0
 CC_PARAM_COUNT = 90
 CC_TRACK_COUNT = 91
@@ -135,15 +143,16 @@ def cc_to_pan(param, value):
 
 
 def meter_to_cc(track):
-    """The louder side of the track's level meter; a track without audio: its MIDI level."""
+    """The track's level meter, left and right, as Live shows them (0..127 each); a track without audio: its MIDI level
+    on both."""
     try:
         if track.has_audio_output:
-            level = max(track.output_meter_left, track.output_meter_right)
+            left, right = track.output_meter_left, track.output_meter_right
         else:
-            level = track.output_meter_level
+            left = right = track.output_meter_level
     except RuntimeError:
-        level = 0.0
-    return clamp(int(round(level * 127)), 0, 127)
+        left = right = 0.0
+    return clamp(int(round(left * 127)), 0, 127), clamp(int(round(right * 127)), 0, 127)
 
 
 def db_to_cc(param):
@@ -176,8 +185,12 @@ class SMK_AbletonPush(ControlSurface):
         self._learn_file = LEARN_FILE
         self._learned = self._load_learned()
         self._ai_at = 0.0
+        self._meter_bound = []          # (track, meter, listener): the box's tracks' meters listened to
+        self._meter_tracks = []
+        self._meter_at = {}
         self._show_box()
-        self.log_message('SMK_AbletonPush ready (v6: PARAM pads, names, values, PEDAL SETUP, best-of banks, OCT banks, LEARN, AI KNOB): channel 9, use ARBI MIDI (Port 2)')
+        self._mcu_first, self._mcu_at = 0, 0.0
+        self.log_message('SMK_AbletonPush ready (v9: PARAM pads, names, values, PEDAL SETUP, best-of banks, OCT banks, LEARN, AI KNOB, fast meters, STRIP meter, MCU LIVE meters): channel 9, use ARBI MIDI (Port 2)')
 
     # ---- Live's callbacks
 
@@ -187,7 +200,10 @@ class SMK_AbletonPush(ControlSurface):
             Live.MidiMap.forward_midi_cc(self._c_instance.handle(), midi_map_handle, CHANNEL, cc)
 
     def receive_midi(self, midi_bytes):
-        if len(midi_bytes) == 3 and midi_bytes[0] == STATUS:
+        if len(midi_bytes) == len(MCU_ASK) + 2 and tuple(midi_bytes[:len(MCU_ASK)]) == MCU_ASK:
+            self._guard(self._on_mcu_ask, midi_bytes[len(MCU_ASK)])
+            self._guard(self._send_state)
+        elif len(midi_bytes) == 3 and midi_bytes[0] == STATUS:
             self._guard(self._on_cc, midi_bytes[1], midi_bytes[2])
             self._guard(self._send_state)
         else:
@@ -206,6 +222,7 @@ class SMK_AbletonPush(ControlSurface):
         self._texts = {}
 
     def disconnect(self):
+        self._unbind_meters()
         self._c_instance.set_session_highlight(-1, -1, -1, -1, False)
         super(SMK_AbletonPush, self).disconnect()
 
@@ -741,6 +758,77 @@ class SMK_AbletonPush(ControlSurface):
         elif cc == CC_RECORD:
             song.record_mode = not song.record_mode
 
+    # ---- the meters, fast: Live's meter listeners (they fire as the level moves, faster than update_display)
+
+    def _bind_meters(self, tracks):
+        """The box's tracks' meters listened to, and the selected track's (SMETER); again when they change. None: a
+        place with no track."""
+        if len(tracks) == len(self._meter_tracks) and all(a is b for a, b in zip(tracks, self._meter_tracks)):
+            return
+        self._unbind_meters()
+        for index, track in enumerate(tracks):
+            if track is None:
+                continue
+            listener = (lambda index=index: self._guard(self._meter_changed, index))
+            meters = ('output_meter_left', 'output_meter_right') if track.has_audio_output else ('output_meter_level',)
+            for meter in meters:
+                add = getattr(track, 'add_%s_listener' % meter, None)
+                if add is not None:
+                    add(listener)
+                    self._meter_bound.append((track, meter, listener))
+        self._meter_tracks = list(tracks)
+
+    def _unbind_meters(self):
+        for track, meter, listener in self._meter_bound:
+            try:
+                if getattr(track, '%s_has_listener' % meter)(listener):
+                    getattr(track, 'remove_%s_listener' % meter)(listener)
+            except Exception:   # (a track deleted meanwhile)
+                pass
+        self._meter_bound = []
+        self._meter_tracks = []
+
+    def _meter_changed(self, index):
+        """A box track's level moved: sent at once when it changed, 40 / s at most for the track."""
+        now = time.time()
+        if index >= len(self._meter_tracks) or self._meter_tracks[index] is None or \
+                now - self._meter_at.get(index, 0.0) < METER_S:
+            return
+        if self._send_meter(index, self._meter_tracks[index]):
+            self._meter_at[index] = now
+
+    def _on_mcu_ask(self, first):
+        """The SMK (MCU / HUI) asks for its bank's levels: the tracks from `first`; its selected track told again when the
+        asking starts (the SMK finds the bank from it)."""
+        if time.time() - self._mcu_at > MCU_S:
+            self._sent.pop(CC_SELECTED_TRACK, None)
+        self._mcu_first, self._mcu_at = first, time.time()
+
+    def _mcu_tracks(self):
+        """The Mackie bank's 8 tracks while the SMK asks (None: no track there), else none."""
+        if time.time() - self._mcu_at > MCU_S:
+            return []
+        song = self.song()
+        tracks = list(song.visible_tracks) + list(song.return_tracks)
+        return (tracks[self._mcu_first:self._mcu_first + 8] + [None] * 8)[:8]
+
+    def _send_meter(self, index, track):
+        """A box track's levels, the sides that changed: left CC 76+, channel 9; right the same CC, channel 10. The
+        selected track's (index SMETER): CC 108."""
+        sent = False
+        if index > SMETER:                              # (the MCU bank's: channels 11 / 12, CC 0-7)
+            status, cc, key0 = MCU_STATUS, index - SMETER - 1, 1000 + 2 * index
+        else:
+            status, cc = STATUS, CC_SMETER if index == SMETER else CC_METER + index
+            key0 = cc
+        for side, value in enumerate(meter_to_cc(track)):
+            key = key0 + (1 if index > SMETER else 128) * side
+            if self._sent.get(key) != value:
+                self._sent[key] = value
+                self._send_midi((status + side, cc, value))
+                sent = True
+        return sent
+
     # ---- to the SMK
 
     def _send_cc(self, cc, value):
@@ -816,11 +904,22 @@ class SMK_AbletonPush(ControlSurface):
         self._send_cc(CC_BPM_HIGH, tempo >> 7)
         self._send_cc(CC_BPM_LOW, tempo & 127)
 
+        mcu = self._mcu_tracks()
+        self._bind_meters((list(tracks) + [None] * SMETER)[:SMETER] + [selected] + mcu)
+        self._send_meter(SMETER, selected)
+        for index, track in enumerate(mcu):
+            if track is not None:
+                self._send_meter(SMETER + 1 + index, track)
+            else:                                       # (no track there: silent)
+                for side in range(2):
+                    if self._sent.get(1000 + 2 * (SMETER + 1 + index) + side) != 0:
+                        self._sent[1000 + 2 * (SMETER + 1 + index) + side] = 0
+                        self._send_midi((MCU_STATUS + side, index, 0))
         for index, track in enumerate(tracks):
             self._send_cc(CC_VOLUME + index, param_to_cc(track.mixer_device.volume))
             self._send_cc(CC_PAN + index, pan_to_cc(track.mixer_device.panning))
             self._send_cc(CC_DB + index, db_to_cc(track.mixer_device.volume))
-            self._send_cc(CC_METER + index, meter_to_cc(track))
+            self._send_meter(index, track)
             self._send_cc(CC_MUTE + index, STATE_ON if track.mute else STATE_OFF)
             self._send_cc(CC_SOLO + index, STATE_ON if track.solo else STATE_OFF)
             self._send_cc(CC_ARM + index, STATE_ON if track.can_be_armed and track.arm else STATE_OFF)

@@ -31,6 +31,36 @@ typedef struct {
 } am_fshow_t;
 static am_fshow_t am_fshown[4];                         /* the fader page as drawn */
 
+/* ABLETON PUSH's STRIP: the selected track's level in the header, left over right, as Push's own meters (green to
+ * 0 dB = 108, red over it after 2 dark columns, on #0f0f0f); the meter alone redrawn when only it changes */
+static int32_t am_sm_x, am_sm_w;                        /* where it is (0 wide: not shown) */
+static uint16_t am_sm_level;                            /* the level drawn: left | right << 8 */
+static uint32_t am_sm_bars;                             /* (the tests) the meter drawn alone */
+static int am_sm_on(void) { return AM_ABLV() && abl.page == AM_ABP_SEL && !abl.pset; }
+static uint16_t am_sm_now(void) { return (uint16_t)(abl.v[AM_AC_SMETER] | (uint32_t)abl.smr << 8); }
+static void am_sm_bar(int32_t x, int32_t y, int32_t w, uint32_t v)   /* canvas (x, y): w x 7 */
+{
+    uint32_t k;
+    int32_t z = 108 * w / 127;
+    cv_rect(x, y, w, 7, RGB(15, 15, 15));
+    for (k = 0; k < 2u; k++) {
+        int32_t l = (int32_t)(k ? v >> 8 & 127u : v & 127u) * w / 127, by = y + (int32_t)k * 4;
+        cv_rect(x, by, l < z ? l : z, 3, RGB(0, 255, 42));
+        if (l > z + 2)
+            cv_rect(x + z + 2, by, l - z - 2, 3, RGB(255, 0, 0));
+    }
+}
+static void am_draw_sm(void)                            /* the meter alone */
+{
+    uint16_t v = am_sm_now();
+    if (!am_sm_w || v == am_sm_level)
+        return;
+    cv_begin((uint32_t)am_sm_w, 7, RGB(15, 15, 15));
+    am_sm_bar(0, 0, am_sm_w, v);
+    cv_blit((uint32_t)am_sm_x, 7);
+    am_sm_level = v;
+    am_sm_bars++;
+}
 static void am_draw_head(void)
 {
     char n[16];
@@ -117,6 +147,16 @@ static void am_draw_head(void)
             cv_rect(dx + 17, 5 + (int32_t)k * 6, 28, 5, RGB(30, 34, 32));
             cv_rect(dx + 17, 5 + (int32_t)k * 6, w, 5, w > 25 ? RGB(255, 40, 40) : w > 20 ? UX_NAME : RGB(40, 230, 80));
         }
+    }
+    am_sm_w = 0;
+    if (am_sm_on()) {                                   /* STRIP: the dots first, then the selected track's meter */
+        int32_t x1 = 240 - 6 - text_w(&AF_M, n) - 8;
+        cv_rect(0, 0, x1 + 4, AM_HEAD_H - 1, UX_HEAD);
+        dx = 6;
+        am_sm_x = dx + 13 + 8;
+        am_sm_w = x1 - am_sm_x;
+        am_sm_level = am_sm_now();
+        am_sm_bar(am_sm_x, 7, am_sm_w, am_sm_level);
     }
     cv_rect(dx, 8, 5, 5, !usb.config ? RGB(70, 70, 70) : tx ? RGB(40, 230, 80) : RGB(20, 90, 30));   /* USB / out */
     cv_rect(dx + 8, 8, 5, 5, rx ? RGB(0, 180, 255) : RGB(20, 50, 80));                               /* MIDI in */
@@ -693,12 +733,34 @@ static void am_mk_rows(int32_t x, uint32_t s, int32_t h)
             cv_text_in(x + 2, y + 1 - AF_S_CAP_Y, AM_CARD_W - 4, &AF_S, p, c, box);
     }
 }
+/* a strip's meter: green, yellow from 70 %, red from 90 %; the clip mark over it (MCU). At bx, y0 + AM_MKS_Y0 - 2 its top (the clip mark), 8 x AM_MKS_MH + 2; what was drawn in am_mkm_drawn */
+static uint32_t am_mkm_drawn[5], am_mkm_bars;           /* (the tests: meters drawn alone) */
+static uint32_t am_mk_meter_key(uint32_t s, uint32_t h)  /* what a meter h high shows: lit | clip << 16 */
+{
+    return am_mk_vu_shown(s) * h / 1000u | (uint32_t)(am_mk.proto == AM_MK_MCU && ((am_mk.over >> s) & 1u)) << 16;
+}
+static void am_mk_meter(int32_t bx, int32_t y0, uint32_t s, uint32_t slot)
+{
+    uint32_t key = am_mk_meter_key(s, AM_MKS_MH);
+    int32_t lit = (int32_t)(key & 255u);
+    int32_t g = AM_MKS_MH * 7 / 10, yl = AM_MKS_MH * 9 / 10, b = y0 + AM_MKS_Y0 + AM_MKS_MH;
+    cv_rect(bx, y0 + AM_MKS_Y0, 8, AM_MKS_MH, RGB(20, 22, 21));
+    if (lit > 0)
+        cv_rect(bx, b - (lit < g ? lit : g), 8, lit < g ? lit : g, RGB(40, 230, 80));
+    if (lit > g)
+        cv_rect(bx, b - (lit < yl ? lit : yl), 8, (lit < yl ? lit : yl) - g, UX_NAME);
+    if (lit > yl)
+        cv_rect(bx, b - lit, 8, lit - yl, RGB(255, 40, 40));
+    if (key >> 16)
+        cv_rect(bx, y0 + AM_MKS_Y0 - 2, 8, 2, RGB(255, 40, 40));
+    am_mkm_drawn[slot % 5u] = key;
+}
 static void am_draw_mk_strip(uint32_t i)
 {
     static const uint8_t K[3] = {AM_MKS_MUTE, AM_MKS_SOLO, AM_MKS_REC};
     static const char *const L[3] = {"M", "S", "R"};
     uint32_t s = am.mkpage * 4u + i, k, pos = am_mk.ring[s] & 15u, ph = am.fphys[i];
-    int32_t x = AM_CARD_X(i) - (int32_t)i * 60, y, bx = x + 37, lit = (int32_t)am_mk_vu_shown(s) * AM_MKS_MH / 1000;
+    int32_t x = AM_CARD_X(i) - (int32_t)i * 60, y, bx = x + 37;
     cv_begin(60, AM_MKS_H, T_BG);
     cv_rect(x, 0, AM_CARD_W, AM_MKS_H, T_SURF);
     am_mk_rows(x, s, 34);
@@ -711,18 +773,7 @@ static void am_draw_mk_strip(uint32_t i)
         cv_rrect(x + 3, y, 19, 25, -4, bg, T_SURF);
         cv_text_in(x + 3, y + CAP_IN(S, 25), 19, &AF_S, L[k], on ? RGB(0, 0, 0) : RGB(190, 190, 190), bg);
     }
-    cv_rect(bx, AM_MKS_Y0, 8, AM_MKS_MH, RGB(20, 22, 21));
-    {                                                   /* the meter: green, yellow from 70 %, red from 90 % */
-        int32_t g = AM_MKS_MH * 7 / 10, yl = AM_MKS_MH * 9 / 10, b = AM_MKS_Y0 + AM_MKS_MH;
-        if (lit > 0)
-            cv_rect(bx, b - (lit < g ? lit : g), 8, lit < g ? lit : g, RGB(40, 230, 80));
-        if (lit > g)
-            cv_rect(bx, b - (lit < yl ? lit : yl), 8, (lit < yl ? lit : yl) - g, UX_NAME);
-        if (lit > yl)
-            cv_rect(bx, b - lit, 8, lit - yl, RGB(255, 40, 40));
-    }
-    if (am_mk.proto == AM_MK_MCU && ((am_mk.over >> s) & 1u))
-        cv_rect(bx, AM_MKS_Y0 - 2, 8, 2, RGB(255, 40, 40));
+    am_mk_meter(bx, 0, s, i);
     for (k = 0; k <= 8u; k++)
         cv_rect(bx + 10, AM_MKS_Y0 + (int32_t)k * (AM_MKS_MH - 1) / 8, k & 1u ? 3 : 6, 1, T_MID);
     if (ph <= 127u && !am_mk_taken(i, s, ph, ph))
@@ -850,6 +901,19 @@ static void am_mk_rail(int32_t cx, int32_t h, int32_t w, uint32_t v14, uint16_t 
     cv_rrect(cx - w / 2, y - ch, w, 2 * ch + 1, -3, cap, RGB(20, 22, 21));
     cv_rect(cx - w / 2 + 2, y, w - 4, 1, RGB(20, 22, 21));
 }
+/* page SELECTED's meter: 23 segments of 3, 1 apart; the clip mark over them. At x,
+ * y0 + AM_MKF_Y - 3 its top, 16 x AM_MKF_H + 5 */
+static void am_mk_sel_meter(int32_t x, int32_t y0, uint32_t s)
+{
+    uint32_t key = am_mk_meter_key(s, 23u), lit = key & 255u, i;
+    for (i = 0; i < 23u; i++) {
+        uint16_t c = i >= 21u ? RGB(255, 40, 40) : i >= 16u ? UX_NAME : RGB(40, 230, 80);
+        uint16_t d = i >= 21u ? RGB(50, 14, 14) : i >= 16u ? RGB(44, 40, 8) : RGB(12, 40, 20);
+        cv_rect(x, y0 + AM_MKF_Y + AM_MKF_H - 1 - (int32_t)i * 4, 16, 3, i < lit ? c : d);
+    }
+    cv_rect(x, y0 + AM_MKF_Y - 3, 16, 3, key >> 16 ? RGB(255, 40, 40) : RGB(20, 22, 21));
+    am_mkm_drawn[4] = key;
+}
 static void am_draw_mk_sel(void)
 {
     static const char *const FN[3] = {"MST", "SND1", "SND2"};
@@ -915,14 +979,7 @@ static void am_draw_mk_sel(void)
         cv_rect(122, AM_MKF_Y + k * (AM_MKF_H - 1) / 8, k & 1 ? 3 : 6, 1, T_MID);
     cv_rect(131, AM_MKF_Y - 3, 20, AM_MKF_H + 6, dk);
     if (sel >= 0) {
-        uint32_t lit = am_mk_vu_shown(s) * 23u / 1000u;   /* (23 segments of 3, 1 apart) */
-        for (i = 0; i < 23u; i++) {
-            uint16_t c = i >= 21u ? RGB(255, 40, 40) : i >= 16u ? UX_NAME : RGB(40, 230, 80);
-            uint16_t d = i >= 21u ? RGB(50, 14, 14) : i >= 16u ? RGB(44, 40, 8) : RGB(12, 40, 20);
-            cv_rect(133, AM_MKF_Y + AM_MKF_H - 1 - (int32_t)i * 4, 16, 3, i < lit ? c : d);
-        }
-        if (am_mk.proto == AM_MK_MCU && ((am_mk.over >> s) & 1u))
-            cv_rect(133, AM_MKF_Y - 3, 16, 3, RGB(255, 40, 40));
+        am_mk_sel_meter(133, 0, s);
         ph = am.fphys[0];
         if (ph <= 127u && !am_mk_taken(0, s, ph, ph))   /* (where the SMK's fader waits) */
             cv_rect(89, AM_MKF_Y + AM_MKF_H - 2 - (int32_t)(ph * (AM_MKF_H - 1u) / 127u), 32, 3, RGB(100, 100, 104));
@@ -1020,6 +1077,337 @@ static void am_draw_mk_cells(void)
     kn[7] = am_mk.proto == AM_MK_HUI ? "HUI" : am.dawm == AM_DW_FL ? "FL" : AM_MKD_NAME[am_mk.prof % AM_MKD_N];
     am_mk_knob_names(kn, am.mkjog_ms && am.mkjog ? 2 : -1);
 }
+/* DAW MODE, the meters alone (each frame while they move): only those whose picture changed, 8 x 103 (a strip's) or
+ * 16 x 90 (SELECTED's) each: ~1.1 / 2 ms on the 12 MHz SPI, against ~54 ms for the page */
+static void am_draw_mk_meters(void)
+{
+    uint32_t i;
+    if (AM_MK_GRP(am.mkpage)) {
+        for (i = 0; i < 4u; i++) {
+            uint32_t s = am.mkpage * 4u + i;
+            if (am_mk_meter_key(s, AM_MKS_MH) == am_mkm_drawn[i])
+                continue;
+            cv_begin(8, AM_MKS_MH + 2, T_SURF);
+            am_mk_meter(0, -(AM_MKS_Y0 - 2), s, i);
+            cv_blit((uint32_t)(AM_CARD_X(i) + 37), AM_HEAD_H + 24u + AM_MKS_Y0 - 2u);
+            am_mkm_bars++;
+        }
+    } else if (am.mkpage == AM_MKP_SEL && am_mk_selected() >= 0) {
+        uint32_t s = (uint32_t)am_mk_selected();
+        if (am_mk_meter_key(s, 23u) != am_mkm_drawn[4]) {
+            cv_begin(16, AM_MKF_H + 5, RGB(20, 22, 21));
+            am_mk_sel_meter(0, -(AM_MKF_Y - 3), s);
+            cv_blit(133u, AM_HEAD_H + 24u + AM_MKF_Y - 3u);
+            am_mkm_bars++;
+        }
+    }
+}
+/* ---- DAW MODE's VU METER page (am_personality.c am_vu): analog VU meters on a cream face. The body is 240 x 112 at
+ * AM_VU_Y; 1 CH one face across it, 4 CH a 2 x 2 grid. Moving needles redraw only the box the needle swept (the old
+ * place and the new, their shadow, the pivot), the face under it drawn again in that box alone. */
+#define AM_VU_Y (AM_HEAD_H + 24)
+#define AM_VU_CREAM RGB(236, 224, 192)
+#define AM_VU_INK RGB(28, 24, 20)
+#define AM_VU_RED RGB(200, 30, 24)
+#define AM_VU_SHADOW RGB(196, 184, 152)
+static const int16_t AM_VU_SIN[181] = {                 /* sin of 0 .. 90 degrees in half degrees, x 16384 */
+    0, 143, 286, 429, 572, 715, 857, 1000, 1143, 1285, 1428, 1570,
+    1713, 1855, 1997, 2139, 2280, 2422, 2563, 2704, 2845, 2986, 3126, 3266,
+    3406, 3546, 3686, 3825, 3964, 4102, 4240, 4378, 4516, 4653, 4790, 4927,
+    5063, 5199, 5334, 5469, 5604, 5738, 5872, 6005, 6138, 6270, 6402, 6533,
+    6664, 6794, 6924, 7053, 7182, 7311, 7438, 7565, 7692, 7818, 7943, 8068,
+    8192, 8316, 8438, 8561, 8682, 8803, 8923, 9043, 9162, 9280, 9397, 9514,
+    9630, 9746, 9860, 9974, 10087, 10199, 10311, 10422, 10531, 10641, 10749, 10856,
+    10963, 11069, 11174, 11278, 11381, 11484, 11585, 11686, 11786, 11885, 11982, 12080,
+    12176, 12271, 12365, 12458, 12551, 12642, 12733, 12822, 12911, 12998, 13085, 13170,
+    13255, 13338, 13421, 13502, 13583, 13662, 13741, 13818, 13894, 13970, 14044, 14117,
+    14189, 14260, 14330, 14399, 14466, 14533, 14598, 14663, 14726, 14788, 14849, 14909,
+    14968, 15025, 15082, 15137, 15191, 15244, 15296, 15346, 15396, 15444, 15491, 15537,
+    15582, 15626, 15668, 15709, 15749, 15788, 15826, 15862, 15897, 15931, 15964, 15996,
+    16026, 16055, 16083, 16110, 16135, 16159, 16182, 16204, 16225, 16244, 16262, 16279,
+    16294, 16309, 16322, 16333, 16344, 16353, 16362, 16368, 16374, 16378, 16382, 16383,
+    16384};
+static int32_t am_vu_sin10(int32_t a10)                 /* sin of a10 tenths of a degree (-900..900), x 16384 */
+{
+    int32_t a = a10 < 0 ? -a10 : a10, i, f, v;
+    if (a > 900)
+        a = 900;
+    i = a / 5;
+    f = a % 5;
+    v = i >= 180 ? AM_VU_SIN[180] : AM_VU_SIN[i] + (AM_VU_SIN[i + 1] - AM_VU_SIN[i]) * f / 5;
+    return a10 < 0 ? -v : v;
+}
+static int32_t am_vu_cos10(int32_t a10) { return am_vu_sin10(900 - (a10 < 0 ? -a10 : a10)); }
+typedef struct {
+    int16_t fx, fy, fw, fh;                             /* the face (body coordinates) */
+    int16_t px, py, r, rs;                              /* the pivot, the needle's length, the scale's radius */
+    uint8_t big;                                        /* 1 CH: labels, the large name */
+} am_vu_geo_t;
+static void am_vu_geo(uint32_t i, am_vu_geo_t *g)       /* meter i of the view's: its geometry */
+{
+    if (am_vu_one()) {
+        g->fx = 4; g->fy = 2; g->fw = 232; g->fh = 108;
+        g->px = 120; g->py = 104; g->r = 90; g->rs = 80; g->big = 1;
+    } else {
+        g->fx = (int16_t)(2 + (int32_t)(i & 1u) * 119); g->fy = (int16_t)(1 + (int32_t)(i >> 1) * 56);
+        g->fw = 117; g->fh = 54;
+        g->px = (int16_t)(g->fx + 58); g->py = (int16_t)(g->fy + 50); g->r = 42; g->rs = 36; g->big = 0;
+    }
+}
+static int32_t am_vu_ang(uint32_t pos)                  /* a place on the scale (0..1060000): the needle's angle, 1/10 deg */
+{
+    return -480 + (int32_t)((uint64_t)(pos > 1060000u ? 1060000u : pos) * 960u / 1000000u);
+}
+static int32_t am_vu_ox, am_vu_oy;                      /* the canvas's place in the body */
+static am_vu_geo_t am_vu_clip;                          /* what a mark may touch: the face */
+static void am_vu_pset(int32_t x, int32_t y, uint16_t c)   /* body coordinates, inside the face */
+{
+    if (x < am_vu_clip.fx + 1 || x >= am_vu_clip.fx + am_vu_clip.fw - 1 || y < am_vu_clip.fy + 1 ||
+        y >= am_vu_clip.fy + am_vu_clip.fh - 1)
+        return;
+    cv_pset(x - am_vu_ox, y - am_vu_oy, c);
+}
+static void am_vu_line(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint16_t c)
+{
+    int32_t dx = x1 > x0 ? x1 - x0 : x0 - x1, sx = x0 < x1 ? 1 : -1;
+    int32_t dy = y1 > y0 ? y0 - y1 : y1 - y0, sy = y0 < y1 ? 1 : -1;
+    int32_t err = dx + dy, guard = 600;
+    while (guard--) {
+        int32_t e2 = 2 * err;
+        am_vu_pset(x0, y0, c);
+        if (x0 == x1 && y0 == y1)
+            break;
+        if (e2 >= dy) {
+            err += dy;
+            x0 += sx;
+        }
+        if (e2 <= dx) {
+            err += dx;
+            y0 += sy;
+        }
+    }
+}
+static void am_vu_disc(int32_t cx, int32_t cy, int32_t r, uint16_t c)
+{
+    int32_t x, y;
+    for (y = -r; y <= r; y++)
+        for (x = -r; x <= r; x++)
+            if (x * x + y * y <= r * r + r)
+                am_vu_pset(cx + x, cy + y, c);
+}
+static void am_vu_ray(const am_vu_geo_t *g, int32_t a10, int32_t r0, int32_t r1, int32_t *x0, int32_t *y0,
+                      int32_t *x1, int32_t *y1)       /* the points at radius r0, r1 at angle a10 */
+{
+    int32_t sn = am_vu_sin10(a10), cs = am_vu_cos10(a10);
+    *x0 = g->px + (r0 * sn + 8192) / 16384;
+    *y0 = g->py - (r0 * cs + 8192) / 16384;
+    *x1 = g->px + (r1 * sn + 8192) / 16384;
+    *y1 = g->py - (r1 * cs + 8192) / 16384;
+}
+static void am_vu_name(uint32_t s, char *b)             /* strip s's name (scribble row 0; HUI its 4 characters) */
+{
+    char *p;
+    uint32_t n;
+    if (am_mk.proto == AM_MK_HUI) {
+        memcpy(b, am_mk.hdisp[s % AM_MK_STRIPS], 4);
+        b[4] = 0;
+    } else {
+        memcpy(b, &am_mk.lcd[(s % AM_MK_STRIPS) * 7u], 7);
+        b[7] = 0;
+    }
+    for (p = b; *p == ' '; p++)
+        ;
+    for (n = str_len(p); n && p[n - 1u] == ' '; n--)
+        p[n - 1u] = 0;
+    {                                                   /* (the strip's number first: moved up 2, from its end) */
+        uint32_t k = str_len(p) + 1u, o = (uint32_t)(p - b);
+        while (k--)
+            b[2u + k] = b[o + k];
+    }
+    b[0] = (char)('1' + s % AM_MK_STRIPS);
+    b[1] = ' ';
+    if (!b[2])
+        str_cpy(b + 2, "TRACK", 6);
+}
+/* the face of meter i (strip s) as far as the canvas (body box am_vu_ox, am_vu_oy) shows it; its needle at pos */
+static void am_vu_face(uint32_t i, uint32_t s, uint32_t pos, int pk)
+{
+    static const int8_t MARK[11] = {-20, -10, -7, -5, -3, -2, -1, 0, 1, 2, 3};
+    static const char *const LBL[11] = {"20", "10", "7", "5", "3", "2", "1", "0", "+1", "+2", "+3"};
+    static const uint32_t MPOS[11] = {70796, 223872, 316228, 398107, 501187, 562341, 630957, 707946, 794328,
+                                      891251, 1000000};   /* (10^(dB/20) / 1.4125: am_personality.c AM_VU_LIN) */
+    am_vu_geo_t g;
+    int32_t x0, y0, x1, y1, k, a, nx0, ny0, nx1, ny1;
+    char nm[12];
+    am_vu_geo(i, &g);
+    am_vu_clip = g;
+    cv_rrect(g.fx - am_vu_ox, g.fy - am_vu_oy, g.fw, g.fh, -6, AM_VU_CREAM, T_BG);
+    for (a = 0; a <= 1000000; a += 12500) {             /* the scale's arc: black to 0 VU, then red (thicker) */
+        int32_t b = a + 12500, red = a >= 707946 - 6000;
+        int32_t ax0, ay0, ax1, ay1;
+        am_vu_ray(&g, am_vu_ang((uint32_t)a), g.rs, g.rs, &ax0, &ay0, &x1, &y1);
+        am_vu_ray(&g, am_vu_ang((uint32_t)(b > 1000000 ? 1000000 : b)), g.rs, g.rs, &ax1, &ay1, &x1, &y1);
+        if (a >= 1000000)
+            break;
+        am_vu_line(ax0, ay0, ax1, ay1, red ? AM_VU_RED : AM_VU_INK);
+    }
+    for (a = 707946; a <= 1000000; a += g.big ? 2000 : 4000) {   /* the red zone: a band over 0 VU, filled radially */
+        am_vu_ray(&g, am_vu_ang((uint32_t)a), g.rs, g.rs + (g.big ? 4 : 2), &x0, &y0, &x1, &y1);
+        am_vu_line(x0, y0, x1, y1, AM_VU_RED);
+    }
+    for (k = 0; k < 11; k++) {                          /* the marks, their labels (1 CH) */
+        int32_t ang = am_vu_ang(MPOS[k]), len = g.big ? (MARK[k] % 5 == 0 || MARK[k] > -4 ? 8 : 5) : 4;
+        uint16_t c = MARK[k] > 0 ? AM_VU_RED : AM_VU_INK;
+        if (!g.big && MARK[k] != -20 && MARK[k] != -10 && MARK[k] != -5 && MARK[k] != 0 && MARK[k] != 3)
+            continue;
+        am_vu_ray(&g, ang, g.rs - len, g.rs, &x0, &y0, &x1, &y1);
+        am_vu_line(x0, y0, x1, y1, c);
+        am_vu_line(x0 + 1, y0, x1 + 1, y1, c);
+        if (g.big) {
+            am_vu_ray(&g, ang, g.rs + 12, g.rs + 12, &x0, &y0, &x1, &y1);
+            cv_text_on(x0 - am_vu_ox - text_w(&AF_S, LBL[k]) / 2, y0 - am_vu_oy - AF_S_CAP_H / 2 - AF_S_CAP_Y, &AF_S,
+                       LBL[k], c, AM_VU_CREAM);
+        }
+    }
+    am_vu_name(s, nm);
+    if (g.big) {
+        cv_text_on(g.px - am_vu_ox - text_w(&AF_L, "VU") / 2, g.py - 44 - am_vu_oy - AF_L_CAP_Y, &AF_L, "VU", AM_VU_INK,
+                   AM_VU_CREAM);
+        cv_text_on(g.fx + 8 - am_vu_ox, g.fy + g.fh - 18 - am_vu_oy - AF_M_CAP_Y, &AF_M, nm, AM_VU_INK, AM_VU_CREAM);
+        cv_text_r(g.fx + g.fw - 8 - am_vu_ox, g.fy + g.fh - 16 - am_vu_oy - AF_S_CAP_Y, &AF_S,
+                  am_mkl_on() ? "LIVE METER" : "13 METER STEPS", am_mkl_on() ? RGB(0, 140, 60) : RGB(120, 108, 84),
+                  AM_VU_CREAM);
+        cv_text_r(g.fx + g.fw - 22 - am_vu_ox, g.fy + 7 - am_vu_oy - AF_S_CAP_Y, &AF_S, "PEAK", RGB(120, 108, 84),
+                  AM_VU_CREAM);
+        am_vu_disc(g.fx + g.fw - 13, g.fy + 11, 5, pk ? RGB(255, 40, 30) : RGB(110, 40, 34));
+    } else {
+        cv_text_on(g.fx + 6 - am_vu_ox, g.fy + g.fh - 12 - am_vu_oy - AF_S_CAP_Y, &AF_S, nm, AM_VU_INK, AM_VU_CREAM);
+        cv_text_r(g.fx + g.fw - 6 - am_vu_ox, g.fy + g.fh - 12 - am_vu_oy - AF_S_CAP_Y, &AF_S, "VU", AM_VU_INK,
+                  AM_VU_CREAM);
+        am_vu_disc(g.fx + g.fw - 8, g.fy + 7, 3, pk ? RGB(255, 40, 30) : RGB(110, 40, 34));
+    }
+    a = am_vu_ang(pos);                                 /* the needle: its shadow, then it, then the pivot */
+    am_vu_ray(&g, a, g.big ? 12 : 6, g.r, &nx0, &ny0, &nx1, &ny1);
+    am_vu_line(nx0 + 3, ny0 + 2, nx1 + 3, ny1 + 2, AM_VU_SHADOW);
+    am_vu_line(nx0 + 4, ny0 + 2, nx1 + 4, ny1 + 2, AM_VU_SHADOW);
+    am_vu_line(nx0, ny0, nx1, ny1, AM_VU_INK);
+    if (g.big)
+        am_vu_line(nx0 + 1, ny0, nx1 + 1, ny1, AM_VU_INK);
+    am_vu_disc(g.px, g.py, g.big ? 9 : 5, RGB(40, 34, 28));
+    am_vu_disc(g.px, g.py, g.big ? 4 : 2, RGB(120, 108, 84));
+}
+static uint32_t am_vu_dpos[4], am_vu_dpk[4], am_vu_dstrip[4];   /* what each meter shows now (its needle, its LED) */
+static uint32_t am_vu_px;                                   /* (the tests: pixels sent by the needles' redraws) */
+static uint32_t am_vu_strip_of(uint32_t i) { return am_vu_one() ? am_vu_strip() : am_vu_grp() * 4u + i; }
+static void am_vu_box(const am_vu_geo_t *g, uint32_t pos, int32_t *b)   /* grow box b by a needle at pos */
+{
+    int32_t x0, y0, x1, y1, a = am_vu_ang(pos);
+    am_vu_ray(g, a, 0, g->r, &x0, &y0, &x1, &y1);
+    if (x1 - 2 < b[0]) b[0] = x1 - 2;
+    if (x1 + 6 > b[2]) b[2] = x1 + 6;
+    if (y1 - 2 < b[1]) b[1] = y1 - 2;
+    if (x0 - 10 < b[0]) b[0] = x0 - 10;
+    if (x0 + 10 > b[2]) b[2] = x0 + 10;
+    if (y0 + 4 > b[3]) b[3] = y0 + 4;
+}
+static void am_vu_cal_draw(void)                        /* CALIBRATE */
+{
+    static const char *const T[4] = {"REF LEVEL", "BALLISTICS", "NEEDLE TRIM", "PEAK LED"};
+    char v[4][24];
+    uint32_t k;
+    int32_t t = am_vu_trim();
+    str_cpy(v[0], "", 24);
+    fmt_int(v[0], AM_VU_REF[am_vu_ref_i()]);
+    str_cpy(v[0] + str_len(v[0]), " dBFS = 0 VU", 24 - str_len(v[0]));
+    str_cpy(v[1], AM_VB_NAME[am_vu_bal()], 24);
+    v[2][0] = t < 0 ? '-' : '+';
+    fmt_int(v[2] + 1, (t < 0 ? -t : t) / 2);
+    str_cpy(v[2] + str_len(v[2]), (t & 1) ? ".5 dB" : ".0 dB", 24 - str_len(v[2]));
+    fmt_int(v[3], AM_VU_PK[am_vu_pk_i()]);
+    str_cpy(v[3] + str_len(v[3]), " dBFS", 24 - str_len(v[3]));
+    cv_begin(240, 112, T_BG);
+    cv_text(6, 2 + CAP_IN(M, 16), &AF_M, "VU CALIBRATE", UX_AMBER);
+    cv_text_r(234, 2 + CAP_IN(S, 16), &AF_S, "GLOBE: BACK", T_MID, T_BG);
+    for (k = 0; k < 4u; k++) {
+        int32_t y = 20 + (int32_t)k * 19;
+        char kk[4] = {'K', (char)('1' + k), 0, 0};
+        cv_rrect(4, y, 232, 17, -4, T_SURF, T_BG);
+        cv_text_on(10, y + CAP_IN(S, 17), &AF_S, kk, UX_AMBER, T_SURF);
+        cv_text_on(32, y + CAP_IN(S, 17), &AF_S, T[k], RGB(200, 200, 200), T_SURF);
+        cv_text_r(230, y + CAP_IN(M, 17), &AF_M, v[k], RGB(250, 250, 250), T_SURF);
+    }
+    cv_text(6, 98 + CAP_IN(S, 12), &AF_S, "MCU / HUI SEND 13 METER STEPS (0..12)", T_MID);
+    cv_blit(0, AM_VU_Y);
+}
+/* the VU METER page: all of it (full: also the knobs' names), or the needles and LEDs that changed alone */
+static void am_draw_vu(int full)
+{
+    uint32_t i, n = am_vu_one() ? 1u : 4u;
+    if (am_vu.cal) {
+        if (full) {
+            static const char *const KN[8] = {"REF", "BALLIST", "TRIM", "PEAK", "", "", "", ""};
+            am_vu_cal_draw();
+            am_mk_knob_names(KN, -1);
+        }
+        return;
+    }
+    if (full) {
+        static const char *const KN[8] = {"FADER", "FADER", "FADER", "FADER", "PAN", "PAN", "PAN", "PAN"};
+        static const char *const K1[8] = {"TRK 1", "TRK 2", "TRK 3", "TRK 4", "TRK 5", "TRK 6", "TRK 7", "TRK 8"};
+        cv_begin(240, 112, T_BG);
+        am_vu_ox = am_vu_oy = 0;
+        for (i = 0; i < n; i++) {
+            uint32_t s = am_vu_strip_of(i);
+            am_vu_dpos[i] = am_vu.pos[s];
+            am_vu_dpk[i] = (uint32_t)am_vu_peak(s);
+            am_vu_dstrip[i] = s;
+            am_vu_face(i, s, am_vu_dpos[i], (int)am_vu_dpk[i]);
+        }
+        cv_blit(0, AM_VU_Y);
+        am_mk_knob_names(am_vu_one() ? K1 : KN, am_vu_one() ? (int)am_vu_strip() : -1);
+        return;
+    }
+    for (i = 0; i < n; i++) {
+        uint32_t s = am_vu_strip_of(i), pk = (uint32_t)am_vu_peak(s);
+        am_vu_geo_t g;
+        int32_t b[4];
+        if (s != am_vu_dstrip[i]) {                     /* (another track: all of it) */
+            am_draw_vu(1);
+            return;
+        }
+        if (am_vu.pos[s] == am_vu_dpos[i] && pk == am_vu_dpk[i])
+            continue;
+        am_vu_geo(i, &g);
+        b[0] = b[1] = 10000;
+        b[2] = b[3] = -10000;
+        if (am_vu.pos[s] != am_vu_dpos[i]) {
+            am_vu_box(&g, am_vu_dpos[i], b);
+            am_vu_box(&g, am_vu.pos[s], b);
+        }
+        if (pk != am_vu_dpk[i]) {                       /* (the LED) */
+            int32_t lx = g.big ? g.fx + g.fw - 13 : g.fx + g.fw - 8, ly = g.big ? g.fy + 11 : g.fy + 7, lr = g.big ? 6 : 4;
+            if (lx - lr < b[0]) b[0] = lx - lr;
+            if (lx + lr + 1 > b[2]) b[2] = lx + lr + 1;
+            if (ly - lr < b[1]) b[1] = ly - lr;
+            if (ly + lr + 1 > b[3]) b[3] = ly + lr + 1;
+        }
+        if (b[0] < g.fx + 1) b[0] = g.fx + 1;            /* (inside the face: its rounded edge stays) */
+        if (b[1] < g.fy + 1) b[1] = g.fy + 1;
+        if (b[2] > g.fx + g.fw - 1) b[2] = g.fx + g.fw - 1;
+        if (b[3] > g.fy + g.fh - 1) b[3] = g.fy + g.fh - 1;
+        if (b[2] <= b[0] || b[3] <= b[1])
+            continue;
+        am_vu_dpos[i] = am_vu.pos[s];
+        am_vu_dpk[i] = pk;
+        cv_begin((uint32_t)(b[2] - b[0]), (uint32_t)(b[3] - b[1]), AM_VU_CREAM);
+        am_vu_ox = b[0];
+        am_vu_oy = b[1];
+        am_vu_face(i, s, am_vu_dpos[i], (int)pk);
+        cv_blit((uint32_t)b[0], (uint32_t)(AM_VU_Y + b[1]));
+        am_vu_px += (uint32_t)((b[2] - b[0]) * (b[3] - b[1]));
+    }
+    am_vu_ox = am_vu_oy = 0;
+}
 static void am_draw_daw(void)
 {
     char t[48];
@@ -1036,9 +1424,15 @@ static void am_draw_daw(void)
             cv_text(4, CAP_IN(S, 24), &AF_S, am.msg, UX_AMBER);
         } else {
             str_cpy(t, hui ? "HUI" : "MCU", sizeof t);
-            str_cpy(t + 3, on ? " ON" : " OFF", sizeof t - 3u);
+            str_cpy(t + 3, am_mkl_on() ? "" : on ? " ON" : " OFF", sizeof t - 3u);   /* (LIVE: in ON's place) */
             cv_text(4, CAP_IN(S, 24), &AF_S, t, on ? RGB(40, 230, 80) : T_MID);
             x1 = 4 + text_w(&AF_S, t) + 5;
+            if (am_mkl_on()) {                          /* (the meters from SMK_AbletonPush: Live's own) */
+                x1 -= 2;
+                cv_rrect(x1, 5, text_w(&AF_S, "LIVE") + 6, 14, -4, RGB(0, 170, 255), T_BG);
+                cv_text_on(x1 + 3, 5 + CAP_IN(S, 14), &AF_S, "LIVE", RGB(0, 0, 0), RGB(0, 170, 255));
+                x1 += text_w(&AF_S, "LIVE") + 10;
+            }
             if (am.mkmod) {                             /* (the modifiers armed, for the page's name) */
                 static const char *const MN[4] = {"SHIFT", "OPT", "CTRL", "ALT"};
                 for (j = 0; j < 4u; j++)
@@ -1072,8 +1466,10 @@ static void am_draw_daw(void)
             am_draw_mk_assign();
         if (am.mkpage == AM_MKP_SEL)
             am_draw_mk_sel();
-        if (am.mkpage >= AM_MKP_SHIFT)
+        if (am.mkpage >= AM_MKP_SHIFT && am.mkpage <= AM_MKP_VIEWS)
             am_draw_mk_cells();
+        if (am.mkpage == AM_MKP_VU)
+            am_draw_vu(1);
         am_shown_ok = 0;
         return;
     }
@@ -1456,7 +1852,7 @@ static void am_draw_pads(void)                          /* MIDI CTRL: dim, a pad
                                                          * LEDs (a blinking one blinks) */
             uint32_t k, fn = am_mk_pad_led(am.mkpage, p, &k);
             int lit = am_mk_pad_lit(am.mkpage, p);
-            const uint8_t *c = am.mkpage >= AM_MKP_SEL ? AM_MK_PGC[(am.mkpage - AM_MKP_SEL) & 3u][p]
+            const uint8_t *c = am.mkpage >= AM_MKP_SEL && am.mkpage <= AM_MKP_VIEWS ? AM_MK_PGC[(am.mkpage - AM_MKP_SEL) & 3u][p]
                                : fn ? (const uint8_t *)AM_PAD_RGB[p] : AM_MK_PADC[k];
             if (fn == 1u && !am_mk_has(k))              /* (not in this DAW: dark) */
                 padled_set(p, 0, 0, 0);
@@ -1872,17 +2268,19 @@ typedef struct {
     uint8_t ok, vol, pan, mute, solo, arm, sel;
 } am_mx_t;
 static am_mx_t am_mx_shown[4];
-static uint8_t am_mx_level[4];
+static uint16_t am_mx_level[4];                         /* the left level drawn | the right's << 8 */
 static uint32_t am_mx_drawn, am_mx_bars;                /* (the tests) strips, bars drawn */
-static void am_mx_bar(int32_t x, int32_t y, uint32_t v) /* the level: y = its top on the canvas */
+/* the levels as Push's own mixer shows them: left and right, two bars 3 wide, 1 apart; green to 0 dB (108, the fader's
+ * mark), red over it, 2 dark rows between; Live's values as sent (its meters' own rise and fall) */
+static void am_mx_bar(int32_t x, int32_t y, uint32_t v) /* the left level | the right's << 8: y = its top on the canvas */
 {
-    static const struct { uint8_t to, r, g, b; } Z[3] = {{95, 0, 210, 60}, {116, 250, 210, 0}, {127, 255, 40, 20}};
-    uint32_t i, from = 0;
-    cv_rect(x, y, AM_MX_MW, 130, RGB(4, 6, 5));
-    for (i = 0; i < 3u && v > from; i++) {
-        int32_t a = 130 - (int32_t)from * 130 / 127, b = 130 - (int32_t)(v < Z[i].to ? v : Z[i].to) * 130 / 127;
-        cv_rect(x, y + b, AM_MX_MW, a - b, RGB(Z[i].r, Z[i].g, Z[i].b));
-        from = Z[i].to;
+    uint32_t k;
+    cv_rect(x, y, AM_MX_MW, 130, RGB(15, 15, 15));
+    for (k = 0; k < 2u; k++) {
+        int32_t l = (int32_t)(k ? v >> 8 & 127u : v & 127u) * 130 / 127, z = 108 * 130 / 127, bx = x + (int32_t)k * 4;
+        cv_rect(bx, y + 130 - (l < z ? l : z), 3, l < z ? l : z, RGB(0, 255, 42));
+        if (l > z + 2)
+            cv_rect(bx, y + 130 - l, 3, l - z - 2, RGB(255, 0, 0));
     }
 }
 static void am_mx_pan(int32_t cx, int32_t cy, int32_t v, int ok)      /* the arc from the top, the needle */
@@ -1959,7 +2357,7 @@ static void am_draw_mixer(int all)
             m.solo = abl.v[AM_AC_SOLO + i];
             m.arm = abl.v[AM_AC_ARM + i];
             m.sel = abl.v[AM_AC_TRACK] == (uint32_t)abl.v[AM_AC_BOX] + i;
-            level = abl.v[AM_AC_METER + i];
+            level = abl.v[AM_AC_METER + i] | (uint32_t)(abl.stereo ? abl.mr[i] : abl.v[AM_AC_METER + i]) << 8;
             fmt_int(m.num, (int32_t)abl.v[AM_AC_BOX] + 1 + (int32_t)i);
         }
         am_abl_text(abl.say && abl.say->cc == pan->cc ? pan : am_abl_ctl(i), m.top);
@@ -1973,7 +2371,7 @@ static void am_draw_mixer(int all)
             cv_blit((uint32_t)(AM_CARD_X(i) + AM_MX_MX), (uint32_t)(AM_CARD_Y(0) + AM_MX_Y0 - 130));
             am_mx_bars++;
         }
-        am_mx_level[i] = (uint8_t)level;
+        am_mx_level[i] = (uint16_t)level;
     }
 }
 static void am_draw_abl(int all)
@@ -2203,6 +2601,10 @@ static void am_ui_frame(void)
         }
         if (d & (AM_D_CARDS | AM_D_BODY | AM_D_PADS))
             am_draw_abl((d & AM_D_BODY) != 0);
+        else if ((d & AM_D_METER) && abl.page == AM_ABP_TRACKS && !abl.pset)
+            am_draw_mixer(0);                           /* (the levels alone: the bars that change) */
+        if ((d & AM_D_METER) && !(d & AM_D_HEAD) && am_sm_on())
+            am_draw_sm();                               /* (STRIP: its meter alone) */
         if (d & AM_D_PADS)
             am_draw_pads();
         return;
@@ -2210,6 +2612,10 @@ static void am_ui_frame(void)
     if (AM_VP() == AM_P_MCU) {
         if (d & (AM_D_BODY | AM_D_CARDS | AM_D_FOOT))    /* (its messages: the top line) */
             am_draw_daw();
+        else if ((d & AM_D_METER) && am.mkpage == AM_MKP_VU)
+            am_draw_vu(0);                              /* (VU METER: the needles that moved alone) */
+        else if (d & AM_D_METER)
+            am_draw_mk_meters();                        /* (the meters alone: the bars that change) */
     } else if (AM_VP() == AM_P_DUMB && (am.page == AM_PG_GLOBAL || (am.page == AM_PG_KEYS && am.gcurve))) {
         if (d & AM_D_BODY) {
             lcd_fill(0, AM_HEAD_H, 240, AM_STRIP_Y - AM_HEAD_H, T_BG);

@@ -59,7 +59,20 @@ static struct { uint8_t config, suspended; } usb = {1, 0};
 #define MQ 64u
 static uint32_t mo_w, mo_r;
 static uint32_t sent[4096], nsent;                      /* the USB MIDI packets sent */
-static void midi_out_event(uint32_t p) { if (nsent < 4096) sent[nsent++] = p; }
+static uint32_t mkl_asks, mkl_ask_off;                 /* (LIVE meters) am_mkl_ask's SysEx on ARBI KEYS: counted here,
+                                                         * left out of sent[] (the tests of what goes out stay as they were) */
+static void midi_out_event(uint32_t p)
+{
+    uint32_t c = (p >> 4) & 15u, cin = p & 15u, b0 = (p >> 8) & 255u, b1 = (p >> 16) & 255u, b2 = p >> 24;
+    if (c == 1u && ((cin == 4u && b0 == 0xF0u && b1 == 0x7Du) || (cin == 4u && b0 == 'M' && b1 == 'K' && b2 == 1u)))
+        return;
+    if (c == 1u && cin == 6u && b1 == 0xF7u) {
+        mkl_asks++;
+        mkl_ask_off = b0;
+        return;
+    }
+    if (nsent < 4096) sent[nsent++] = p;
+}
 static void fm1_wdt_feed(void) {}
 static uint8_t wire[64];                                /* (stage 3) the last SysEx sent (PANEL) */
 static uint32_t wire_n, nwire;
@@ -3188,7 +3201,7 @@ int main(int argc, char **argv)
         press(AM_B_KNOB_BANK);
         CHECK(am.mkpage == AM_MKP_TRK_A);
         press(AM_B_KNOB_BANK);                          /* (round to the last) */
-        CHECK(am.mkpage == AM_MKP_VIEWS);
+        CHECK(am.mkpage == AM_MKP_VU);
         press(AM_B_FADER_BANK);
         CHECK(am.mkpage == AM_MKP_TRK_A);
         S(T(46), T(47), T(95), T(91), T(92), T(86),     /* (PATCH: CYCLE, was RTZ = OPTION + REWIND) */
@@ -3437,10 +3450,12 @@ int main(int argc, char **argv)
         CHECK(am_mk.ring[0] == 0x16 && am_mk.ring[1] == 0x2B && am_mk.ring[3] == 0x44);
         mk_in(0xD0, 0x2C, 0x00);
         CHECK(am_mk.vu[2] == 12 && am_mk_vu_shown(2) == 1000);
-        run_ms(300);
+        run_ms(2000);                                   /* as sent until the next (Live: changes alone) */
         CHECK(am_mk_vu_shown(2) == 1000);
-        run_ms(100);
+        run_ms(100);                                    /* none for 2 s: falling (cannot stick) */
         CHECK(am_mk_vu_shown(2) == 940);
+        mk_in(0xD0, 0x24, 0x00);                        /* a lower level: at once, no fall */
+        CHECK(am_mk_vu_shown(2) == 333);
         mk_in(0xD0, 0x0E, 0x00);
         CHECK(am_mk.over == 1);
         mk_in(0xD0, 0x0F, 0x00);
@@ -3505,6 +3520,319 @@ int main(int argc, char **argv)
         am.mkpage = AM_MKP_TRK_A;
         redraw();
         dump("daw_p1_group_a");
+        {                                               /* the meters alone, on the next frame: only the bars that
+                                                         * change; exactly as sent (up and down); the clip mark */
+            static uint16_t was[240 * 240];
+            uint32_t b0, g0 = am_mk.gen;
+            mk_in(0xD0, 0x0C, 0x00);                    /* strip 1: full */
+            CHECK(am_mk.gen == g0);                     /* (a level: no page redraw) */
+            am.dirty = 0;
+            am_pers_poll();
+            CHECK((am.dirty & AM_D_METER) && !(am.dirty & AM_D_BODY));
+            b0 = am_mkm_bars;
+            frame();
+            CHECK(am_mkm_bars == b0 + 1u && (am_mkm_drawn[0] & 255u) == 101u);   /* (strip 2's unchanged: not drawn) */
+            am.dirty = 0;
+            am_pers_poll();
+            CHECK(!(am.dirty & AM_D_METER));            /* (nothing new, nothing falling: no frame) */
+            run_ms(15);
+            mk_in(0xD0, 0x03, 0x00);                    /* down: at once, no hold, no fall */
+            am_pers_poll();
+            frame();
+            CHECK(am_mkm_bars == b0 + 2u && (am_mkm_drawn[0] & 255u) == 25u);
+            run_ms(1900);
+            am.dirty = 0;
+            am_pers_poll();
+            frame();
+            CHECK(am_mkm_bars == b0 + 2u && (am_mkm_drawn[0] & 255u) == 25u);   /* (held as sent: Live sends changes) */
+            memcpy(was, fb, sizeof was);
+            redraw();
+            CHECK(!memcmp(was, fb, sizeof was));
+            mk_in(0xD0, 0x0B, 0x00);
+            frame();
+            am_pers_poll();
+            frame();
+            dump("daw_meters_peak");
+            mk_in(0xD0, 0x0E, 0x00);                    /* the clip mark: drawn with the meters alone */
+            am.dirty = 0;
+            am_pers_poll();
+            frame();
+            CHECK((am_mkm_drawn[0] >> 16) == 1u && am_mk.gen == g0);
+            mk_in(0xD0, 0x0F, 0x00);
+            am_pers_poll();
+            frame();
+            CHECK((am_mkm_drawn[0] >> 16) == 0u);
+            memcpy(was, fb, sizeof was);
+            redraw();
+            CHECK(!memcmp(was, fb, sizeof was));
+            run_ms(5000);                               /* none sent: fallen, no more meter frames */
+            am.dirty = 0;
+            am_pers_poll();
+            CHECK(!am_mk_vu_any() && !(am.dirty & AM_D_METER) && am_mk_vu_shown(0) == 0);
+            mk_in(0xD0, 0x1A, 0x00);                    /* (as before, for the pictures after) */
+            am.mkpage = AM_MKP_SEL;                     /* SELECTED's meter alone too */
+            mk_in(0x90, 0x18, 0x7F);
+            redraw();
+            b0 = am_mkm_bars;
+            mk_in(0xD0, 0x0A, 0x00);
+            am_pers_poll();
+            frame();
+            CHECK(am_mk_selected() == 0 && am_mkm_bars == b0 + 1u && (am_mkm_drawn[4] & 255u) == 19u);
+            memcpy(was, fb, sizeof was);
+            redraw();
+            CHECK(!memcmp(was, fb, sizeof was));
+            mk_in(0x90, 0x18, 0x00);
+            am.mkpage = AM_MKP_TRK_A;
+            redraw();
+            {   /* ===== the VU METER page: the page cycle, the needles (ballistics), the needle-only redraw, OCT- + OCT+,
+                 * the knobs picking 1 CH's track, CALIBRATE (GLOBE) kept with the titles ===== */
+                uint32_t j0, pmax1 = 0, pmax4 = 0, pf, k;
+                am.mkpage = AM_MKP_VIEWS;
+                press(AM_B_FADER_BANK);
+                CHECK(am.mkpage == AM_MKP_VU);
+                press(AM_B_FADER_BANK);
+                CHECK(am.mkpage == AM_MKP_TRK_A);
+                press(AM_B_KNOB_BANK);
+                CHECK(am.mkpage == AM_MKP_VU && !am_vu.cal);
+                memset(&am_tt.x.vuref, 0, 5);
+                am_tt.x.vutrim = 0;
+                CHECK(am_vu_one() && AM_VU_REF[am_vu_ref_i()] == -18 && am_vu_bal() == AM_VB_VU && AM_VU_PK[am_vu_pk_i()] == -2);
+                CHECK(am_vu_place(0) == 707965u && am_vu_place(6) == 1000000u + 27u && am_vu_place(-100) == 0u &&
+                      am_vu_place(40) == 1060000u);   /* (0 VU at 0.708, +3 VU the scale's end) */
+                for (k = 0; k < 8u; k++) {                      /* (silent, none selected) */
+                    mk_in(0xD0, (uint8_t)(k << 4), 0x00);
+                    mk_in(0x90, (uint8_t)(0x18 + k), 0x00);
+                }
+                run_ms(500);
+                redraw();
+                CHECK(am_vu_strip() == 0u && am_vu.pos[0] == 0u);
+                /* step 5 (-20 dBFS) = -2 VU at REF -18: VU ballistics, 63 % in 65 ms, 99 % by 300 ms */
+                mk_in(0xD0, 0x05, 0x00);
+                CHECK(am_vu_target(0) == am_vu_place(-4));
+                for (k = 0; k < 13u; k++) {                     /* (the loop: each few ms) */
+                    fm1_ms += 5;
+                    am_pers_poll();
+                }
+                CHECK(am_vu.pos[0] > am_vu_target(0) * 55u / 100u && am_vu.pos[0] < am_vu_target(0) * 75u / 100u);
+                frame();
+                for (k = 0; k < 15u; k++) {                     /* 300 ms at 60 frames / s: the needle alone redrawn */
+                    am.dirty = 0;
+                    pf = am_vu_px;
+                    for (uint32_t q = 0; q < 4u; q++) {
+                        fm1_ms += 4;
+                        am_pers_poll();
+                    }
+                    CHECK(!(am.dirty & AM_D_BODY));
+                    frame();
+                    if (am_vu_px - pf > pmax1)
+                        pmax1 = am_vu_px - pf;
+                }
+                CHECK(am_vu.pos[0] >= am_vu_target(0) * 99u / 100u);
+                CHECK(pmax1 > 0u && pmax1 < 240u * 112u / 3u);
+                memcpy(was, fb, sizeof was);                    /* the needle redrawn alone = the page drawn whole */
+                redraw();
+                CHECK(!memcmp(was, fb, sizeof was));
+                run_ms(100);
+                am.dirty = 0;                                   /* (at rest: no frames) */
+                am_pers_poll();
+                CHECK(!(am.dirty & AM_D_METER));
+                mk_in(0xD0, 0x0B, 0x00);                        /* -2 dBFS: the PEAK LED (at -2) */
+                fm1_ms += 16;
+                am_pers_poll();
+                CHECK(am_vu_peak(0) && (am_vu.pkon & 1u));
+                for (k = 0; k < 30u; k++) {
+                    fm1_ms += 16;
+                    am_pers_poll();
+                    frame();
+                }
+                dump("daw_vu_1ch");
+                memcpy(was, fb, sizeof was);
+                redraw();
+                CHECK(!memcmp(was, fb, sizeof was));
+                mk_in(0xD0, 0x05, 0x00);                        /* under it: off 300 ms later */
+                run_ms(400);
+                CHECK(!am_vu_peak(0) && !(am_vu.pkon & 1u));
+                /* OCT- tapped alone: BANK < on its release (not its press); OCT+: BANK > */
+                j0 = nsent;
+                ev(AM_EV_BTN, AM_B_OCT_DN, 1);
+                CHECK(mk_bytes(j0, (uint8_t[8]){0}, 8) == 0u);
+                ev(AM_EV_BTN, AM_B_OCT_DN, 0);
+                { static const uint8_t W[] = {0x90, 46, 0x7F, 0x90, 46, 0x00}; CHECK(mk_is(j0, W, sizeof W)); }
+                j0 = nsent;
+                press(AM_B_OCT_UP);
+                { static const uint8_t W[] = {0x90, 47, 0x7F, 0x90, 47, 0x00}; CHECK(mk_is(j0, W, sizeof W)); }
+                CHECK(am_vu_one());
+                /* both together, let go within 1 s: 1 CH -> 4 CH A -> 4 CH B -> 1 CH; no BANK sent */
+                j0 = nsent;
+                ev(AM_EV_BTN, AM_B_OCT_DN, 1);
+                ev(AM_EV_BTN, AM_B_OCT_UP, 1);
+                fm1_ms += 200;
+                ev(AM_EV_BTN, AM_B_OCT_DN, 0);
+                CHECK(am_vu_one());                             /* (the other still held: nothing yet) */
+                ev(AM_EV_BTN, AM_B_OCT_UP, 0);
+                CHECK(!am_vu_one() && am_vu_grp() == 0u && mk_bytes(j0, (uint8_t[8]){0}, 8) == 0u);
+                CHECK(amm.tt_ms != 0u);
+                redraw();
+                dump("daw_vu_4ch");
+                ev(AM_EV_BTN, AM_B_OCT_UP, 1);                  /* (the other order) */
+                ev(AM_EV_BTN, AM_B_OCT_DN, 1);
+                ev(AM_EV_BTN, AM_B_OCT_UP, 0);
+                ev(AM_EV_BTN, AM_B_OCT_DN, 0);
+                CHECK(!am_vu_one() && am_vu_grp() == 1u && am_vu_strip_of(0) == 4u && am_vu_pgrp() == 1u);
+                {   /* 4 CH: the knobs as on TRACKS (K1 strip 5's fader), the grid stays */
+                    uint32_t f4 = am_mk.fader[4];
+                    turn(0, 3, 30);
+                    CHECK(am_mk.fader[4] != f4 && !am_vu_one() && am_vu_strip_of(0) == 4u);
+                    run_ms(400);
+                }
+                mk_in(0xD0, 0x40 | 0x09, 0x00);                 /* 4 CH's needles: their boxes alone */
+                redraw();
+                for (k = 0; k < 20u; k++) {
+                    fm1_ms += 16;
+                    am.dirty = 0;
+                    pf = am_vu_px;
+                    am_pers_poll();
+                    frame();
+                    if (am_vu_px - pf > pmax4)
+                        pmax4 = am_vu_px - pf;
+                }
+                CHECK(pmax4 > 0u && pmax4 < 117u * 54u);
+                memcpy(was, fb, sizeof was);
+                redraw();
+                CHECK(!memcmp(was, fb, sizeof was));
+                j0 = nsent;                                     /* held 1.5 s: not a tap (UBOOT's 5 s: am_main's), nothing */
+                ev(AM_EV_BTN, AM_B_OCT_DN, 1);
+                ev(AM_EV_BTN, AM_B_OCT_UP, 1);
+                fm1_ms += 1500;
+                ev(AM_EV_BTN, AM_B_OCT_UP, 0);
+                ev(AM_EV_BTN, AM_B_OCT_DN, 0);
+                CHECK(!am_vu_one() && am_vu_grp() == 1u && mk_bytes(j0, (uint8_t[8]){0}, 8) == 0u);
+                ev(AM_EV_BTN, AM_B_OCT_DN, 1);
+                ev(AM_EV_BTN, AM_B_OCT_UP, 1);
+                ev(AM_EV_BTN, AM_B_OCT_DN, 0);
+                ev(AM_EV_BTN, AM_B_OCT_UP, 0);
+                CHECK(am_vu_one());
+                /* 1 CH: K3 turned: strip 3 shown (its V-Pot sent); a track selected after: that one */
+                j0 = nsent;
+                turn(2, 1, 30);
+                CHECK(am_vu_strip() == 2u && mk_bytes(j0, (uint8_t[8]){0}, 8) == 3u);
+                { uint8_t b3[3]; mk_bytes(j0, b3, 3); CHECK(b3[0] == 0xB0 && b3[1] == 0x12); }
+                redraw();
+                dump("daw_vu_1ch_k3");
+                mk_in(0x90, 0x18 + 5, 0x7F);                    /* (strip 6's SELECT LED) */
+                CHECK(am_vu_strip() == 5u && am_vu_pgrp() == 1u);
+                mk_in(0x90, 0x18 + 5, 0x00);
+                CHECK(am_vu_strip() == 0u);
+                /* LEFT / RIGHT: the track selected (the meter follows it) */
+                j0 = nsent;
+                press(AM_B_RIGHT);
+                CHECK(mk_bytes(j0, (uint8_t[8]){0}, 8) >= 6u);
+                /* GLOBE tapped: CALIBRATE; K1-K4; GLOBE again: back. Kept with the titles */
+                press(AM_B_GLOBE);
+                CHECK(am_vu.cal == 1u);
+                redraw();
+                turn(0, -1, 30);
+                turn(1, 1, 30);
+                turn(2, 1, 30);
+                turn(3, -1, 30);
+                CHECK(AM_VU_REF[am_vu_ref_i()] == -20 && am_vu_bal() == AM_VB_FAST && am_vu_trim() == 1 &&
+                      AM_VU_PK[am_vu_pk_i()] == -4);
+                redraw();
+                dump("daw_vu_cal");
+                press(AM_B_GLOBE);
+                CHECK(am_vu.cal == 0u);
+                ev(AM_EV_BTN, AM_B_GLOBE, 1);                   /* (held, then let go: a tap too) */
+                CHECK(am_btn_held(AM_B_GLOBE));
+                ev(AM_EV_BTN, AM_B_GLOBE, 0);
+                CHECK(am_vu.cal == 1u);
+                press(AM_B_GLOBE);
+                CHECK(am_vu.cal == 0u);
+                run_ms(1200);                                   /* (saved with the titles) */
+                CHECK(amm.tt_ms == 0u);
+                memset(&am_tt.x.vuref, 0, 5);
+                am_tt.x.vutrim = 0;
+                am_titles_load();
+                CHECK(AM_VU_REF[am_vu_ref_i()] == -20 && am_vu_bal() == AM_VB_FAST && am_vu_trim() == 1 &&
+                      AM_VU_PK[am_vu_pk_i()] == -4 && am_vu_one());
+                mk_in(0xD0, 0x00, 0x00);                        /* FAST: 15 ms */
+                fm1_ms += 16;
+                am_pers_poll();
+                CHECK(am_vu.pos[0] == 0u);
+                am_tt.x.vubal = AM_VB_PEAK;                     /* PEAK: at once */
+                mk_in(0xD0, 0x07, 0x00);
+                fm1_ms += 1;
+                am_pers_poll();
+                CHECK(am_vu.pos[0] == am_vu_target(0) && am_vu.pos[0] > 0u);
+                printf("VU COST: 1 CH max %u px/frame, 4 CH max %u px/frame\n", pmax1, pmax4);
+                {   /* LIVE meters: SMK_AbletonPush's levels for the MCU bank (ch 11 / 12 CC 0-7 on ARBI KEYS), asked for each
+                     * second (SysEx), the bank's first track from a selected strip; none for 1 s: the DAW's 13 steps */
+                    uint8_t q[3];
+                    uint32_t a0 = mkl_asks;
+#define KEYS_IN(a_, b_, c_) do { q[0] = (a_); q[1] = (b_); q[2] = (c_); am_pers_rx_cable(q, AM_CBL_KEYS); } while (0)
+                    am_tt.x.vubal = AM_VB_PEAK;
+                    run_ms(2100);
+                    CHECK(mkl_asks - a0 >= 2u && mkl_ask_off == (uint32_t)am_mkl.off && !am_mkl_on());
+                    mk_in(0xD0, 0x05, 0x00);                    /* (the DAW's: -20 dBFS) */
+                    KEYS_IN(0xBA, 0, 108);                      /* Live: 0 dB left, -6 dB right */
+                    KEYS_IN(0xBB, 0, 89);
+                    CHECK(am_mkl_on() && am_mk_vu_shown(0) == 1000u && am_mkl_db10(0) == 0);
+                    KEYS_IN(0xBA, 0, 89);
+                    CHECK(am_mkl_db10(0) == -60 && am_mk_vu_shown(0) == 750u);   /* (-6 dB: step 9 of 12) */
+                    am.dirty = 0;
+                    fm1_ms += 5;
+                    am_pers_poll();
+                    CHECK(am.dirty & AM_D_BODY);                /* (LIVE shown) */
+                    CHECK(am_vu_target(0) == am_vu_place((-60 - AM_VU_REF[am_vu_ref_i()] * 10 - 2) / 5 + am_vu_trim()));
+                    CHECK(am_vu.pos[0] == am_vu_target(0));     /* (PEAK: at once) */
+                    KEYS_IN(0xBA, 0, 90);                       /* (finer than the 13 steps: -5.7 dB) */
+                    KEYS_IN(0xBB, 0, 0);
+                    fm1_ms += 5;
+                    am_pers_poll();
+                    CHECK(am_mkl_db10(0) == -56 && am_vu.pos[0] == am_vu_target(0));
+                    KEYS_IN(0xBA, 0, 43);                       /* (-20.5 dB and -19.6 dB: two places, one MCU step) */
+                    fm1_ms += 5;
+                    am_pers_poll();
+                    pf = am_vu.pos[0];
+                    KEYS_IN(0xBA, 0, 46);
+                    fm1_ms += 5;
+                    am_pers_poll();
+                    CHECK(pf > 0u && am_vu.pos[0] > pf && am_vu.pos[0] < 1000000u);
+                    KEYS_IN(0xBA, 0, 90);
+                    fm1_ms += 5;
+                    am_pers_poll();
+                    redraw();
+                    dump("daw_vu_live");
+                    am.mkpage = AM_MKP_TRK_A;                   /* the bars too */
+                    redraw();
+                    dump("daw_live_bars");
+                    am.mkpage = AM_MKP_VU;
+                    /* the bank's first track: a strip selected (strip 3) and the script's selected track (10): 7, 150 ms on */
+                    mk_in(0x90, 0x18 + 3, 0x7F);
+                    KEYS_IN(0xB8, 102, 10);
+                    fm1_ms += 50;
+                    am_pers_poll();
+                    CHECK(am_mkl.off != 7);
+                    run_ms(200);
+                    CHECK(am_mkl.off == 7 && mkl_ask_off == 7u);
+                    mk_in(0x90, 0x18 + 3, 0x00);
+                    press(AM_B_OCT_UP);                         /* BANK >: 8 on */
+                    run_ms(20);
+                    CHECK(am_mkl.off == 15 && mkl_ask_off == 15u);
+                    press(AM_B_OCT_DN);
+                    press(AM_B_OCT_DN);                         /* (not under 0) */
+                    run_ms(20);
+                    CHECK(am_mkl.off == 0);
+                    run_ms(1100);                               /* none for 1 s: the DAW's 13 steps again */
+                    CHECK(!am_mkl_on() && am_mk_vu_shown(0) == 5u * 1000u / 12u);
+#undef KEYS_IN
+                    am_mkl.sel = -1;
+                }
+                memset(&am_tt.x.vuref, 0, 6);                   /* (the defaults again for what follows) */
+                am_vu.kstrip = 0;
+                am.mkpage = AM_MKP_TRK_A;
+                redraw();
+            }
+        }
         am.mkpage = AM_MKP_TRK_B;
         redraw();
         dump("daw_p2_group_b");
@@ -6747,6 +7075,38 @@ int main(int argc, char **argv)
                 frame();
                 CHECK(strcmp(am_mx_shown[0].top, "0dB") && am_mx_shown[0].top[str_len(am_mx_shown[0].top) - 1] == 'L');
             }
+            {                                           /* the levels: up at once, down smoothly between Live's (10 / s);
+                                                         * the peak line held 1 s; drawn alone each frame */
+                static uint16_t was[240 * 240];
+                uint32_t b0;
+                am.dirty = 0;
+                ABL_IN(76, 120);                        /* as Live sends it, up or down: its bar alone, next frame */
+                CHECK((am.dirty & AM_D_METER) && !(am.dirty & AM_D_CARDS));
+                b0 = am_mx_bars;
+                frame();
+                CHECK(am_mx_bars == b0 + 1u && am_mx_level[0] == (120u | 120u << 8));   /* (no right side yet: the left) */
+                ABL_IN(76, 20);
+                frame();
+                CHECK(am_mx_bars == b0 + 2u && am_mx_level[0] == (20u | 20u << 8));
+                fb3[0] = 0xB9; fb3[1] = 76; fb3[2] = 90;    /* the right side (channel 10): its own bar */
+                am_pers_rx_cable(fb3, AM_CBL_KEYS);
+                CHECK(abl.stereo && abl.mr[0] == 90u && (am.dirty & AM_D_METER));
+                frame();
+                CHECK(am_mx_bars > b0 + 2u && am_mx_level[0] == (20u | 90u << 8));   /* (the others: their right sides now apart) */
+                fb3[0] = 0xB9; fb3[1] = 77; fb3[2] = 127;   /* over 0 dB: red above the gap */
+                am_pers_rx_cable(fb3, AM_CBL_KEYS);
+                ABL_IN(77, 112);
+                am.dirty = 0;
+                run_ms(1000);
+                ABL_IN(110, 1);
+                CHECK(!(am.dirty & AM_D_METER));        /* (nothing new: nothing drawn) */
+                ABL_IN(76, 110);
+                frame();
+                memcpy(was, fb, sizeof was);
+                redraw();
+                CHECK(!memcmp(was, fb, sizeof was));
+                dump("push_3_mixer_peaks");
+            }
             CHECK(padled_rgb[0] == (255u << 16 | 120u << 8) && padled_rgb[1] == (44u << 16 | 22u << 8) && padled_rgb[10] == (130u << 8 | 255u));
             nsent = 0;
             ev(AM_EV_PAD, 15, 100); ev(AM_EV_PAD, 15, 0);
@@ -6780,6 +7140,30 @@ int main(int argc, char **argv)
                 memcpy(was, fb, sizeof was);
                 redraw();
                 CHECK(abl.page == (i + 1u) % 5u && !memcmp(was, fb, sizeof was));
+                if (abl.page == AM_ABP_SEL) {           /* (v8) STRIP: the selected track's meter in the header, alone */
+                    uint32_t b0 = am_sm_bars;
+                    CHECK(am_sm_w > 100);
+                    am.dirty = 0;
+                    ABL_IN(AM_AC_SMETER, 100);
+                    CHECK((am.dirty & AM_D_METER) && !(am.dirty & (AM_D_CARDS | AM_D_HEAD)));
+                    frame();
+                    CHECK(am_sm_bars == b0 + 1u && am_sm_level == 100u);
+                    fb3[0] = 0xB9; fb3[1] = AM_AC_SMETER; fb3[2] = 120;   /* the right side, over 0 dB */
+                    am_pers_rx_cable(fb3, AM_CBL_KEYS);
+                    CHECK(abl.smr == 120u && (am.dirty & AM_D_METER));
+                    frame();
+                    CHECK(am_sm_bars == b0 + 2u && am_sm_level == (100u | 120u << 8));
+                    am.dirty = 0;
+                    fb3[0] = 0xB9; fb3[1] = AM_AC_SMETER; fb3[2] = 120;   /* (the same again: nothing) */
+                    am_pers_rx_cable(fb3, AM_CBL_KEYS);
+                    ABL_IN(AM_AC_SMETER, 100);
+                    CHECK(!(am.dirty & AM_D_METER));
+                    memcpy(was, fb, sizeof was);
+                    redraw();
+                    CHECK(!memcmp(was, fb, sizeof was));
+                } else {
+                    CHECK(am_sm_w == 0);                /* (the other pages: no such meter) */
+                }
                 if (i < 4u) dump(F[i]);
             }
         }

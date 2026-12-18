@@ -50,6 +50,25 @@ class Track(object):
         self.clip_slots, self.mute, self.solo, self.arm, self.can_be_armed = [], False, False, False, True
         self.has_audio_output, self.output_meter_left = True, 0.0
         self.output_meter_right = self.output_meter_level = 0.0
+        self.meter_listeners = {}
+
+    def _listen(meter):
+        def add(self, f):
+            self.meter_listeners.setdefault(meter, []).append(f)
+
+        def remove(self, f):
+            self.meter_listeners[meter].remove(f)
+
+        def has(self, f):
+            return f in self.meter_listeners.get(meter, [])
+        return add, remove, has
+    add_output_meter_left_listener, remove_output_meter_left_listener, output_meter_left_has_listener = _listen('output_meter_left')
+    add_output_meter_right_listener, remove_output_meter_right_listener, output_meter_right_has_listener = _listen('output_meter_right')
+    add_output_meter_level_listener, remove_output_meter_level_listener, output_meter_level_has_listener = _listen('output_meter_level')
+
+    def fire(self, meter='output_meter_left'):
+        for f in list(self.meter_listeners.get(meter, [])):
+            f()
 
 
 class SongView(object):
@@ -125,6 +144,9 @@ class ControlSurface(object):
     def _send_midi(self, message):
         self.out.append(tuple(message))
 
+    def disconnect(self):
+        pass
+
     def update_display(self):
         pass
 
@@ -192,7 +214,7 @@ class C(object):
 
 
 s = SMK_AbletonPush(C())
-check('v6' in s.logs[-1], 'the ready line names v6')
+check('v9' in s.logs[-1], 'the ready line names v9')
 s.out = []
 s.receive_midi((0xB8, 110, 127))                         # HELLO: everything
 t = texts(s.out)
@@ -413,6 +435,96 @@ s.receive_midi((0xB8, 9, 64 + 1)); s.receive_midi((0xB8, 9, 64 + 1))
 check(MODE.value == 3.0, 'AI KNOB: a choice stops at its last')
 check(not [l for l in s.logs if 'Error' in l], 'no failure logged (AI KNOB): %r' % s.logs)
 SONG.view.selected_parameter = None
+
+# the meters, fast: Live's meter listeners on the box's tracks; changes alone, 40 / s at most per track
+s.update_display()
+track = s._meter_tracks[0] if s._meter_tracks else None
+check(track is not None and track.output_meter_left_has_listener(s._meter_bound[0][2]), 'meters: listened to')
+
+
+class Clock(object):
+    t = 1000.0
+
+    def time(self):
+        return self.t
+
+
+clock, real_time = Clock(), script.time
+script.time = clock
+s.out = []
+for ms in range(1000):                                   # Live: the level moving each ms for 1 s
+    clock.t = 1000.0 + ms / 1000.0
+    track.output_meter_left = (ms % 50) / 50.0
+    track.fire()
+sent = [m for m in s.out if m[1] == 76 and m[0] == 0xB8]
+check(36 <= len(sent) <= 41, 'meters: %d / s sent from the listener (40 at most)' % len(sent))
+s.out = []
+clock.t += 1.0
+track.output_meter_left, track.output_meter_right = 0.5, 0.25   # left and right apart: channels 9 and 10
+track.fire()
+check((0xB8, 76, 64) in s.out and (0xB9, 76, 32) in s.out, 'meters: left ch 9, right ch 10: %r' % s.out)
+s.out = []
+clock.t += 1.0
+track.output_meter_left = track.output_meter_right = 0.0
+track.fire()
+check([m for m in s.out if m[1] == 76] == [(0xB8, 76, 0), (0xB9, 76, 0)], 'meters: silence at once: %r' % s.out)
+s.out = []
+track.fire()
+clock.t += 1.0
+track.fire()
+check(not [m for m in s.out if m[1] == 76], 'meters: unchanged: nothing sent')
+# STRIP's meter (v8): the selected track's levels on CC 108, left channel 9, right channel 10; it follows the selection
+sel = SONG.view.selected_track
+check(len(s._meter_tracks) == 5 and s._meter_tracks[4] is sel, 'STRIP meter: the selected track listened to')
+s.out = []
+clock.t += 1.0
+sel.output_meter_left, sel.output_meter_right = 1.0, 0.5
+sel.fire()
+check((0xB8, 108, 127) in s.out and (0xB9, 108, 64) in s.out, 'STRIP meter: CC 108 left / right: %r' % s.out)
+other = SONG.master_track                               # (the master selected: its meter too)
+SONG.view.selected_track = other
+s.update_display()
+check(s._meter_tracks[4] is other and not sel.output_meter_right_has_listener(
+      [f for t, m, f in s._meter_bound if t is other][0]), 'STRIP meter: follows the selected track')
+s.out = []
+clock.t += 1.0
+other.output_meter_left, other.output_meter_right = 0.25, 0.25
+other.fire()
+other.fire('output_meter_right')
+check((0xB8, 108, 32) in s.out and (0xB9, 108, 32) in s.out, 'STRIP meter: the new track sent: %r' % s.out)
+SONG.view.selected_track = sel
+s.update_display()
+# MCU LIVE meters (v9): the SMK in MCU / HUI mode asks (SysEx, each second) for its Mackie bank's levels: the bank's 8
+# tracks on channels 11 / 12 CC 0-7 while asked for; its selected track told again when the asking starts
+s.out = []
+clock.t += 10.0
+s.receive_midi(script.MCU_ASK + (0, 0xF7))
+check(len(s._meter_tracks) == 13 and s._meter_tracks[5] is sel and s._meter_tracks[6] is None,
+      'MCU meters: the bank tracks listened to: %r' % s._meter_tracks)
+check((0xB8, 102, 0) in s.out, 'MCU meters: the selected track told again: %r' % s.out)
+check((0xBA, 1, 0) in s.out and (0xBB, 7, 0) in s.out, 'MCU meters: no track there: silent: %r' % s.out)
+s.out = []
+clock.t += 1.0
+sel.output_meter_left, sel.output_meter_right = 0.75, 0.25
+sel.fire()
+check((0xBA, 0, 95) in s.out and (0xBB, 0, 32) in s.out, 'MCU meters: strip 1 left / right: %r' % s.out)
+s.out = []
+clock.t += 1.0
+s.receive_midi(script.MCU_ASK + (1, 0xF7))                 # (the bank moved: the first track is 2nd: none here)
+check(s._meter_tracks[5] is None, 'MCU meters: the bank follows the ask')
+clock.t += 4.0                                           # (not asked for 3 s: none)
+s.update_display()
+check(len(s._meter_tracks) == 5, 'MCU meters: not asked: stopped')
+s.out = []
+sel.output_meter_left = 0.1
+sel.fire()
+check(not [m for m in s.out if m[0] in (0xBA, 0xBB)], 'MCU meters: nothing sent when not asked')
+script.time = real_time
+bound = list(s._meter_bound)
+s.disconnect()
+check(not any(t.output_meter_left_has_listener(f) or t.output_meter_right_has_listener(f) for t, m, f in bound),
+      'meters: no listener left after disconnect')
+check(not [l for l in s.logs if 'Error' in l], 'no failure logged (meters): %r' % s.logs)
 
 print('script: %s' % ('ALL PASS' if not failed else '%d FAILED' % failed))
 sys.exit(1 if failed else 0)

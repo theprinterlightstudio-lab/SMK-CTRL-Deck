@@ -668,6 +668,10 @@ typedef struct {
     uint16_t blo, bmid, bhi, mrest, mmax;               /* the raw readings (0..1023): bend low, centre, high; mod at rest,
                                                          * at full */
     uint8_t ped[16][AM_XT_PPAD];                        /* each PATCH page's sustain pedal (an am_ppad_t) */
+    uint8_t vuref, vubal, vupk, vuview, vugrp;          /* DAW MODE's VU METER page (0: the defaults; am_ui.c am_vu_*): 0 VU's
+                                                         * dBFS (1 + AM_VU_REF index), BALLISTICS (AM_VB_*), the PEAK LED's
+                                                         * dBFS (1 + index), 1 CH / 4 CH, 4 CH's group (A / B) */
+    int8_t vutrim;                                      /* .. NEEDLE TRIM, half dB (-6..6) */
 } am_xt_t;
 typedef struct {
     char fx[AM_TT_FX][AM_TT_N];                         /* slot = page * 8 + knob */

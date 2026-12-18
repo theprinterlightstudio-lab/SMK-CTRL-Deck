@@ -26,7 +26,9 @@ enum { AM_MK_MCU, AM_MK_HUI, AM_MK_N };
 #define AM_MK_START_MS 100u
 #define AM_MK_HUI_LOST_MS 3000u
 #define AM_MK_TRAFFIC_MS 5000u                          /* MCU without a handshake (Cubase ...): traffic = online */
-#define AM_MK_VU_HOLD_MS 300u
+#define AM_MK_VU_HOLD_MS 2000u                          /* a level shown as sent until the next; none for 2 s: falling (a DAW
+                                                         * that stopped sending; Live's sends only changes, 10 / s) */
+#define AM_MK_SIDE_MS 300u                              /* HUI: a quieter right side replaces the left's after this */
 static const uint8_t AM_MK_IDS[4] = {0x10, 0x11, 0x14, 0x15};
 static const uint8_t AM_MK_SERIAL[7] = {'A', 'R', 'B', 'I', 'S', 'M', 'K'};
 
@@ -47,6 +49,7 @@ typedef struct {
     uint16_t fknown;                                    /* the host has sent the fader (bit per strip) */
     uint8_t vu[AM_MK_STRIPS + 2u];                      /* the meter step 0..12; [8] [9] MASTER L R (D1: some DAWs) */
     uint32_t vu_ms[AM_MK_STRIPS + 2u];
+    uint32_t vgen;                                      /* meter changes seen (the meters alone redrawn) */
     uint8_t prof;                                       /* MCU: whose button codes (AM_MKD_*) */
     uint8_t shift_dn;                                   /* the host holds SHIFT down */
     uint8_t over;                                       /* MCU overload bits */
@@ -263,10 +266,13 @@ static int am_mk_shifted(uint32_t f)                    /* f is a button pressed
         return AM_MK_FN[f % AM_MKF_N].zone != 0xFFu && (AM_MK_FN[f % AM_MKF_N].port & AM_MK_SH);
     return n != 0xFFu && (n & AM_MK_SH);
 }
+static void am_mkl_bank(int32_t d);
 static void am_mk_fn(uint32_t f, uint32_t on)
 {
     static uint8_t sh;                                  /* (the SHIFT pressed here; one held already is left alone) */
     f %= AM_MKF_N;
+    if (on)                                             /* (LIVE meters: the bank's tracks counted) */
+        am_mkl_bank(f == AM_MKF_BANK_L ? -8 : f == AM_MKF_BANK_R ? 8 : f == AM_MKF_CH_L ? -1 : f == AM_MKF_CH_R ? 1 : 0);
     if (on && am_mk_shifted(f) && !am_mk.shift_dn) {
         am_mk_fn1(AM_MKF_SHIFT, 1);
         sh = 1;
@@ -443,25 +449,106 @@ static int am_mk_online(void)
         return am_mk.hui_on;
     return am_mk.confirmed || (am_mk.rx_ms && fm1_ms - (am_mk.rx_ms & ~1u) <= AM_MK_TRAFFIC_MS);
 }
-/* the meter 0..1000 as SMB's MeterBank shows it: the level held 300 ms, then falling 0.0006 of full scale a ms */
-static uint32_t am_mk_vu_shown(uint32_t s)
+/* the meter 0..1000: the level as the DAW sent it, at once; none for 2 s, then falling 0.0006 of full scale a ms (SMB's
+ * MeterBank's rate) so that it cannot stick */
+static uint32_t am_mk_fall(uint32_t l, uint32_t since, uint32_t hold)
 {
-    uint32_t l, dt;
-    s %= AM_MK_STRIPS + 2u;
-    l = am_mk.vu[s] * 1000u / 12u;
-    if (!l || !am_mk.vu_ms[s])
+    uint32_t dt;
+    if (!l || !since)
         return 0;
-    dt = fm1_ms - (am_mk.vu_ms[s] & ~1u);
-    if (dt <= AM_MK_VU_HOLD_MS)
+    dt = fm1_ms - (since & ~1u);
+    if (dt <= hold)
         return l;
-    dt = (dt - AM_MK_VU_HOLD_MS) * 6u / 10u;
+    dt = (dt - hold) * 6u / 10u;
     return dt >= l ? 0 : l - dt;
 }
-static int am_mk_vu_any(void)
+/* LIVE meters: SMK_AbletonPush (v9) running in Live next to its Mackie script sends the levels of the MCU bank's 8
+ * tracks from Live's meter listeners (~40 / s, left and right: channel 11 / 12 CC 0-7, Live's scale 0..127, 0 dB at 108)
+ * while the SMK asks for them (am_mkl_ask, each second). Which tracks the bank shows:
+ * counted from BANK / CHANNEL pressed here, set right whenever a strip is selected (the script's selected track - the
+ * strip). None for AM_MKL_MS: the DAW's own 13 steps again */
+#define AM_MKL_MS 1000u
+static struct {
+    uint8_t l[AM_MK_STRIPS], r[AM_MK_STRIPS];
+    uint32_t ms;                                        /* a level came at (| 1); 0 none */
+    int16_t sel;                                        /* the script's selected track (visible + returns), -1 not known */
+    int16_t off, cand;                                  /* the bank's first track; a correction seen (for 150 ms) */
+    uint32_t cand_ms, req_ms;
+    int16_t req_off;                                    /* the first track last asked for (-1 none) */
+} am_mkl = {{0}, {0}, 0, -1, 0, -1, 0, 0, -1};
+static int am_mkl_on(void) { return am_mkl.ms && fm1_ms - (am_mkl.ms & ~1u) < AM_MKL_MS; }
+static int32_t am_mkl_db10(uint32_t s)                  /* strip s's LIVE level, tenths of a dB (Live's scale: 6 dB / 19);
+                                                         * -1000: silent */
+{
+    uint32_t v = am_mkl.l[s % AM_MK_STRIPS] > am_mkl.r[s % AM_MK_STRIPS] ? am_mkl.l[s % AM_MK_STRIPS] : am_mkl.r[s % AM_MK_STRIPS];
+    return v ? ((int32_t)v - 108) * 60 / 19 : -1000;
+}
+static uint32_t am_mkl_shown(uint32_t s)                /* .. on the MCU meters' scale (0..1000: the 12 steps' dB, between) */
+{
+    static const int16_t DB10[13] = {-700, -600, -500, -400, -300, -200, -140, -100, -80, -60, -40, -20, 0};
+    int32_t d = am_mkl_db10(s);
+    uint32_t i;
+    if (d <= DB10[0])
+        return 0;
+    if (d >= 0)
+        return 1000;
+    for (i = 0; i < 12u && d >= DB10[i + 1]; i++)
+        ;
+    return (uint32_t)(((int32_t)i * 1000 + (d - DB10[i]) * 1000 / (DB10[i + 1] - DB10[i])) / 12);
+}
+static uint32_t am_mk_vu_shown(uint32_t s)
+{
+    s %= AM_MK_STRIPS + 2u;
+    if (s < AM_MK_STRIPS && am_mkl_on())
+        return am_mkl_shown(s);
+    return am_mk_fall(am_mk.vu[s] * 1000u / 12u, am_mk.vu_ms[s], AM_MK_VU_HOLD_MS);
+}
+static int am_mkl_rx(const uint8_t *p)                  /* a message from SMK_AbletonPush on ARBI KEYS: 1 taken */
+{
+    uint32_t st = p[0], cc = p[1] & 127u, v = p[2] & 127u;
+    if ((st == 0xBAu || st == 0xBBu) && cc < AM_MK_STRIPS) {   /* (ch 11 left, ch 12 right) */
+        uint8_t *a = st == 0xBAu ? am_mkl.l : am_mkl.r;
+        if (!am_mkl_on())
+            am_mk.gen++;                                /* (LIVE shown: the page again) */
+        am_mkl.ms = fm1_ms | 1u;
+        if (a[cc] != v) {
+            a[cc] = (uint8_t)v;
+            am_mk.vgen++;
+        }
+        return 1;
+    }
+    if (st == 0xB8u && cc == 102u) {                    /* (the script's selected track) */
+        am_mkl.sel = (int16_t)v;
+        return 0;                                       /* (as before for the rest: FEEDBACK) */
+    }
+    return 0;
+}
+/* the ask (ARBI KEYS): F0 7D 'S' 'M' 'K' 01 <the bank's first track> F7. SysEx: Live gives it to the script alone, no
+ * track records it (a CC would land in a MIDI clip where no script takes it) */
+static void am_mkl_ask(uint32_t off)
+{
+    static const uint32_t K = (uint32_t)AM_CBL_KEYS << 4;
+    am_usb_put(4u | K | 0xF0u << 8 | 0x7Du << 16 | (uint32_t)'S' << 24);
+    am_usb_put(4u | K | (uint32_t)'M' << 8 | (uint32_t)'K' << 16 | 0x01u << 24);
+    am_usb_put(6u | K | (off & 127u) << 8 | 0xF7u << 16);
+}
+static void am_mkl_bank(int32_t d)                      /* BANK / CHANNEL pressed here: the bank moved (as far as known) */
+{
+    int32_t o = am_mkl.off + d;
+    am_mkl.off = (int16_t)(o < 0 ? 0 : o > 127 ? 127 : o);
+}
+static void am_mk_vu_set(uint32_t s, uint32_t v)        /* a level in (0..12): shown on the next frame */
+{
+    am_mk.vu[s] = (uint8_t)v;
+    am_mk.vu_ms[s] = fm1_ms | 1u;
+    am_mk.vgen++;
+}
+static int am_mk_vu_any(void)                           /* a meter falling (none sent for 2 s) */
 {
     uint32_t s;
     for (s = 0; s < AM_MK_STRIPS + 2u; s++)
-        if (am_mk.vu[s] && am_mk_vu_shown(s))
+        if (am_mk.vu[s] && am_mk.vu_ms[s] && fm1_ms - (am_mk.vu_ms[s] & ~1u) > AM_MK_VU_HOLD_MS &&
+            am_mk_vu_shown(s))
             return 1;
     return 0;
 }
@@ -639,10 +726,10 @@ static void am_mk_rx_short(const uint8_t *p)
                 return;
             }
         } else if (p[0] == 0xA0u && d1 <= 7u && (d2 >> 4) <= 1u && (d2 & 15u) <= 12u) {
-            if (!(d2 >> 4) || (d2 & 15u) >= am_mk.vu[d1] || fm1_ms - (am_mk.vu_ms[d1] & ~1u) > AM_MK_VU_HOLD_MS) {
-                am_mk.vu[d1] = (uint8_t)(d2 & 15u);     /* (one bar per strip: left, or a louder right) */
-                am_mk.vu_ms[d1] = fm1_ms | 1u;
-            }
+            if (!(d2 >> 4) || (d2 & 15u) >= am_mk.vu[d1] || fm1_ms - (am_mk.vu_ms[d1] & ~1u) > AM_MK_SIDE_MS)
+                am_mk_vu_set(d1, d2 & 15u);             /* (one bar per strip: left, or a louder right) */
+            am_mk.rx_ms = fm1_ms | 1u;                  /* (a meter: the meters alone redrawn, not gen) */
+            return;
         } else {
             return;
         }
@@ -658,15 +745,15 @@ static void am_mk_rx_short(const uint8_t *p)
     } else if (p[0] == 0xD1u) {                         /* MASTER's meter, where the DAW sends it: L / R << 4 | step */
         if ((d1 >> 4) > 1u || (d1 & 15u) > 12u)
             return;
-        am_mk.vu[AM_MK_STRIPS + (d1 >> 4)] = (uint8_t)(d1 & 15u);
-        am_mk.vu_ms[AM_MK_STRIPS + (d1 >> 4)] = fm1_ms | 1u;
+        am_mk_vu_set(AM_MK_STRIPS + (d1 >> 4), d1 & 15u);
+        am_mk.rx_ms = fm1_ms | 1u;
+        return;
     } else if (p[0] == 0xD0u) {                         /* a meter: strip << 4 | step */
         uint32_t s = d1 >> 4, v = d1 & 15u;
         if (s >= AM_MK_STRIPS)
             return;
         if (v <= 12u) {
-            am_mk.vu[s] = (uint8_t)v;
-            am_mk.vu_ms[s] = fm1_ms | 1u;
+            am_mk_vu_set(s, v);
         } else if (v == 0x0Eu) {
             am_mk.over |= (uint8_t)(1u << s);
         } else if (v == 0x0Fu) {
@@ -674,6 +761,9 @@ static void am_mk_rx_short(const uint8_t *p)
         } else {
             return;
         }
+        am_mk.vgen++;
+        am_mk.rx_ms = fm1_ms | 1u;
+        return;
     } else if (st == 0xB0u) {
         if (d1 >= 0x30u && d1 <= 0x37u) {
             am_mk.ring[d1 - 0x30u] = (uint8_t)d2;

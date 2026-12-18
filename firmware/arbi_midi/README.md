@@ -444,7 +444,9 @@ of it. On GROUP A / B passing it is enough, and a grey arrow shows where a waiti
   Connection Reply (02) gets the Confirm (03) and Go Online (0F). Id 05 is HUI's, not answered.
 - **HUI ping**: `90 00 00` or `80 00 xx` -> `90 00 7F`. No ping for 3 s: offline, the LEDs cleared.
 - **Feedback**: LEDs on the pads and on the SMK's button LEDs (PLAY, REC, STOP, ...), V-Pot rings, the DAW's fader
-  positions, meters (held 300 ms, then falling like SFX MIDI Bridge's MeterBank), overload, the scribble strips (MCU
+  positions, meters (exactly as the DAW sends them, up or down, drawn on the next frame (15 ms): only the bars that
+  change, ~1 ms a strip's against ~54 ms for the page; none sent for 2 s: falling, so that none sticks; Live's
+  MackieControl sends a level only when it changes, 10 / s), overload, the scribble strips (MCU
   2 x 7 characters, HUI 4), timecode (dots or 2/4/6 separators) and the 2-character assignment, the HUI time.
 - All bytes follow SFX MIDI Bridge (`docs/arbi-midi/smb-handshake-feedback.md`); test section 32 replays them and
   every mapping above, MCU and HUI.
@@ -740,7 +742,30 @@ it is held does nothing; a key already sounding before the button ends as usual.
   first 8 parameters, B its next 8 (Live's banks: B is bank 2, 4, ..; racks MACROS 9-16; plug-ins PARAMS 9-16; a
   device with 8: B empty, "--", learnable). Top right "PARAM A" / "PARAM B"; the bank's name a moment. More than 16:
   the device's pad (9-16) again, the next pair (A); after the last, the first. CC 65 (SMK -> Live): 1 A, 127 B; CC 103
-  back: the bank, from 1. SEQ REC held + OCT- / OCT+: LEARN's clear, as before. The keys and wheels play as in DAW MODE.
+  back: the bank, from 1. SEQ REC held + OCT- / OCT+: LEARN's clear, as before.
+  **MIXER's level meters:** exactly as Live's, no smoothing, left and right as Push's own display shows them (two
+  bars, green to 0 dB, red over it): the script sends them from Live's meter listeners as they change (40 / s at most
+  per track; script v7; CC 76-79 the left on channel 9, the right on channel 10), the SMK draws those bars alone on
+  the next frame (~1.2 ms). **STRIP's meter** (script v8): the selected track's left and right in the header, the same
+  look, from CC 108 (left channel 9, right channel 10), drawn alone. The keys and wheels play as in DAW MODE.
+- **DAW MODE's VU METER page** (MCU, HUI; the last page: KNOB BANK from TRACKS 1-4, FADER BANK from VIEWS): analog
+  VU meters, a cream face (-20..+3 VU, red over 0), the needle with its shadow and pivot, a PEAK LED. **1 CH**: one
+  meter, the track's number and name; K1-K8 turn strips 1-8's V-Pots and the meter shows the knob's track (a track
+  selected after: that one; < > select, the meter follows). **4 CH GROUP A / B**: a 2 x 2 grid, K1-K4 the faders, K5-K8
+  pan, as TRACKS. The pads and faders as TRACKS (the group shown, 1 CH: its track's). **OCT- / OCT+** alone: BANK < >
+  (sent on release); **both tapped together** (let go within 1 s): 1 CH -> 4 CH A -> 4 CH B -> 1 CH, no BANK; held
+  longer: nothing (5 s: UBOOT, as everywhere, untouched). **GLOBE tapped: CALIBRATE** (GLOBE again: back): K1 REF LEVEL
+  (-24..-12 dBFS = 0 VU, default -18), K2 BALLISTICS (VU 300 ms, FAST 15 ms, PEAK), K3 NEEDLE TRIM (+-3 dB in 0.5),
+  K4 PEAK LED (-12..0 dBFS, default -2); kept with the titles (am_store.c am_xt_t, 0 = the defaults: no version bump).
+  MCU / HUI send 13 meter steps (0..12: -60, -50, -40, -30, -20, -14, -10, -8, -6, -4, -2, 0 dBFS), so the needle
+  glides between those; it moves only where it swept (1 CH ~3 000 px a frame, 4 CH ~1 800 a meter).
+- **LIVE meters in MCU / HUI** (script v9): with SMK_AbletonPush running in Live next to its Mackie script, the SMK asks
+  it each second (SysEx F0 7D 'S' 'M' 'K' 01 <bank's first track> F7 on ARBI KEYS: no track records it) and the script
+  sends the bank's 8 tracks' levels from Live's meter listeners (left channel 11, right channel 12, CC 0-7, 40 / s at
+  most, Live's scale). The strip meters, SELECTED and the VU METER page show those (to the dB, not 13 steps), with a
+  blue **LIVE** mark in the top line ("LIVE METER" on the VU face); none for 1 s: the DAW's own meters again. Which
+  tracks the bank shows: counted from BANK / CHANNEL pressed on the SMK, and set right whenever a strip is selected (the
+  script's selected track minus that strip, held 150 ms); visible tracks then returns, as Live's Mackie script counts.
 - **SMK SCREEN** (the Deck's window, live): `FIRMWARE_SCREEN_INTEGRATION.md`.
 
 ### The Deck's FX PAGES tab
