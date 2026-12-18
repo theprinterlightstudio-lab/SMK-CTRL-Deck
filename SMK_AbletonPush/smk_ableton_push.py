@@ -70,7 +70,9 @@ CC_TRACK_PREV = 60
 CC_TRACK_NEXT = 61
 CC_DEVICE_PREV = 62
 CC_DEVICE_NEXT = 63
-CC_DEVICE_BANK = 65
+CC_DEVICE_BANK = 65     # PARAM's OCT- / OCT+: 1 half A, 127 half B of the pair of banks shown (A: banks 1, 3, 5..; B:
+                        # 2, 4, 6..; a B past the device's last bank: empty, "--", learnable)
+CC_BANK_INDEX = 103     # to the SMK: the bank shown, from 1 (odd: "PARAM A", even: "PARAM B")
 CC_TAP_TEMPO = 66
 CC_BEAT = 67            # while Live plays: the place in the beat, 0-127
 CC_DEVICE_INDEX = 68    # the selected device, from 1 (0: none), and how many
@@ -175,7 +177,7 @@ class SMK_AbletonPush(ControlSurface):
         self._learned = self._load_learned()
         self._ai_at = 0.0
         self._show_box()
-        self.log_message('SMK_AbletonPush ready (v5: PARAM pads, names, values, PEDAL SETUP, best-of banks, LEARN, AI KNOB): channel 9, use ARBI MIDI (Port 2)')
+        self.log_message('SMK_AbletonPush ready (v6: PARAM pads, names, values, PEDAL SETUP, best-of banks, OCT banks, LEARN, AI KNOB): channel 9, use ARBI MIDI (Port 2)')
 
     # ---- Live's callbacks
 
@@ -290,7 +292,8 @@ class SMK_AbletonPush(ControlSurface):
             return
         device = devices[index]
         if self.song().view.selected_track.view.selected_device == device:
-            self._device_bank += 1
+            self._bank()
+            self._next_pair()
         self.song().view.select_device(device)
         try:
             self.song().appointed_device = device
@@ -339,6 +342,23 @@ class SMK_AbletonPush(ControlSurface):
             slot = song.view.highlighted_clip_slot
             if slot is not None:
                 slot.fire()
+
+    def _step_bank(self, value):
+        """PARAM's OCT- (1): half A of the pair shown; OCT+ (127): half B; others (from before): the next pair."""
+        self._bank()
+        pair = self._device_bank - self._device_bank % 2
+        if value == 1:
+            self._device_bank = pair
+        elif value == 127:
+            self._device_bank = pair + 1
+        else:
+            self._next_pair()
+
+    def _next_pair(self):
+        """The device's pad again: the next pair of banks, its A (after the last: the first)."""
+        count = len(self._bank_cache[0]) if self._bank_cache else 1
+        pair = self._device_bank - self._device_bank % 2 + 2
+        self._device_bank = pair if pair < count else 0
 
     def _ai_knob(self, steps):
         """The AI KNOB: the control clicked last in Live turned (as css_sideshowfx's AI Knob, but by steps: no jump)."""
@@ -421,7 +441,9 @@ class SMK_AbletonPush(ControlSurface):
                 return banks, names
         parameters = list(device.parameters)[1:]
         banks = [parameters[at:at + 8] for at in range(0, len(parameters), 8)] or [[]]
-        return banks, [''] * len(banks)
+        word = 'MACROS' if kind in RACKS else 'PARAMS'
+        return banks, ['%s %d-%d' % (word, at * 8 + 1, at * 8 + len(bank)) if len(banks) > 1 else ''
+                       for at, bank in enumerate(banks)]
 
     def _bank(self):
         """The selected device, its bank's 8 (None: none), the bank's name."""
@@ -435,9 +457,12 @@ class SMK_AbletonPush(ControlSurface):
         if self._bank_cache is None:                     # (looked up by name once per device, not every tick)
             self._bank_cache = self._banks(device)
         banks, names = self._bank_cache
-        if self._device_bank >= len(banks):
+        if self._device_bank >= len(banks) + self._device_bank % 2:   # (a B past the last bank: empty, else bank 1)
             self._device_bank = 0
-        parameters = list(banks[self._device_bank]) + [None] * 8
+        if self._device_bank < len(banks):
+            parameters, bank_name = list(banks[self._device_bank]) + [None] * 8, names[self._device_bank]
+        else:
+            parameters, bank_name = [None] * 8, ''
         learned = self._learned_for(device).get('banks', {}).get(str(self._device_bank), {})
         for slot in range(8):
             parameter = self._find(device, learned.get(str(slot)))
@@ -446,7 +471,7 @@ class SMK_AbletonPush(ControlSurface):
         parameters = parameters[:8]
         while parameters and parameters[-1] is None:
             parameters.pop()
-        return device, parameters, names[self._device_bank]
+        return device, parameters, bank_name
 
     def _device_parameters(self):
         """The selected device's 8 parameters in the bank, learned ones over Live's (None: a gap)."""
@@ -569,6 +594,9 @@ class SMK_AbletonPush(ControlSurface):
                 self._pick_device(value - 1)
         elif cc == CC_LEARN:
             self._on_learn(value)
+        elif cc == CC_DEVICE_BANK:
+            if value:
+                self._step_bank(value)
         elif cc == CC_SONG:
             if value:
                 self._song_action((value - 1) % 32, 'tap' if value < 33 else 'down' if value < 65 else 'up')
@@ -692,8 +720,6 @@ class SMK_AbletonPush(ControlSurface):
             self._toggle_track(self._toggle_solo, cc - CC_SOLO)
         elif cc in (CC_DEVICE_PREV, CC_DEVICE_NEXT):
             self._select_device(-1 if cc == CC_DEVICE_PREV else 1)
-        elif cc == CC_DEVICE_BANK:
-            self._device_bank += 1
         elif cc == CC_DEVICE_ON:
             switch = self._device_on()
             if switch is not None and switch.is_enabled:
@@ -818,6 +844,7 @@ class SMK_AbletonPush(ControlSurface):
         self._send_cc(CC_DEVICE_ON, 127 if switch is not None and switch.value > switch.min else 0)
         self._send_cc(CC_HOT_SWAP, 127 if Live.Application.get_application().view.browse_mode else 0)
         device, parameters, bank_name = self._bank()
+        self._send_cc(CC_BANK_INDEX, self._device_bank + 1 if device is not None else 0)
         self._send_cc(CC_PARAM_COUNT, len(parameters))
         for index, parameter in enumerate(parameters):
             if parameter is not None:

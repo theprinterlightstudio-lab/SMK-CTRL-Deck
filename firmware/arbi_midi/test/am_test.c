@@ -7194,6 +7194,44 @@ int main(int argc, char **argv)
                 CHECK(nsent >= 1 && ABL_IS(0, 62u, 127u));
                 abl = live2;
             }
+            {                                           /* PARAM: OCT- / OCT+ halves A / B (the keys' octave elsewhere) */
+                int8_t oc;
+                abl = live2;
+                ABL_IN(110, 1);
+                abl.page = AM_ABP_DEVICE;
+                am.dirty |= AM_D_ALL;
+                oc = am.oct;
+                nsent = 0;
+                press(AM_B_OCT_UP);
+                press(AM_B_OCT_DN);
+                CHECK(nsent == 2 && ABL_IS(0, 65u, 127u) && ABL_IS(1, 65u, 1u) && am.oct == oc);
+                ABL_IN(103, 2);
+                am_pers_title(t, sizeof t);
+                CHECK(!strcmp(t, "PARAM B"));
+                ABL_IN(103, 3);
+                am_pers_title(t, sizeof t);
+                CHECK(!strcmp(t, "PARAM A"));
+                frame();
+                dump("push_4_param_a");
+                ev(AM_EV_BTN, AM_B_OCT_DN, 1);          /* (both: the UBOOT combo, no bank) */
+                nsent = 0;
+                ev(AM_EV_BTN, AM_B_OCT_UP, 1);
+                ev(AM_EV_BTN, AM_B_OCT_UP, 0);
+                ev(AM_EV_BTN, AM_B_OCT_DN, 0);
+                CHECK(nsent == 0);
+                ev(AM_EV_BTN, AM_B_SEQ_REC, 1);         /* SEQ REC held: OCT+ LEARN's clear all, no bank */
+                nsent = 0;
+                press(AM_B_OCT_UP);
+                CHECK(nsent == 2 && ABL_IS(0, 39u, 127u) && ABL_IS(1, 39u, 64u));
+                ev(AM_EV_BTN, AM_B_SEQ_REC, 0);
+                abl.page = AM_ABP_CLIPS;                /* the other pages: the keys' octave */
+                nsent = 0;
+                press(AM_B_OCT_UP);
+                CHECK(nsent == 0 && am.oct == oc + 1);
+                press(AM_B_OCT_DN);
+                CHECK(am.oct == oc);
+                abl = live2;
+            }
 #undef ABL_TEXT
         }
         {                                               /* GLOBE tapped: PEDAL SETUP; the pedal's action, TAP / MOMENTARY;

@@ -29,6 +29,9 @@
  *   PARAM's pad 3 (its Mouse Mode): K1-K6 Mouse Mode's, K7 the scroll wheel (up / down; no left / right here), K8 the
  *              AI KNOB: turns the control last clicked in Live, any (CC 9: 64 + the turn; the script answers its name, text
  *              22, its value, text 23)
+ *   OCT- OCT+  PARAM: its half A / B, the pair of banks' first / second 8 parameters (CC 65: 1 / 127); "PARAM A" /
+ *              "PARAM B" top right (CC 103: the bank, from 1; odd A, even B), the bank's name a moment. The device's pad
+ *              (9-16) again: the next pair, A (after the last: the first). The other pages: the keys' octave
  *   SEQ REC    PARAM: held (0.4 s, or a knob / pad meanwhile): LEARN. Click a control of the device in Live (its name in
  *              the header), then turn K1-K8 or press pad 4-6: it is that knob's / pad's (the script keeps it per device
  *              type and bank). OCT- held + a knob / pad: that one back to Live's own; OCT+: all of the device's back. Let
@@ -45,6 +48,7 @@ enum {
     AM_AC_MPAN, AM_AC_TOGGLE = 26, AM_AC_NTOGGLE = 29, AM_AC_DSCENE = 30, AM_AC_DBOX, AM_AC_DTRACK, AM_AC_DTEMPO,
     AM_AC_AI = 9, AM_AC_LMASK = 18, AM_AC_LMASK2 = 19,
     AM_AC_TSLOT = 34, AM_AC_TCHAR, AM_AC_TEND, AM_AC_SONG, AM_AC_SONGST, AM_AC_LEARN, AM_AC_PAD = 40,
+    AM_AC_PBANK = 103,
     AM_AC_DEVON = 56, AM_AC_HOTSWAP, AM_AC_DEVPICK, AM_AC_TRKPREV = 60,
     AM_AC_TRKNEXT, AM_AC_DEVPREV, AM_AC_DEVNEXT, AM_AC_DEVBANK = 65, AM_AC_TAP, AM_AC_BEAT, AM_AC_DEV, AM_AC_NDEV,
     AM_AC_REW = 71, AM_AC_FWD, AM_AC_STOP,
@@ -628,6 +632,10 @@ static int am_abl_event(const am_ev_t *e)
                 abl.page = (uint8_t)((abl.page + (e->id == AM_B_FADER_BANK ? 1u : AM_ABP_N - 1u)) % AM_ABP_N);
                 am.dirty |= AM_D_ALL;
             }
+        } else if ((e->id == AM_B_OCT_DN || e->id == AM_B_OCT_UP) && abl.page == AM_ABP_DEVICE) {
+            int up = e->id == AM_B_OCT_UP;              /* PARAM: the previous / next 8 parameters */
+            if (on && !am_btn_held(up ? AM_B_OCT_DN : AM_B_OCT_UP))
+                am_abl_cc(AM_AC_DEVBANK, up ? 127u : 1u);
         } else if (e->id == AM_B_OCT_DN || e->id == AM_B_OCT_UP) {      /* the keys' octave, as MIDI CTRL's */
             int up = e->id == AM_B_OCT_UP;
             int32_t o = am.oct + (up ? 1 : -1);
@@ -715,7 +723,7 @@ static void am_abl_rx(const uint8_t *p)
             am.dirty |= AM_D_CARDS;
         return;
     }
-    am.dirty |= AM_D_CARDS | AM_D_PADS | (cc == AM_AC_DEV || cc == AM_AC_NDEV ? AM_D_HEAD : 0u);
+    am.dirty |= AM_D_CARDS | AM_D_PADS | (cc == AM_AC_DEV || cc == AM_AC_NDEV || cc == AM_AC_PBANK ? AM_D_HEAD : 0u);
 }
 static void am_abl_title(char *b, uint32_t n)
 {
@@ -732,6 +740,8 @@ static void am_abl_title(char *b, uint32_t n)
         return;
     }
     str_cpy(b, abl.page == AM_ABP_CLIPS && abl.drums ? "PUSH DRUMS" : AM_ABP_NAME[abl.page % AM_ABP_N], n);
+    if (abl.page == AM_ABP_DEVICE && abl.v[AM_AC_PBANK] && str_len(b) + 2u < n)   /* "PARAM A" / "PARAM B" */
+        str_cpy(b + str_len(b), abl.v[AM_AC_PBANK] & 1u ? " A" : " B", 3);
 }
 /* the header's left side on PARAM: the device's name (else ABLETON PUSH); 1 = given */
 static int am_abl_head(char *b, uint32_t n)

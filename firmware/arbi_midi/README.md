@@ -735,7 +735,12 @@ it is held does nothing; a key already sounding before the button ends as usual.
   it turns the control clicked last in Live, any (a device's, the mixer's, a plug-in's), 1/127 of its range a step (a
   choice: one item), so it never jumps. Its card: AI KNOB and the control's name; turned: the name over its value.
   CC 9 (SMK -> Live): 64 + the turn; texts 22 (the name) and 23 (the value) back. Live tells a script the control
-  clicked, not the one under the pointer: click it once (as with css_sideshowfx's). The keys and wheels play as in DAW MODE.
+  clicked, not the one under the pointer: click it once (as with css_sideshowfx's).
+  **PARAM's halves A / B: OCT- PARAM A, OCT+ PARAM B** (the keys' octave on the other pages): A the pair of banks'
+  first 8 parameters, B its next 8 (Live's banks: B is bank 2, 4, ..; racks MACROS 9-16; plug-ins PARAMS 9-16; a
+  device with 8: B empty, "--", learnable). Top right "PARAM A" / "PARAM B"; the bank's name a moment. More than 16:
+  the device's pad (9-16) again, the next pair (A); after the last, the first. CC 65 (SMK -> Live): 1 A, 127 B; CC 103
+  back: the bank, from 1. SEQ REC held + OCT- / OCT+: LEARN's clear, as before. The keys and wheels play as in DAW MODE.
 - **SMK SCREEN** (the Deck's window, live): `FIRMWARE_SCREEN_INTEGRATION.md`.
 
 ### The Deck's FX PAGES tab

@@ -192,7 +192,7 @@ class C(object):
 
 
 s = SMK_AbletonPush(C())
-check('v5' in s.logs[-1], 'the ready line names v5')
+check('v6' in s.logs[-1], 'the ready line names v6')
 s.out = []
 s.receive_midi((0xB8, 110, 127))                         # HELLO: everything
 t = texts(s.out)
@@ -301,15 +301,33 @@ check(t.get(21) == 'Best of' and [t.get(k) for k in range(1, 9)] ==
       'Compressor: Best of first: %r' % t)
 s.receive_midi((0xB8, 65, 127)); s.receive_midi((0xB8, 65, 0))
 t, out = state()
-check(t.get(21) == 'Compression' and t.get(1) == 'Threshold' and t.get(8) == 'Output Gain', 'bank 2: %r' % t)
+check(t.get(21) == 'Compression' and t.get(1) == 'Threshold' and t.get(8) == 'Output Gain' and (0xB8, 103, 2) in out,
+      'OCT+: half B, bank 2: %r' % t)
 s.receive_midi((0xB8, 65, 127)); s.receive_midi((0xB8, 65, 0))
 t, out = state()
+check(t.get(21) == 'Compression' and (0xB8, 103, 2) in out, 'OCT+ again: still B')
+s.receive_midi((0xB8, 65, 1)); s.receive_midi((0xB8, 65, 0))
+t, out = state()
+check(t.get(21) == 'Best of' and (0xB8, 103, 1) in out, 'OCT-: half A, bank 1: %r' % t)
+s.receive_midi((0xB8, 58, 3)); s.receive_midi((0xB8, 58, 0))   # its pad again: the next pair, its A (bank 3)
+t, out = state()
 check(t.get(21) == 'Sidechain' and t.get(1) == 'Makeup' and t.get(2) == '' and t.get(3) == 'Lookahead' and
-      (0xB8, 90, 3) in out, 'bank 3, its gap: %r' % t)
+      (0xB8, 90, 3) in out and (0xB8, 103, 3) in out, 'the next pair: bank 3, its gap: %r' % t)
+s.receive_midi((0xB8, 65, 127))                          # B past the last bank: empty ("--" on the SMK)
+t, out = state()
+check(t.get(1) == '' and t.get(8) == '' and t.get(21) == '' and (0xB8, 90, 0) in out and (0xB8, 103, 4) in out,
+      'B past the last: empty: %r' % t)
+s.receive_midi((0xB8, 58, 3)); s.receive_midi((0xB8, 58, 0))   # the next pair after the last: the first
+t, out = state()
+check(t.get(21) == 'Best of' and (0xB8, 103, 1) in out, 'after the last pair: the first: %r' % t)
 s.receive_midi((0xB8, 11, 100))                          # (the gap's knob: nothing, no failure)
 TRACK.view.selected_device = PLUG
 t, out = state()
-check(t.get(21) == '' and t.get(1) == 'P1' and t.get(8) == 'P8', 'a plug-in: its order, no bank name: %r' % t)
+check(t.get(21) == 'PARAMS 1-8' and t.get(1) == 'P1' and t.get(8) == 'P8', 'a plug-in: its order: %r' % t)
+s.receive_midi((0xB8, 65, 127))
+t, out = state()
+check(t.get(21) == 'PARAMS 9-11' and t.get(1) == 'P9' and t.get(3) == 'P11' and t.get(4) == '', 'its B: %r' % t)
+s.receive_midi((0xB8, 65, 1))
 
 TRACK.view.selected_device = COMP                        # LEARN
 t, out = state()
