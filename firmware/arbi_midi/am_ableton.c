@@ -4,7 +4,8 @@
  * output ARBI MIDI (Port 2) = the USB cable AM_CBL_KEYS. Everything is a CC on channel 9 (0xB8), the same number both
  * ways (the script's CC_* constants): the control to Live, its state back (abl.v).
  *
- *   KNOB BANK  the page: 1 CLIPS (the pads big), 2 KNOBS (the same controls, the knobs big), 3 TRACKS, 4 DEVICE, 5 SELECT
+ *   KNOB BANK  the previous page, FADER BANK the next (round): 1 PUSH (the pads big), 2 PUSH KNOBS (the same controls,
+ *              the knobs big), 3 MIXER, 4 PARAM, 5 STRIP; the page's name top right
  *   K1-K8      1, 2: PAN 1-4, the active rows, the track box, the track, the tempo; 3: VOL 1-4, PAN 1-4; 4: PARAM 1-8;
  *              5: the selected track's VOL PAN SEND A SEND B, MASTER, MASTER PAN, the track, the tempo
  *   F1-F4      VOL 1-4 of the track box (every page)
@@ -12,9 +13,12 @@
  *   pads       every page: 1-4 / 9-12 the clips of the active rows, 5 / 13 launch those scenes, 6 ARM, 7 STOP ALL, 8 / 16
  *              the active rows up / down (at the box's edge the box moves), 14 PLAY, 15 REC
  *              page 3: 1-4 MUTE, 9-12 SOLO of the box's tracks; 16: 1-4 become ARM, 8: MUTE again
+ *              page 4 (PARAM): 1 the device on / off (yellow), 2 HOT SWAP (orange; tapped: on / off, held: while held),
+ *              4 (blue) held: Mouse Mode's knobs and screen while held (blinking green), let go: back; 7 / 8 the previous /
+ *              next device; 9-16 devices 1-8 (the one picked again: its next 8 parameters); 3, 5, 6 nothing
  *   PATCH      the pads play notes (MIDI CTRL's: 36.. the bottom row, 44.. the top, its channel and curve) for drums and
- *              samples, on ARBI MIDI (Port 1: the port Live's tracks listen to); again: the clips. Not on page 3
- *   < >        the track; GLOBE held, page 4: the previous / next device, into racks; PARA rewind, FX forward, SEQ stop, SEQ PLAY, SEQ REC; FADER BANK the device's next 8 parameters,
+ *              samples, on ARBI MIDI (Port 1: the port Live's tracks listen to); again: the clips. Not on pages 3, 4
+ *   < >        the track; GLOBE held, page 4: the previous / next device, into racks; PARA rewind, FX forward, SEQ stop, SEQ PLAY, SEQ REC;
  *              BT tap tempo, lit on the beat while Live plays
  *   pedal      play / stop
  *   GLOBE + PARA  MIDI CTRL's Mouse Mode (am_mouse.c), its settings, knobs and pads; the faders, the transport and the
@@ -25,20 +29,24 @@
 #define AM_ABL_SHOW_MS 1000u                            /* page 1: a value in its knob's cell after a move */
 enum {
     AM_AC_VOL = 1, AM_AC_PAN = 5, AM_AC_PARAM = 10, AM_AC_SVOL = 20, AM_AC_SPAN, AM_AC_SENDA, AM_AC_SENDB, AM_AC_MASTER,
-    AM_AC_MPAN, AM_AC_DSCENE = 30, AM_AC_DBOX, AM_AC_DTRACK, AM_AC_DTEMPO, AM_AC_PAD = 40, AM_AC_TRKPREV = 60,
+    AM_AC_MPAN, AM_AC_DSCENE = 30, AM_AC_DBOX, AM_AC_DTRACK, AM_AC_DTEMPO, AM_AC_PAD = 40,
+    AM_AC_DEVON = 56, AM_AC_HOTSWAP, AM_AC_DEVPICK, AM_AC_TRKPREV = 60,
     AM_AC_TRKNEXT, AM_AC_DEVPREV, AM_AC_DEVNEXT, AM_AC_DEVBANK = 65, AM_AC_TAP, AM_AC_BEAT, AM_AC_DEV, AM_AC_NDEV,
     AM_AC_REW = 71, AM_AC_FWD, AM_AC_STOP,
     AM_AC_PLAY, AM_AC_REC, AM_AC_METER = 76, AM_AC_DB = 80, AM_AC_ARM = 86, AM_AC_NPARAM = 90, AM_AC_NTRACK, AM_AC_NSEND, AM_AC_ACTIVE, AM_AC_CTL, AM_AC_TRACK = 102,
     AM_AC_SCENE = 104, AM_AC_BOX, AM_AC_BPM_HI, AM_AC_BPM_LO, AM_AC_HELLO = 110,
     AM_AC_MUTE = 112, AM_AC_SOLO = 116
 };
-/* from the script: AM_AC_PAD + row * 4 + track the box's 16 clips; AM_AC_ACTIVE the first active row (0..2); AM_AC_CTL + n
+/* AM_AC_DEVON: pressed 127 (the device on / off), back 127 on / 0 off; AM_AC_HOTSWAP: 127 on, 1 off, back 127 / 0;
+ * AM_AC_DEVPICK: 1..8 the device (0: let go). From the script: AM_AC_PAD + row * 4 + track the box's 16 clips; AM_AC_ACTIVE the first active row (0..2); AM_AC_CTL + n
  * the control pads 5-8, 13-16. Their states: */
 enum { AM_AS_OFF = 0, AM_AS_READY = 50, AM_AS_QUEUED = 100, AM_AS_REC = 110, AM_AS_ON = 127 };
 enum { AM_AK_NUM, AM_AK_VOL, AM_AK_PAN, AM_AK_REL };
 typedef struct { uint8_t cc, kind; char name[8]; } am_abl_ctl_t;
 enum { AM_ABP_CLIPS, AM_ABP_KNOBS, AM_ABP_TRACKS, AM_ABP_DEVICE, AM_ABP_SEL, AM_ABP_N };
-static const char *const AM_ABP_NAME[AM_ABP_N] = {"CLIPS", "KNOBS", "TRACKS", "DEVICE", "SELECT"};
+static const char *const AM_ABP_NAME[AM_ABP_N] = {"PUSH", "PUSH KNOBS", "MIXER", "PARAM", "STRIP"};
+#define AM_ABL_SWAP_MS 500u                             /* PARAM's pad 2 held this long: HOT SWAP while held */
+enum { AM_APP_ON = 0, AM_APP_SWAP = 1, AM_APP_MOUSE = 3, AM_APP_PREV = 6, AM_APP_NEXT = 7 };  /* PARAM's pads */
 static const am_abl_ctl_t AM_ABL_KNOB[4][8] = {
     {{5, AM_AK_PAN, "PAN"}, {6, AM_AK_PAN, "PAN"}, {7, AM_AK_PAN, "PAN"}, {8, AM_AK_PAN, "PAN"},
      {AM_AC_DSCENE, AM_AK_REL, "SCENE"}, {AM_AC_DBOX, AM_AK_REL, "BOX"}, {AM_AC_DTRACK, AM_AK_REL, "TRACK"},
@@ -60,6 +68,9 @@ static struct {
     uint32_t rx_ms, hello_ms, say_ms;
     uint32_t beat, beat_ms;                             /* the place in the beat, 0..999, at beat_ms */
     const am_abl_ctl_t *say;                            /* the control moved last: page 1 shows its value */
+    uint8_t peek, blink;                                /* PARAM's pad 4 held: Mouse Mode's knobs; its LED's phase */
+    uint8_t swap, swap_was;                             /* PARAM's pad 2 held: HOT SWAP's; on before it */
+    uint32_t swap_ms;
 } abl;
 
 static void am_abl_cc(uint32_t cc, uint32_t v)
@@ -155,10 +166,14 @@ static void am_abl_start(void)
     am_abl_hello();
     am.dirty |= AM_D_ALL;
 }
-static int am_abl_drums(void) { return abl.drums && abl.page != AM_ABP_TRACKS; }
+static int am_abl_peeking(void) { return AM_ABL() && abl.peek; }
+static int am_abl_drums(void) { return abl.drums && abl.page != AM_ABP_TRACKS && abl.page != AM_ABP_DEVICE; }
 static uint32_t am_abl_note(uint32_t p) { return p >= 8u ? 36u + (p - 8u) : 44u + p; }
 static uint32_t am_abl_pad_cc(uint32_t p)               /* what pad p sends to the script; 0: its own function */
 {
+    if (abl.page == AM_ABP_DEVICE)
+        return p >= 8u ? AM_AC_DEVPICK : p == AM_APP_ON ? AM_AC_DEVON : p == AM_APP_PREV ? AM_AC_DEVPREV
+               : p == AM_APP_NEXT ? AM_AC_DEVNEXT : 0u;
     if (abl.page == AM_ABP_TRACKS) {
         if ((p & 7u) == 7u)
             return 0;
@@ -167,11 +182,28 @@ static uint32_t am_abl_pad_cc(uint32_t p)               /* what pad p sends to t
     }
     return AM_AC_PAD + p;
 }
+static void am_abl_swap(int on)                         /* HOT SWAP on / off */
+{
+    abl.v[AM_AC_HOTSWAP] = (uint8_t)(on ? 127u : 0u);
+    am_abl_cc(AM_AC_HOTSWAP, on ? 127u : 1u);
+}
 static void am_abl_pad_release(uint32_t p)              /* (what it started, whatever the page is now) */
 {
     uint32_t h = abl.hold[p];
     abl.hold[p] = 0;
     abl.held &= (uint16_t)~(1u << p);
+    if (p == AM_APP_MOUSE && abl.peek) {                /* PARAM's pad 4 let go: Mouse Mode left, its button up */
+        abl.peek = 0;
+        if (AM_ABL_MOUSE())
+            am_page_to(am.mret);
+        am.dirty |= AM_D_ALL;
+    }
+    if (p == AM_APP_SWAP && abl.swap) {                 /* tapped: on / off; held: was on while held */
+        int held = fm1_ms - abl.swap_ms >= AM_ABL_SWAP_MS;
+        abl.swap = 0;
+        if (held ? !abl.swap_was : abl.swap_was)
+            am_abl_swap(0);
+    }
     if (h & 0x80u) {
         am_txc = AM_CBL_MIDI;
         am_tx(am_midi_proto(), AM_M_NOTE_OFF, AM_PAD_CH(), h & 127u, 0, 0);
@@ -190,6 +222,24 @@ static void am_abl_pad_press(uint32_t p, uint32_t vel)
         return;
     }
     abl.hold[p] = (uint8_t)am_abl_pad_cc(p);
+    if (abl.page == AM_ABP_DEVICE) {
+        if (abl.hold[p]) {
+            am_abl_cc(abl.hold[p], p >= 8u ? p - 7u : 127u);
+        } else if (p == AM_APP_SWAP) {
+            abl.swap = 1;
+            abl.swap_was = (uint8_t)(abl.v[AM_AC_HOTSWAP] != 0);
+            abl.swap_ms = fm1_ms;
+            if (!abl.swap_was)
+                am_abl_swap(1);
+        } else if (p == AM_APP_MOUSE && !AM_ABL_MOUSE()) {      /* Mouse Mode's knobs and screen while held */
+            uint8_t km = am.kmret;
+            abl.peek = 1;
+            am.mret = am.page;
+            am_page_to(AM_PG_MOUSE);
+            am.kmret = km;
+        }                                               /* (pads 3, 5, 6: nothing) */
+        return;
+    }
     if (abl.hold[p])
         am_abl_cc(abl.hold[p], 127);
     else
@@ -231,6 +281,10 @@ static void am_abl_poll(void)
     }
     if (!abl.linked && fm1_ms - abl.hello_ms >= 1000u)
         am_abl_hello();
+    if (abl.peek && ((fm1_ms / 250u) & 1u) != abl.blink) {     /* PARAM's pad 4 held: it blinks */
+        abl.blink ^= 1u;
+        am.dirty |= AM_D_PADS;
+    }
     fm1_led[AM_B_BT] = (uint8_t)(abl.linked && abl.v[AM_AC_PLAY] ? am_abl_beat() < 250u : am_btn_held(AM_B_BT));
     fm1_led[AM_B_PARA] = (uint8_t)AM_ABL_MOUSE();
     fm1_led[AM_B_PATCH] = (uint8_t)am_abl_drums();
@@ -255,14 +309,21 @@ static void am_abl_knob(uint32_t k, int32_t d)
     am_abl_moved(c);
 }
 static const uint8_t AM_ABL_BTN[AM_NBTN] = {
-    [AM_B_LEFT] = AM_AC_TRKPREV, [AM_B_RIGHT] = AM_AC_TRKNEXT, [AM_B_FADER_BANK] = AM_AC_DEVBANK, [AM_B_BT] = AM_AC_TAP,
+    [AM_B_LEFT] = AM_AC_TRKPREV, [AM_B_RIGHT] = AM_AC_TRKNEXT, [AM_B_BT] = AM_AC_TAP,
     [AM_B_PARA] = AM_AC_REW, [AM_B_FX] = AM_AC_FWD,
     [AM_B_SEQ] = AM_AC_STOP, [AM_B_SEQ_PLAY] = AM_AC_PLAY, [AM_B_SEQ_REC] = AM_AC_REC};
 /* an event in ABLETON PUSH: 1 = taken (the keys, wheels, GLOBE and what it is held with: not) */
 static int am_abl_event(const am_ev_t *e)
 {
     uint32_t on = e->val != 0;
-    if (e->kind == AM_EV_BTN && e->id == AM_B_PARA && on && am_btn_held(AM_B_GLOBE)) {
+    if (abl.peek && AM_ABL_MOUSE()) {                   /* PARAM's pad 4 held: the knobs Mouse Mode's, the rest this
+                                                         * mode's; no page change meanwhile */
+        if (e->kind == AM_EV_ENC)
+            return am_ctrl_event(e);
+        if (e->kind == AM_EV_BTN && (e->id == AM_B_KNOB_BANK || e->id == AM_B_FADER_BANK || e->id == AM_B_PATCH ||
+                                     (e->id == AM_B_PARA && am_btn_held(AM_B_GLOBE))))
+            return 1;
+    } else if (e->kind == AM_EV_BTN && e->id == AM_B_PARA && on && am_btn_held(AM_B_GLOBE)) {
         am.globe_used = 1;
         if (AM_ABL_MOUSE()) {
             am_page_to(am.mret);
@@ -276,7 +337,7 @@ static int am_abl_event(const am_ev_t *e)
         am.para_dn = 0;
         return 1;
     }
-    if (AM_ABL_MOUSE()) {
+    if (AM_ABL_MOUSE() && !abl.peek) {
         if (e->kind == AM_EV_ENC || e->kind == AM_EV_PAD ||
             (e->kind == AM_EV_BTN && (e->id == AM_B_PARA || (am.page == AM_PG_PADS && (e->id == AM_B_LEFT ||
                                                                                      e->id == AM_B_RIGHT)))))
@@ -327,9 +388,9 @@ static int am_abl_event(const am_ev_t *e)
         }
         if (e->id == AM_B_GLOBE || am_btn_held(AM_B_GLOBE))
             return 0;
-        if (e->id == AM_B_KNOB_BANK) {
+        if (e->id == AM_B_KNOB_BANK || e->id == AM_B_FADER_BANK) {  /* the previous / next page */
             if (on) {
-                abl.page = (uint8_t)((abl.page + 1u) % AM_ABP_N);
+                abl.page = (uint8_t)((abl.page + (e->id == AM_B_FADER_BANK ? 1u : AM_ABP_N - 1u)) % AM_ABP_N);
                 am.dirty |= AM_D_ALL;
             }
         } else if (e->id == AM_B_OCT_DN || e->id == AM_B_OCT_UP) {      /* the keys' octave, as MIDI CTRL's */
@@ -340,7 +401,7 @@ static int am_abl_event(const am_ev_t *e)
                 am_say_num("OCTAVE", o);
             }
         } else if (e->id == AM_B_PATCH) {
-            if (on && abl.page != AM_ABP_TRACKS) {
+            if (on && abl.page != AM_ABP_TRACKS && abl.page != AM_ABP_DEVICE) {
                 abl.drums = !abl.drums;
                 am.dirty |= AM_D_ALL;
             }
@@ -383,16 +444,7 @@ static void am_abl_title(char *b, uint32_t n)
         str_cpy(b, "NO LIVE", n);
         return;
     }
-    if (abl.page == AM_ABP_DEVICE) {                    /* "DEVICE 2/5" */
-        str_cpy(b, abl.v[AM_AC_NDEV] ? "DEVICE " : "NO DEVICE", n);
-        if (abl.v[AM_AC_NDEV]) {
-            fmt_int(b + str_len(b), abl.v[AM_AC_DEV]);
-            str_cpy(b + str_len(b), "/", n - str_len(b));
-            fmt_int(b + str_len(b), abl.v[AM_AC_NDEV]);
-        }
-        return;
-    }
-    str_cpy(b, abl.page == AM_ABP_CLIPS && abl.drums ? "DRUMS" : AM_ABP_NAME[abl.page % AM_ABP_N], n);
+    str_cpy(b, abl.page == AM_ABP_CLIPS && abl.drums ? "PUSH DRUMS" : AM_ABP_NAME[abl.page % AM_ABP_N], n);
 }
 static void am_abl_cards(am_card_t *out)
 {
@@ -441,6 +493,26 @@ static void am_abl_pad_rgb(uint32_t p, uint8_t *rgb)
                                          {{40, 40, 42}, {230, 230, 230}}};
     uint32_t held = (abl.held >> p) & 1u, s;
     const uint8_t *c;
+    if (abl.page == AM_ABP_DEVICE) {                    /* PARAM: on / off yellow, HOT SWAP orange, the mouse blue (held:
+                                                         * blinking green), the device's arrows, the devices 1-8 */
+        static const uint8_t YEL[2][3] = {{50, 44, 0}, {255, 230, 0}}, ORA[2][3] = {{54, 22, 0}, {255, 110, 0}},
+                             BLUE[3] = {0, 90, 255}, GRN[2][3] = {{0, 0, 0}, {0, 230, 40}}, ARROW[3] = {70, 70, 70},
+                             DEV[2][3] = {{0, 30, 40}, {0, 200, 255}};
+        int dev = abl.linked && abl.v[AM_AC_NDEV];
+        c = NONE;
+        if (p == AM_APP_ON && dev)
+            c = YEL[held || abl.v[AM_AC_DEVON]];
+        else if (p == AM_APP_SWAP && abl.linked)
+            c = ORA[held || abl.v[AM_AC_HOTSWAP]];
+        else if (p == AM_APP_MOUSE)
+            c = abl.peek ? GRN[!((fm1_ms / 250u) & 1u)] : BLUE;
+        else if ((p == AM_APP_PREV || p == AM_APP_NEXT) && dev)
+            c = held ? WHITE : ARROW;
+        else if (p >= 8u && abl.linked && p - 8u < abl.v[AM_AC_NDEV])
+            c = held ? WHITE : DEV[abl.v[AM_AC_DEV] == p - 7u];
+        memcpy(rgb, c, 3);
+        return;
+    }
     if (am_abl_drums()) {
         memcpy(rgb, held ? WHITE : DRUM, 3);
         return;
@@ -485,7 +557,15 @@ static void am_abl_ctl_text(uint32_t k, char *b, uint32_t n)          /* the con
 /* the small pads' labels: page 3's "1" "S1" "A1" (the track's number; lit: not muted) and the picks; "" the others */
 static void am_abl_small_text(uint32_t p, char *b, uint32_t n)
 {
+    static const char *const PARAM[8] = {"ON", "HOT", "", "MSE", "", "", "<", ">"};
     b[0] = 0;
+    if (abl.page == AM_ABP_DEVICE) {                    /* PARAM: what the pads do; 9-16 the devices' numbers */
+        if (p < 8u)
+            str_cpy(b, PARAM[p], n);
+        else if (abl.linked && p - 8u < abl.v[AM_AC_NDEV])
+            fmt_int(b, (int32_t)p - 7);
+        return;
+    }
     if (abl.page != AM_ABP_TRACKS)
         return;
     if ((p & 7u) == 7u) {

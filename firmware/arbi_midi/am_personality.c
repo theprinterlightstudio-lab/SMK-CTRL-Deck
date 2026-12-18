@@ -115,6 +115,7 @@ static void am_abl_rx(const uint8_t *p);
 static void am_abl_poll(void);
 static void am_abl_title(char *b, uint32_t n);
 static void am_abl_cards(am_card_t *out);
+static int am_abl_peeking(void);                        /* PARAM's pad 4 held: Mouse Mode's knobs */
 #define AM_ABL() (am.pers == AM_P_MCU && am.dawm == AM_DW_ABL)
 /* MIDI CTRL's Mouse Mode opened in ABLETON PUSH (GLOBE + PARA): am.page says so; its screen, knobs and pads are MIDI
  * CTRL's: AM_VP() the personality the screen shows, AM_ABLV() ABLETON PUSH's own pages shown */
@@ -5059,7 +5060,8 @@ static void am_pers_foot(char *b, uint32_t n)
     }
     if (AM_VP() == AM_P_DUMB && am.page == AM_PG_MOUSE) {
         str_cpy(b, amm.linked ? "HELPER OK" : "NO HELPER", n);
-        str_cpy(b + str_len(b), "   PARA: TAP EXIT, HOLD PADS", n - str_len(b));
+        str_cpy(b + str_len(b), am_abl_peeking() ? "   LET GO OF PAD 4: PARAM" : "   PARA: TAP EXIT, HOLD PADS",
+                n - str_len(b));        /* (ABLETON PUSH's PARAM, pad 4 held: the knobs alone) */
     } else if (AM_VP() == AM_P_DUMB && am.page == AM_PG_PATCH) {
         str_cpy(b, am_pp_foot(), n);
     } else if (AM_VP() == AM_P_DUMB && am.page == AM_PG_FX) {

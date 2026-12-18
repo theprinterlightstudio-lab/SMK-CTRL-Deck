@@ -6593,7 +6593,7 @@ int main(int argc, char **argv)
         redraw();
         dump("push_1_clips");
         am_pers_title(t, sizeof t);
-        CHECK(!strcmp(t, "CLIPS"));
+        CHECK(!strcmp(t, "PUSH"));
         CHECK(padled_rgb[0] == (230u << 8 | 40u) && padled_rgb[3] == 0 && padled_rgb[10] == 255u << 16);   /* play, empty, rec */
         nsent = 0;
         ev(AM_EV_PAD, 8, 100);
@@ -6629,9 +6629,37 @@ int main(int argc, char **argv)
         CHECK(nsent == 2 && ABL_IS(0, 2u, 90u) && ABL_IS(1, 4u, 40u));
         nsent = 0;
         press(AM_B_LEFT); press(AM_B_PARA); press(AM_B_FX); press(AM_B_SEQ);
-        press(AM_B_SEQ_PLAY); press(AM_B_SEQ_REC); press(AM_B_FADER_BANK); press(AM_B_BT);
-        CHECK(nsent == 16 && ABL_IS(14, 66u, 127u) && ABL_IS(15, 66u, 0u) && ABL_IS(0, 60u, 127u) && ABL_IS(2, 71u, 127u) && ABL_IS(4, 72u, 127u) && ABL_IS(6, 73u, 127u) &&
-              ABL_IS(8, 74u, 127u) && ABL_IS(10, 75u, 127u) && ABL_IS(12, 65u, 127u) && ABL_IS(13, 65u, 0u));
+        press(AM_B_SEQ_PLAY); press(AM_B_SEQ_REC); press(AM_B_BT);
+        CHECK(nsent == 14 && ABL_IS(12, 66u, 127u) && ABL_IS(13, 66u, 0u) && ABL_IS(0, 60u, 127u) && ABL_IS(2, 71u, 127u) && ABL_IS(4, 72u, 127u) && ABL_IS(6, 73u, 127u) &&
+              ABL_IS(8, 74u, 127u) && ABL_IS(10, 75u, 127u));
+        {                                               /* KNOB BANK the previous page, FADER BANK the next (round); the
+                                                         * page's name top right, not DAW MODE's GROUP A / B */
+            static const char *const N[5] = {"PUSH", "PUSH KNOBS", "MIXER", "PARAM", "STRIP"};
+            static uint16_t was[240 * 240];
+            uint8_t mp = am.mkpage;
+            uint32_t i;
+            nsent = 0;
+            for (i = 1; i <= 5u; i++) {
+                press(AM_B_FADER_BANK);
+                am_pers_title(t, sizeof t);
+                CHECK(abl.page == i % 5u && !strcmp(t, N[i % 5u]));
+            }
+            press(AM_B_KNOB_BANK);
+            am_pers_title(t, sizeof t);
+            CHECK(abl.page == AM_ABP_SEL && !strcmp(t, "STRIP"));
+            press(AM_B_KNOB_BANK);
+            CHECK(abl.page == AM_ABP_DEVICE);
+            press(AM_B_FADER_BANK); press(AM_B_FADER_BANK);
+            CHECK(abl.page == AM_ABP_CLIPS && nsent == 0);  /* (nothing to Live: the device's next 8 parameters are
+                                                             * PARAM's pad of the device picked) */
+            am.mkpage = AM_MKP_TRK_B;                   /* (DAW MODE's page left on a group: not drawn here) */
+            redraw();
+            memcpy(was, fb, sizeof was);
+            am.mkpage = AM_MKP_VPOTS;
+            redraw();
+            CHECK(!memcmp(was, fb, sizeof was));
+            am.mkpage = mp;
+        }
         {                                               /* BT: lit on the beat while Live plays, Live's word 10x a
                                                          * second and up to 15 ms late */
             uint32_t ms, t0 = fm1_ms, edges = 0, bad = 0, was = 0;
@@ -6677,7 +6705,7 @@ int main(int argc, char **argv)
             CHECK(nsent == 2 && CBL(0) == AM_CBL_MIDI && CBL(1) == AM_CBL_MIDI && last_msg(0x90, &c1, &d1, &d2) && c1 == 9 &&
                   d1 == 36 && d2 > 0 && last_msg(0x80, &c1, &d1, 0) && c1 == 9 && d1 == 36);
             am_pers_title(t, sizeof t);
-            CHECK(!strcmp(t, "DRUMS"));
+            CHECK(!strcmp(t, "PUSH DRUMS"));
             ev(AM_EV_PAD, 2, 127);
             frame();
             memcpy(was, fb, sizeof was);
@@ -6694,7 +6722,7 @@ int main(int argc, char **argv)
             CHECK(nsent == 2 && ABL_IS(0, 40u, 127u));
         }
         {                                               /* page 3: MUTE, SOLO; pad 16 ARM; pad 8 MUTE */
-            press(AM_B_KNOB_BANK); press(AM_B_KNOB_BANK);
+            press(AM_B_FADER_BANK); press(AM_B_FADER_BANK);
             ABL_IN(113, 127); ABL_IN(118, 127); ABL_IN(86, 127);
             nsent = 0;
             ev(AM_EV_PAD, 1, 100); ev(AM_EV_PAD, 1, 0);
@@ -6733,7 +6761,7 @@ int main(int argc, char **argv)
             CHECK(!abl.drums);
             ev(AM_EV_PAD, 7, 100); ev(AM_EV_PAD, 7, 0);
             CHECK(!abl.arm);
-            press(AM_B_KNOB_BANK); press(AM_B_KNOB_BANK); press(AM_B_KNOB_BANK);
+            press(AM_B_FADER_BANK); press(AM_B_FADER_BANK); press(AM_B_FADER_BANK);
         }
         ABL_IN(AM_AC_BOX, 4);                           /* (the box moved: the names follow) */
         {
@@ -6743,11 +6771,11 @@ int main(int argc, char **argv)
             ABL_IN(AM_AC_BOX, 0);
         }
         {                                               /* pages 2..5: what is drawn after a page change = drawn whole */
-            static const char *const F[4] = {"push_2_knobs", "push_3_tracks", "push_4_device", "push_5_select"};
+            static const char *const F[4] = {"push_2_knobs", "push_3_mixer", "push_4_param", "push_5_strip"};
             static uint16_t was[240 * 240];
             uint32_t i;
             for (i = 0; i < 5u; i++) {
-                press(AM_B_KNOB_BANK);
+                press(AM_B_FADER_BANK);
                 frame();
                 memcpy(was, fb, sizeof was);
                 redraw();
@@ -6755,14 +6783,14 @@ int main(int argc, char **argv)
                 if (i < 4u) dump(F[i]);
             }
         }
-        press(AM_B_KNOB_BANK); press(AM_B_KNOB_BANK); press(AM_B_KNOB_BANK);
+        press(AM_B_KNOB_BANK); press(AM_B_KNOB_BANK);    /* (back from page 1: 5, 4) */
         {                                               /* page 4: GLOBE + < >: the device; < > alone: the track; the
                                                          * pedal: play / stop */
             static uint16_t was[240 * 240];
             ABL_IN(69, 5); ABL_IN(68, 2);
             frame();
             am_pers_title(t, sizeof t);
-            CHECK(abl.page == AM_ABP_DEVICE && !strcmp(t, "DEVICE 2/5"));
+            CHECK(abl.page == AM_ABP_DEVICE && !strcmp(t, "PARAM"));
             memcpy(was, fb, sizeof was);
             redraw();
             CHECK(!memcmp(was, fb, sizeof was));
@@ -6866,6 +6894,101 @@ int main(int argc, char **argv)
             abl = live;
             ABL_IN(110, 1);
             redraw();
+        }
+        __typeof__(abl) live2 = abl;
+        {                                               /* PARAM's pads: 1 on / off, 2 HOT SWAP, 4 Mouse Mode's knobs
+                                                         * while held, 7 / 8 the device, 9-16 devices 1-8; 3, 5, 6 nothing */
+            static uint16_t was[240 * 240];
+            uint8_t pg = am.page;
+            uint32_t i, c3;
+            CHECK(abl.page == AM_ABP_DEVICE && abl.v[AM_AC_NDEV] == 5 && abl.v[AM_AC_DEV] == 2);
+            ABL_IN(56, 127); ABL_IN(57, 0);
+            frame();
+            CHECK(padled_rgb[0] == 0xFFE600u && padled_rgb[1] == 0x361600u && padled_rgb[3] == 0x005AFFu &&
+                  padled_rgb[2] == 0 && padled_rgb[4] == 0 && padled_rgb[5] == 0 && padled_rgb[6] == 0x464646u &&
+                  padled_rgb[7] == 0x464646u && padled_rgb[8] == 0x001E28u && padled_rgb[9] == 0x00C8FFu &&
+                  padled_rgb[12] == 0x001E28u && padled_rgb[13] == 0 && padled_rgb[15] == 0);
+            ABL_IN(56, 0);
+            frame();
+            CHECK(padled_rgb[0] == 0x322C00u);          /* (the device off: dim yellow) */
+            ABL_IN(56, 127);
+            nsent = 0;                                  /* pads 3, 5, 6: nothing at all */
+            for (i = 2; i <= 5u; i += i == 2u ? 2u : 1u) {
+                ev(AM_EV_PAD, i, 100); ev(AM_EV_PAD, i, 0);
+            }
+            CHECK(nsent == 0 && am.page == pg);
+            ev(AM_EV_PAD, 0, 100); ev(AM_EV_PAD, 0, 0); /* on / off; the previous / next device; device 5 */
+            ev(AM_EV_PAD, 6, 100); ev(AM_EV_PAD, 6, 0);
+            ev(AM_EV_PAD, 7, 100); ev(AM_EV_PAD, 7, 0);
+            ev(AM_EV_PAD, 12, 100); ev(AM_EV_PAD, 12, 0);
+            ev(AM_EV_PAD, 8, 100); ev(AM_EV_PAD, 8, 0);
+            CHECK(nsent == 10 && ABL_IS(0, 56u, 127u) && ABL_IS(1, 56u, 0u) && ABL_IS(2, 62u, 127u) && ABL_IS(3, 62u, 0u) &&
+                  ABL_IS(4, 63u, 127u) && ABL_IS(5, 63u, 0u) && ABL_IS(6, 58u, 5u) && ABL_IS(7, 58u, 0u) &&
+                  ABL_IS(8, 58u, 1u) && ABL_IS(9, 58u, 0u));
+            nsent = 0;                                  /* HOT SWAP tapped: on, again: off */
+            ev(AM_EV_PAD, 1, 100); run_ms(100); ev(AM_EV_PAD, 1, 0);
+            CHECK(nsent == 1 && ABL_IS(0, 57u, 127u) && abl.v[57] == 127);
+            frame();
+            CHECK(padled_rgb[1] == 0xFF6E00u);
+            ev(AM_EV_PAD, 1, 100); run_ms(100); ev(AM_EV_PAD, 1, 0);
+            CHECK(nsent == 2 && ABL_IS(1, 57u, 1u) && abl.v[57] == 0);
+            nsent = 0;                                  /* held: on while held */
+            ev(AM_EV_PAD, 1, 100); run_ms(600); ev(AM_EV_PAD, 1, 0);
+            CHECK(nsent == 2 && ABL_IS(0, 57u, 127u) && ABL_IS(1, 57u, 1u));
+            ABL_IN(57, 127);                            /* (on in Live) held: on still */
+            nsent = 0;
+            ev(AM_EV_PAD, 1, 100); run_ms(600); ev(AM_EV_PAD, 1, 0);
+            CHECK(nsent == 0 && abl.v[57] == 127);
+            ABL_IN(57, 0);
+            press(AM_B_PATCH);                          /* (PATCH: not on PARAM) */
+            CHECK(!abl.drums);
+            frame();
+            redraw();
+            dump("push_4_param");
+            nsent = 0;                                  /* pad 4 held: Mouse Mode's screen and knobs, blinking green */
+            HELPER(AM_VH_PING, 1, 0, 0);
+            ev(AM_EV_PAD, 3, 100);
+            CHECK(abl.peek && am.page == AM_PG_MOUSE && AM_ABL() && abl.page == AM_ABP_DEVICE);
+            am_pers_title(t, sizeof t);
+            CHECK(!strcmp(t, "MOUSE"));
+            fm1_ms = (fm1_ms / 500u + 1u) * 500u + 10u;
+            am_pers_poll();
+            frame();
+            c3 = padled_rgb[3];
+            CHECK(padled_rgb[0] == 0xFFE600u && (c3 == 0x00E628u || c3 == 0));
+            run_ms(250);
+            frame();
+            CHECK(padled_rgb[3] != c3 && (padled_rgb[3] == 0x00E628u || padled_rgb[3] == 0));
+            am_hq_r = am_hq_w;                          /* K3: the mouse drags; nothing to Live */
+            fm1_ms += 500; ev(AM_EV_ENC, 2, 1);
+            CHECK(HQN() >= 1 && amm.btn == 1 && nsent == 0);
+            am.msg_ms = 0;
+            frame();
+            memcpy(was, fb, sizeof was);
+            redraw();
+            CHECK(!memcmp(was, fb, sizeof was));
+            dump("push_4_param_mouse");
+            ev(AM_EV_FADER, 0, 50);                     /* the faders, the other pads: this mode's still */
+            ev(AM_EV_PAD, 6, 100); ev(AM_EV_PAD, 6, 0);
+            press(AM_B_KNOB_BANK); press(AM_B_FADER_BANK);      /* (no page change meanwhile) */
+            CHECK(nsent == 3 && ABL_IS(0, 1u, 50u) && ABL_IS(1, 62u, 127u) && am.page == AM_PG_MOUSE &&
+                  abl.page == AM_ABP_DEVICE);
+            nsent = 0;
+            ev(AM_EV_PAD, 3, 0);                        /* let go: PARAM again, the mouse button up, nothing stuck */
+            CHECK(!abl.peek && am.page == pg && amm.want == 0 && !amm.drag && nsent == 0 && AM_ABLV());
+            am_pers_title(t, sizeof t);
+            CHECK(!strcmp(t, "PARAM"));
+            run_ms(300);
+            frame();
+            CHECK(padled_rgb[3] == 0x005AFFu && amm.btn == 0);
+            nsent = 0;
+            turn(0, 1, 100);                            /* (the knobs: PARAM's again) */
+            CHECK(nsent == 1 && ((sent[0] >> 16) & 127u) == 10u);
+            ev(AM_EV_PAD, 3, 100);                      /* held over a mode change: let go of */
+            am_daw_leave();
+            CHECK(!abl.peek && am.page == pg);
+            am_daw_enter();
+            abl = live2;
         }
         nsent = 0;
         turn(2, 1, 100);                                /* page 4, K3: PARAM 3 from 32; K7: the device has 6 */

@@ -1,5 +1,5 @@
 > **2026-12-18 update:** this plan is superseded. The Push screens are drawn by the firmware itself, in
-> `am_ableton.c` (its 5 pages: CLIPS / DRUMS, KNOBS, TRACKS, DEVICE, SELECT, from Live's own feedback) and `am_ui.c`
+> `am_ableton.c` (its 5 pages: PUSH / PUSH DRUMS, PUSH KNOBS, MIXER, PARAM, STRIP, from Live's own feedback) and `am_ui.c`
 > (`am_abl_cards`, the pads). The host test draws them (`push_1_clips` .. `push_5_select`, `push_no_live`). The
 > separate `am_abl_display.c` engine and its channel 9 CC protocol described below were never added to the repo and
 > are not needed. Host tests: 1578 checks, 0 failed.

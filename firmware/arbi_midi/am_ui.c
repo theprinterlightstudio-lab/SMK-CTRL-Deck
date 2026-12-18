@@ -93,7 +93,8 @@ static void am_draw_head(void)
                 dx = 6 + w + 6;
         }
     }
-    if (AM_VP() == AM_P_MCU && AM_MK_GRP(am.mkpage)) {  /* DAW MODE's GROUP A / B: both letters, the one shown lit */
+    if (AM_VP() == AM_P_MCU && !AM_ABL() && AM_MK_GRP(am.mkpage)) {  /* DAW MODE's GROUP A / B: both letters, the one shown
+                                                                       * lit (ABLETON PUSH: its page's name) */
         uint32_t k;
         for (k = 0; k < 2u; k++) {
             int lit = am.mkpage == AM_MKP_TRK_A + k;
@@ -1444,7 +1445,8 @@ static void am_draw_pads(void)                          /* MIDI CTRL: dim, a pad
                 padled_set(p, 24, 24, 24);
             else
                 padled_set(p, 0, 0, 0);
-        } else if (AM_ABLV() && p < 16u) {               /* ABLETON PUSH: the script's LEDs */
+        } else if ((AM_ABLV() || (AM_ABL() && abl.peek)) && p < 16u) {   /* ABLETON PUSH: the script's LEDs (PARAM's pad
+                                                                          * 4 held, in Mouse Mode: still) */
             uint8_t c[3];
             am_abl_pad_rgb(p, c);
             padled_set(p, c[0], c[1], c[2]);
