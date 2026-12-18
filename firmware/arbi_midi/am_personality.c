@@ -115,7 +115,12 @@ static void am_abl_rx(const uint8_t *p);
 static void am_abl_poll(void);
 static void am_abl_title(char *b, uint32_t n);
 static void am_abl_cards(am_card_t *out);
-static int am_abl_peeking(void);                        /* PARAM's pad 4 held: Mouse Mode's knobs */
+/* ABLETON PUSH's pedal (PEDAL SETUP): what it does in Live; | AM_AP_MOM: held = on, let go = off */
+enum { AM_AP_PLAYSTOP, AM_AP_REC, AM_AP_SREC, AM_AP_OVERDUB, AM_AP_STOP, AM_AP_LOOP, AM_AP_METRO, AM_AP_TAP, AM_AP_UNDO,
+       AM_AP_CAPTURE, AM_AP_SCENE, AM_AP_CLIP, AM_AP_OFF, AM_AP_N };
+#define AM_AP_MOM 0x80u
+static int am_abl_peeking(void);                        /* PARAM's pad 3 on: Mouse Mode's knobs */
+static int am_abl_head(char *b, uint32_t n);
 #define AM_ABL() (am.pers == AM_P_MCU && am.dawm == AM_DW_ABL)
 /* MIDI CTRL's Mouse Mode opened in ABLETON PUSH (GLOBE + PARA): am.page says so; its screen, knobs and pads are MIDI
  * CTRL's: AM_VP() the personality the screen shows, AM_ABLV() ABLETON PUSH's own pages shown */
@@ -155,6 +160,7 @@ static struct {
     uint8_t mkpad[16];                                  /* DAW MODE: a pad held: page * 16 + pad + 1 at its press (0 none) */
     uint8_t mkplay;                                     /* SEQ PLAY held: the function it pressed (PLAY / STOP) + 1 */
     uint8_t dped, dpmode, dped_dn;                      /* (stage 2s) DAW MODE's pedal: AM_DP_*, AM_DPM_*, down now */
+    uint8_t aped;                                       /* ABLETON PUSH's pedal: AM_AP_* | AM_AP_MOM (its PEDAL SETUP) */
     int8_t mkjog;                                       /* the last JOG turn (signed ticks), shown */
     uint32_t mkjog_ms;
     uint8_t mksend;                                     /* F2 / F3 driving a send: its slot (1 / 2), 0 none */
@@ -1294,6 +1300,7 @@ static void am_save_now(void)
     r->dped = am.dped;
     r->dpmode = am.dpmode;
     r->mkdaw = am.mkdaw;
+    r->aped = am.aped;
     memcpy(r->fader_ch, am.fch, sizeof r->fader_ch);
     r->padport = am.sport[AM_SRC_PADS] == AM_PT_KEYS;
     r->mkproto = (uint8_t)(am.dawm | (am.dawp == AM_DW_HUI ? 4u : 0u));   /* (0 MCU, 1 HUI as before; v13: 2 ABLETON
@@ -1857,6 +1864,7 @@ static void am_pers_init(void)                          /* (am_store_load before
     am.dped = am_st.cur.dped < AM_DP_ALL ? am_st.cur.dped : AM_DP_PLAYSTOP;
     am.dpmode = am_st.cur.dpmode < AM_DPM_N ? am_st.cur.dpmode : AM_DPM_TAP;
     am.mkdaw = am_st.cur.mkdaw < AM_MKD_N ? am_st.cur.mkdaw : AM_MKD_GEN;
+    am.aped = (am_st.cur.aped & 0x7Fu) < AM_AP_N ? am_st.cur.aped : 0u;
     memcpy(am.fch, am_st.cur.fader_ch, sizeof am.fch);
     am.dawm = am_st.cur.mkproto & 3u;
     am.dawp = (am_st.cur.mkproto & 4u) || am.dawm == AM_DW_HUI ? AM_DW_HUI : AM_DW_MCU;
@@ -4987,6 +4995,8 @@ static void am_pers_cards(am_card_t *out)
 /* the header's left side: the mode's name (ABLETON PUSH also over its Mouse Mode) */
 static void am_mode_name(char *b, uint32_t n)
 {
+    if (am_abl_head(b, n))                              /* (ABLETON PUSH's PARAM: the device's name) */
+        return;
     str_cpy(b, am.pers == AM_P_MCU && am.dawm >= AM_DW_ABL ? AM_DW_NAME[am.dawm % AM_DW_N] : AM_PERS_NAME[am.pers], n);
 }
 
@@ -5060,8 +5070,8 @@ static void am_pers_foot(char *b, uint32_t n)
     }
     if (AM_VP() == AM_P_DUMB && am.page == AM_PG_MOUSE) {
         str_cpy(b, amm.linked ? "HELPER OK" : "NO HELPER", n);
-        str_cpy(b + str_len(b), am_abl_peeking() ? "   LET GO OF PAD 4: PARAM" : "   PARA: TAP EXIT, HOLD PADS",
-                n - str_len(b));        /* (ABLETON PUSH's PARAM, pad 4 held: the knobs alone) */
+        str_cpy(b + str_len(b), am_abl_peeking() ? "   PAD 3: BACK TO PARAM" : "   PARA: TAP EXIT, HOLD PADS",
+                n - str_len(b));        /* (ABLETON PUSH's PARAM, pad 3 on: the knobs alone) */
     } else if (AM_VP() == AM_P_DUMB && am.page == AM_PG_PATCH) {
         str_cpy(b, am_pp_foot(), n);
     } else if (AM_VP() == AM_P_DUMB && am.page == AM_PG_FX) {

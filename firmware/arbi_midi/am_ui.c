@@ -84,6 +84,8 @@ static void am_draw_head(void)
             am_mode_name(sc, sizeof sc);
             w = text_w(&AF_M, sc);
             if (6 + w + 6 + 13 + 6 > 240 - 6 - text_w(&AF_M, n)) {
+                while (str_len(sc) > 1u && 6 + text_w(&AF_S, sc) + 6 + 13 + 6 > 240 - 6 - text_w(&AF_M, n))
+                    sc[str_len(sc) - 1u] = 0;           /* (a long name, as PARAM's device: cut) */
                 w = text_w(&AF_S, sc);
                 cv_text(6, CAP_IN(S, AM_HEAD_H - 1), &AF_S, sc, RGB(250, 250, 250));
             } else {
@@ -1446,7 +1448,7 @@ static void am_draw_pads(void)                          /* MIDI CTRL: dim, a pad
             else
                 padled_set(p, 0, 0, 0);
         } else if ((AM_ABLV() || (AM_ABL() && abl.peek)) && p < 16u) {   /* ABLETON PUSH: the script's LEDs (PARAM's pad
-                                                                          * 4 held, in Mouse Mode: still) */
+                                                                          * 3 on, in Mouse Mode: still) */
             uint8_t c[3];
             am_abl_pad_rgb(p, c);
             padled_set(p, c[0], c[1], c[2]);
@@ -1746,6 +1748,28 @@ static void am_draw_tempo(const am_card_t *c)
     }
     cv_text_in(0, y - AF_L_CAP_H / 2 - AF_L_CAP_Y, AM_CARD_W, &AF_L, n, tc, T_SURF);
 }
+/* ABLETON PUSH's PEDAL SETUP: flat boxes, no knob (not a parameter): the name small on top, the value big (the
+ * unit small under it); the action and the mode cyan / amber, Live's states lit (green, red, ..) when on */
+static void am_draw_pbox(uint32_t i, const am_card_t *c)
+{
+    static const uint8_t COL[8][3] = {{0, 200, 255}, {255, 140, 0}, {40, 210, 60}, {240, 40, 40},
+                                      {240, 40, 120}, {240, 90, 40}, {255, 200, 0}, {150, 110, 255}};
+    int lit = !c->dim, sel = i < 2u;
+    uint16_t bg = lit ? RGB(COL[i][0], COL[i][1], COL[i][2]) : T_SURF;
+    uint16_t tc = lit ? RGB(0, 0, 0) : T_DIM, lc = lit ? RGB(0, 0, 0) : T_MID;
+    const aafont_t *f = text_w(&AF_L, c->val) <= AM_CARD_W - 6 ? &AF_L : text_w(&AF_M, c->val) <= AM_CARD_W - 6 ?
+                        &AF_M : &AF_S;
+    int32_t ch = f == &AF_L ? AF_L_CAP_H : f == &AF_M ? AF_M_CAP_H : AF_S_CAP_H;
+    int32_t cy = f == &AF_L ? AF_L_CAP_Y : f == &AF_M ? AF_M_CAP_Y : AF_S_CAP_Y;
+    int32_t y = (c->unit[0] ? 44 : 50) - ch / 2;
+    cv_rect(0, 0, AM_CARD_W, AM_CARD_H, T_BG);
+    cv_rect(1, 1, AM_CARD_W - 2, AM_CARD_H - 2, bg);
+    cv_text_in(0, 12 - AF_S_CAP_H / 2 - AF_S_CAP_Y, AM_CARD_W, &AF_S, c->label, lc, bg);
+    cv_text_in(0, y - cy, AM_CARD_W, f, c->val, sel && !lit ? RGB(250, 250, 250) : tc, bg);
+    if (c->unit[0])
+        cv_text_in(0, 72 - AF_S_CAP_H / 2 - AF_S_CAP_Y, AM_CARD_W, &AF_S, c->unit, lc, bg);
+    cv_frame(0, 0, AM_CARD_W, AM_CARD_H, lit ? bg : T_LINE);
+}
 static void am_kg_paint(int all, const am_card_t *now, const am_ppshow_t *v)
 {
     uint32_t i, r;
@@ -1757,7 +1781,9 @@ static void am_kg_paint(int all, const am_card_t *now, const am_ppshow_t *v)
         cv_rect(0, 0, AM_CARD_W, AM_CARD_H, T_SURF);
         bk_endless = (uint8_t)(c->kind == AM_CK_ENDLESS);
         bk_cc = c->cc;
-        if (AM_ABL() && am_abl_ctl(i)->cc == AM_AC_DTEMPO)
+        if (AM_ABL() && abl.pset)
+            am_draw_pbox(i, c);
+        else if (AM_ABL() && am_abl_ctl(i)->cc == AM_AC_DTEMPO)
             am_draw_tempo(c);
         else
             draw_knob_banner(i, c->title[0] ? c->title : c->label, c->val, c->unit, c->dim ? T_DIM : T_TEXT, c->ratio);
@@ -1955,14 +1981,14 @@ static void am_draw_abl(int all)
     uint32_t i, k, r;
     am_abl_cards(now);
     memset(v, 0, sizeof v);
-    if (abl.page != AM_ABP_CLIPS) {
+    if (abl.page != AM_ABP_CLIPS || abl.pset) {         /* (PEDAL SETUP: the knob grid, its pads) */
         for (i = 0; i < 16u; i++) {
             am_abl_pad_rgb(i, v[i].rgb);
             am_abl_small_text(i, v[i].n, sizeof v[i].n);
         }
-        if (abl.page == AM_ABP_TRACKS)
+        if (abl.page == AM_ABP_TRACKS && !abl.pset)
             am_draw_mixer(all);
-        am_kg_paint(all, abl.page == AM_ABP_TRACKS ? 0 : now, v);
+        am_kg_paint(all, abl.page == AM_ABP_TRACKS && !abl.pset ? 0 : now, v);
         return;
     }
     for (i = 0; i < 16u && abl.drums; i++) {

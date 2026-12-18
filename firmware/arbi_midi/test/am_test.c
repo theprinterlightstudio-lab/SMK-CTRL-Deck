@@ -6896,28 +6896,62 @@ int main(int argc, char **argv)
             redraw();
         }
         __typeof__(abl) live2 = abl;
-        {                                               /* PARAM's pads: 1 on / off, 2 HOT SWAP, 4 Mouse Mode's knobs
-                                                         * while held, 7 / 8 the device, 9-16 devices 1-8; 3, 5, 6 nothing */
+        {                                               /* PARAM's pads: 1 on / off, 2 HOT SWAP, 3 Mouse Mode's knobs on /
+                                                         * off, 4-6 the device's toggles, 7 / 8 the device, 9-16 devices
+                                                         * 1-8; Live's texts: the device's name top left, the knobs' names
+                                                         * and values */
+#define ABL_TEXT(k_, s_) do { const char *q_ = (s_); ABL_IN(34, (k_)); while (*q_) { ABL_IN(35, *q_); q_++; } \
+                              ABL_IN(36, 0); } while (0)
             static uint16_t was[240 * 240];
             uint8_t pg = am.page;
             uint32_t i, c3;
+            am_card_t k[8];
+            char pb[16];
             CHECK(abl.page == AM_ABP_DEVICE && abl.v[AM_AC_NDEV] == 5 && abl.v[AM_AC_DEV] == 2);
-            ABL_IN(56, 127); ABL_IN(57, 0);
+            ABL_IN(56, 127); ABL_IN(57, 0); ABL_IN(29, 2); ABL_IN(26, 127); ABL_IN(27, 0);
             frame();
-            CHECK(padled_rgb[0] == 0xFFE600u && padled_rgb[1] == 0x361600u && padled_rgb[3] == 0x005AFFu &&
-                  padled_rgb[2] == 0 && padled_rgb[4] == 0 && padled_rgb[5] == 0 && padled_rgb[6] == 0x464646u &&
-                  padled_rgb[7] == 0x464646u && padled_rgb[8] == 0x001E28u && padled_rgb[9] == 0x00C8FFu &&
-                  padled_rgb[12] == 0x001E28u && padled_rgb[13] == 0 && padled_rgb[15] == 0);
+            CHECK(padled_rgb[0] == 0xFFE600u && padled_rgb[1] == 0x361600u && padled_rgb[2] == 0x005AFFu &&
+                  padled_rgb[3] == 0xFF00C8u && padled_rgb[4] == 0x300028u && padled_rgb[5] == 0 &&
+                  padled_rgb[6] == 0x464646u && padled_rgb[7] == 0x464646u && padled_rgb[8] == 0x001E28u &&
+                  padled_rgb[9] == 0x00C8FFu && padled_rgb[12] == 0x001E28u && padled_rgb[13] == 0 && padled_rgb[15] == 0);
             ABL_IN(56, 0);
             frame();
             CHECK(padled_rgb[0] == 0x322C00u);          /* (the device off: dim yellow) */
             ABL_IN(56, 127);
-            nsent = 0;                                  /* pads 3, 5, 6: nothing at all */
-            for (i = 2; i <= 5u; i += i == 2u ? 2u : 1u) {
-                ev(AM_EV_PAD, i, 100); ev(AM_EV_PAD, i, 0);
-            }
-            CHECK(nsent == 0 && am.page == pg);
-            ev(AM_EV_PAD, 0, 100); ev(AM_EV_PAD, 0, 0); /* on / off; the previous / next device; device 5 */
+            am_pers_cards(k);                           /* no text from Live yet: PARAM n, its %, ABLETON PUSH */
+            am_mode_name(t, sizeof t);
+            CHECK(!strcmp(k[0].label, "PARAM 1") && !strcmp(k[0].val, "0%") && !strcmp(t, "ABLETON PUSH"));
+            ABL_TEXT(0, "Operator"); ABL_TEXT(1, "Filter Freq"); ABL_TEXT(2, "Osc-A Lvl"); ABL_TEXT(12, "1.20 kHz");
+            ABL_TEXT(13, "-6.0 dB"); ABL_TEXT(9, "Osc-A On"); ABL_TEXT(10, "Filter On"); ABL_TEXT(14, "");
+            am_pers_cards(k);
+            am_mode_name(t, sizeof t);
+            CHECK(!strcmp(t, "Operator") && !strcmp(k[0].label, "Filter Fr") && !strcmp(k[0].val, "1.20 kHz") &&
+                  !strcmp(k[1].label, "Osc-A Lvl") && !strcmp(k[1].val, "-6.0 dB") && !strcmp(k[2].label, "PARAM 3") &&
+                  !strcmp(k[2].val, "25%"));
+            am_abl_small_text(3, pb, sizeof pb);
+            CHECK(!strcmp(pb, "Osc-"));
+            am_abl_small_text(5, pb, sizeof pb);
+            CHECK(!pb[0]);
+            ABL_TEXT(0, "Glue Compressor Extra Long");  /* (a long name: cut, drawn whole) */
+            am_mode_name(t, sizeof t);
+            CHECK(!strcmp(t, "Glue Compressor "));
+            frame();
+            memcpy(was, fb, sizeof was);
+            redraw();
+            CHECK(!memcmp(was, fb, sizeof was));
+            ABL_TEXT(0, "Operator");
+            press(AM_B_FADER_BANK);                     /* (another page: ABLETON PUSH again) */
+            am_mode_name(t, sizeof t);
+            CHECK(!strcmp(t, "ABLETON PUSH"));
+            press(AM_B_KNOB_BANK);
+            nsent = 0;                                  /* pads 4, 5: the toggles; 6 (the device has 2): nothing */
+            ev(AM_EV_PAD, 3, 100); ev(AM_EV_PAD, 3, 0);
+            ev(AM_EV_PAD, 4, 100); ev(AM_EV_PAD, 4, 0);
+            ev(AM_EV_PAD, 5, 100); ev(AM_EV_PAD, 5, 0);
+            CHECK(nsent == 4 && ABL_IS(0, 26u, 127u) && ABL_IS(1, 26u, 0u) && ABL_IS(2, 27u, 127u) && ABL_IS(3, 27u, 0u) &&
+                  am.page == pg);
+            nsent = 0;
+            ev(AM_EV_PAD, 0, 100); ev(AM_EV_PAD, 0, 0); /* on / off; the previous / next device; device 5, 1 */
             ev(AM_EV_PAD, 6, 100); ev(AM_EV_PAD, 6, 0);
             ev(AM_EV_PAD, 7, 100); ev(AM_EV_PAD, 7, 0);
             ev(AM_EV_PAD, 12, 100); ev(AM_EV_PAD, 12, 0);
@@ -6945,24 +6979,29 @@ int main(int argc, char **argv)
             frame();
             redraw();
             dump("push_4_param");
-            nsent = 0;                                  /* pad 4 held: Mouse Mode's screen and knobs, blinking green */
+            nsent = 0;                                  /* pad 3 tapped: Mouse Mode's screen and knobs, blinking green */
             HELPER(AM_VH_PING, 1, 0, 0);
-            ev(AM_EV_PAD, 3, 100);
-            CHECK(abl.peek && am.page == AM_PG_MOUSE && AM_ABL() && abl.page == AM_ABP_DEVICE);
+            ev(AM_EV_PAD, 2, 100); ev(AM_EV_PAD, 2, 0);
+            CHECK(abl.peek && am.page == AM_PG_MOUSE && AM_ABL() && abl.page == AM_ABP_DEVICE && nsent == 0);
             am_pers_title(t, sizeof t);
             CHECK(!strcmp(t, "MOUSE"));
             fm1_ms = (fm1_ms / 500u + 1u) * 500u + 10u;
             am_pers_poll();
             frame();
-            c3 = padled_rgb[3];
-            CHECK(padled_rgb[0] == 0xFFE600u && (c3 == 0x00E628u || c3 == 0));
+            c3 = padled_rgb[2];
+            CHECK(padled_rgb[0] == 0xFFE600u && padled_rgb[3] == 0xFF00C8u && (c3 == 0x00E628u || c3 == 0));
             run_ms(250);
             frame();
-            CHECK(padled_rgb[3] != c3 && (padled_rgb[3] == 0x00E628u || padled_rgb[3] == 0));
+            CHECK(padled_rgb[2] != c3 && (padled_rgb[2] == 0x00E628u || padled_rgb[2] == 0));
             am_hq_r = am_hq_w;                          /* K3: the mouse drags; nothing to Live */
             fm1_ms += 500; ev(AM_EV_ENC, 2, 1);
             CHECK(HQN() >= 1 && amm.btn == 1 && nsent == 0);
             am.msg_ms = 0;
+            {
+                char ft[48];
+                am_pers_foot(ft, sizeof ft);
+                CHECK(strstr(ft, "PAD 3: BACK TO PARAM") != 0);
+            }
             frame();
             memcpy(was, fb, sizeof was);
             redraw();
@@ -6970,25 +7009,110 @@ int main(int argc, char **argv)
             dump("push_4_param_mouse");
             ev(AM_EV_FADER, 0, 50);                     /* the faders, the other pads: this mode's still */
             ev(AM_EV_PAD, 6, 100); ev(AM_EV_PAD, 6, 0);
-            press(AM_B_KNOB_BANK); press(AM_B_FADER_BANK);      /* (no page change meanwhile) */
-            CHECK(nsent == 3 && ABL_IS(0, 1u, 50u) && ABL_IS(1, 62u, 127u) && am.page == AM_PG_MOUSE &&
-                  abl.page == AM_ABP_DEVICE);
+            CHECK(nsent == 3 && ABL_IS(0, 1u, 50u) && ABL_IS(1, 62u, 127u) && am.page == AM_PG_MOUSE);
             nsent = 0;
-            ev(AM_EV_PAD, 3, 0);                        /* let go: PARAM again, the mouse button up, nothing stuck */
+            ev(AM_EV_PAD, 2, 100); ev(AM_EV_PAD, 2, 0); /* pad 3 again: PARAM, the mouse button up, nothing stuck */
             CHECK(!abl.peek && am.page == pg && amm.want == 0 && !amm.drag && nsent == 0 && AM_ABLV());
             am_pers_title(t, sizeof t);
             CHECK(!strcmp(t, "PARAM"));
             run_ms(300);
             frame();
-            CHECK(padled_rgb[3] == 0x005AFFu && amm.btn == 0);
+            CHECK(padled_rgb[2] == 0x005AFFu && amm.btn == 0);
             nsent = 0;
             turn(0, 1, 100);                            /* (the knobs: PARAM's again) */
             CHECK(nsent == 1 && ((sent[0] >> 16) & 127u) == 10u);
-            ev(AM_EV_PAD, 3, 100);                      /* held over a mode change: let go of */
+            ev(AM_EV_PAD, 2, 100); ev(AM_EV_PAD, 2, 0); /* FADER BANK meanwhile: off, the next page */
+            fm1_ms += 500; ev(AM_EV_ENC, 2, 1);
+            press(AM_B_FADER_BANK);
+            CHECK(!abl.peek && am.page == pg && abl.page == AM_ABP_SEL && amm.want == 0);
+            press(AM_B_KNOB_BANK);
+            ev(AM_EV_PAD, 2, 100); ev(AM_EV_PAD, 2, 0); /* on over a mode change: off */
             am_daw_leave();
             CHECK(!abl.peek && am.page == pg);
             am_daw_enter();
             abl = live2;
+#undef ABL_TEXT
+        }
+        {                                               /* GLOBE tapped: PEDAL SETUP; the pedal's action, TAP / MOMENTARY;
+                                                         * OFF: CC 64; KNOB BANK, GLOBE close it */
+            static uint16_t was[240 * 240];
+            uint8_t pg = am.page, ap = abl.page;
+            uint32_t a;
+            int d1, d2;
+            am_card_t k[8];
+            press(AM_B_GLOBE);
+            am_pers_title(t, sizeof t);
+            CHECK(abl.pset && am.page == pg && AM_ABLV() && !strcmp(t, "PEDAL SETUP") && am.aped == 0);
+            ABL_IN(38, 1 | 16);                         /* (Live: playing, LOOP on) */
+            am_pers_cards(k);
+            CHECK(!strcmp(k[0].val, "PLAY/STOP") && !strcmp(k[1].val, "TAP") && !strcmp(k[2].val, "ON") &&
+                  !strcmp(k[6].label, "LOOP") && !strcmp(k[6].val, "ON") && !strcmp(k[3].val, "OFF"));
+            frame();
+            CHECK(padled_rgb[0] == 0x00C8FFu && padled_rgb[1] == 0x001E28u && padled_rgb[15] == 0x28282Au &&
+                  padled_rgb[13] == 0);
+            nsent = 0;                                  /* PLAY / STOP, TAP: the script's PLAY, as before */
+            ev(AM_EV_PEDAL, 0, 1); ev(AM_EV_PEDAL, 0, 0);
+            CHECK(nsent == 2 && ABL_IS(0, 74u, 127u) && ABL_IS(1, 74u, 0u));
+            for (a = 0; a < AM_AP_OFF; a++) {           /* each action: TAP CC 37 = a + 1; MOMENTARY a + 33, a + 65 */
+                ev(AM_EV_PAD, a, 100); ev(AM_EV_PAD, a, 0);
+                CHECK((am.aped & 0x7Fu) == a);
+                nsent = 0;
+                ev(AM_EV_PEDAL, 0, 1); ev(AM_EV_PEDAL, 0, 0);
+                if (a)
+                    CHECK(nsent == 2 && ABL_IS(0, 37u, a + 1u) && ABL_IS(1, 37u, 0u));
+                ev(AM_EV_PAD, 15, 100); ev(AM_EV_PAD, 15, 0);
+                CHECK(am.aped == (a | AM_AP_MOM));
+                nsent = 0;
+                ev(AM_EV_PEDAL, 0, 1);
+                ev(AM_EV_PAD, 3, 100); ev(AM_EV_PAD, 3, 0);     /* (the pedal down: no change meanwhile) */
+                ev(AM_EV_PEDAL, 0, 0);
+                CHECK(nsent == 2 && ABL_IS(0, 37u, a + 33u) && ABL_IS(1, 37u, a + 65u) && am.aped == (a | AM_AP_MOM));
+                ev(AM_EV_PAD, 15, 100); ev(AM_EV_PAD, 15, 0);
+            }
+            press(AM_B_RIGHT);                          /* < >, K1, K2: the same picks */
+            CHECK(am.aped == AM_AP_OFF);
+            press(AM_B_RIGHT);
+            CHECK(am.aped == AM_AP_PLAYSTOP);
+            press(AM_B_LEFT);
+            ev(AM_EV_ENC, 0, -1);
+            CHECK(am.aped == AM_AP_CLIP);
+            ev(AM_EV_ENC, 0, 1);
+            CHECK(am.aped == AM_AP_OFF);
+            nsent = 0;                                  /* OFF: CC 64 as MIDI CTRL's, nothing to Live */
+            ev(AM_EV_PEDAL, 0, 1);
+            CHECK(last_msg(0xB0, 0, &d1, &d2) && d1 == 64 && d2 == 127 && nsent == 1);
+            ev(AM_EV_PEDAL, 0, 0);
+            CHECK(last_msg(0xB0, 0, &d1, &d2) && d1 == 64 && d2 == 0);
+            am_pers_cards(k);
+            CHECK(!strcmp(k[0].val, "OFF CC64") && !strcmp(k[1].val, "CC 64"));
+            ev(AM_EV_PAD, AM_AP_LOOP, 100); ev(AM_EV_PAD, AM_AP_LOOP, 0);
+            ev(AM_EV_ENC, 1, 1);
+            CHECK(am.aped == (AM_AP_LOOP | AM_AP_MOM));
+            frame();
+            memcpy(was, fb, sizeof was);
+            redraw();
+            CHECK(!memcmp(was, fb, sizeof was));
+            dump("push_pedal_setup");
+            nsent = 0;                                  /* the faders: this mode's meanwhile */
+            ev(AM_EV_FADER, 0, 40);
+            CHECK(nsent == 1 && ABL_IS(0, 1u, 40u));
+            press(AM_B_KNOB_BANK);                      /* KNOB BANK: closed, the page as it was */
+            CHECK(!abl.pset && abl.page == ap && am.page == pg);
+            press(AM_B_GLOBE);
+            press(AM_B_GLOBE);                          /* GLOBE again: closed */
+            CHECK(!abl.pset && abl.page == ap);
+            press(AM_B_GLOBE);
+            press(AM_B_PATCH);                          /* (PATCH there: nothing) */
+            CHECK(abl.pset && !abl.drums && am.page == pg);
+            ev(AM_EV_BTN, AM_B_GLOBE, 1);               /* GLOBE + < > (held with another): as before, no tap */
+            press(AM_B_RIGHT);
+            ev(AM_EV_BTN, AM_B_GLOBE, 0);
+            CHECK(abl.pset);
+            press(AM_B_GLOBE);
+            CHECK(am.page == pg && !abl.pset && AM_ABLV());
+            nsent = 0;                                  /* LOOP, MOMENTARY, outside the page too */
+            ev(AM_EV_PEDAL, 0, 1); ev(AM_EV_PEDAL, 0, 0);
+            CHECK(nsent == 2 && ABL_IS(0, 37u, AM_AP_LOOP + 33u) && ABL_IS(1, 37u, AM_AP_LOOP + 65u));
         }
         nsent = 0;
         turn(2, 1, 100);                                /* page 4, K3: PARAM 3 from 32; K7: the device has 6 */
@@ -7008,6 +7132,8 @@ int main(int argc, char **argv)
         CHECK(am_st.cur.mkproto == (AM_DW_ABL | 4u));     /* (bit 2: DAW PROTOCOL HUI) */
         boot();
         CHECK(am.dawm == AM_DW_ABL && am.dawp == AM_DW_HUI && am_mk.proto == AM_MK_MCU);
+        CHECK(am.aped == (AM_AP_LOOP | AM_AP_MOM));     /* (PEDAL SETUP's pick: kept over the reboot) */
+        am.aped = 0;
         am_pers_set(AM_P_MCU);
         run_ms(810);
         GLOBE_WITH(AM_B_FADER_BANK);                    /* FL STUDIO: the Mackie adapter, MCU */

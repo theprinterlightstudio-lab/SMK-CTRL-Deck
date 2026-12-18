@@ -706,11 +706,22 @@ it is held does nothing; a key already sounding before the button ends as usual.
   | 1 PUSH | PAN 1-4, SCENE, BOX, TRACK, TEMPO (the pads big) | 1-4 / 9-12 the clips of two rows, 5 / 13 their scenes, 6 ARM, 7 STOP, 8 / 16 rows up / down, 14 PLAY, 15 REC; PATCH: drums |
   | 2 PUSH KNOBS | the same, the knobs big | as page 1 |
   | 3 MIXER | VOL 1-4, PAN 1-4 | 1-4 MUTE (16: ARM), 9-12 SOLO |
-  | 4 PARAM | the device's PARAM 1-8 | 1 device on / off (CC 56, yellow) · 2 HOT SWAP (CC 57 127 on / 1 off, orange; tapped: on / off, held: on while held) · 4 (blue) held: Mouse Mode's knobs and screen, blinking green, let go: PARAM · 7 / 8 previous / next device (CC 62 / 63) · 9-16 devices 1-8 (CC 58 = 1-8; the one picked again: its next 8 parameters) · 3, 5, 6 nothing |
+  | 4 PARAM | the device's 8 parameters, titled with Live's names, their values as Live shows them ("-6.0 dB", "440 Hz"; % until a text arrives); top left the device's name | 1 device on / off (CC 56, yellow) · 2 HOT SWAP (CC 57 127 on / 1 off, orange; tapped: on / off, held: on while held) · 3 (blue) Mouse Mode's knobs and screen on / off (on: blinking green; KNOB / FADER BANK or leaving the mode: off, the mouse button up) · 4-6 the device's first 3 on / off parameters, found by the script (CC 26-28, count CC 29; magenta bright on, dim off, dark none) · 7 / 8 previous / next device (CC 62 / 63) · 9-16 devices 1-8 (CC 58 = 1-8: selected, appointed, shown and focused in Live; the one picked again: its next 8 parameters) |
   | 5 STRIP | the selected track's VOL PAN SEND A SEND B, MASTER, MASTER PAN, TRACK, TEMPO | as page 1 |
 
+  The script's texts (CC 34 = the slot, CC 35 = one ASCII character each, CC 36 = the end): slot 0 the device's name,
+  1-8 the parameters' names, 9-11 the toggles' names, 12-19 the parameters' values. Names go when they change; the
+  values in batches of what changed, at most 25 a second (at once for another device or bank).
   F1-F4 VOL 1-4; < > the track (GLOBE held, PARAM: the device); PARA rewind, FX forward, SEQ stop, SEQ PLAY, SEQ REC,
-  BT tap tempo; the pedal play / stop; GLOBE + PARA MIDI CTRL's Mouse Mode. The keys and wheels play as in DAW MODE.
+  BT tap tempo; GLOBE + PARA MIDI CTRL's Mouse Mode.
+  **GLOBE tapped: PEDAL SETUP** (before, a GLOBE tap alone did nothing in this mode; GLOBE held with KNOB BANK, FADER
+  BANK, PARA, < > works as before). The pedal's action: PLAY/STOP (the default), RECORD, SESSION RECORD, OVERDUB, STOP,
+  LOOP, METRONOME, TAP TEMPO, UNDO, CAPTURE MIDI, launch the selected SCENE, the selected CLIP, or OFF (CC 64 as MIDI
+  CTRL's); K1, < > or pads 1-13 pick it. MODE (K2, pad 16): TAP (each press) or HOLD (on while held, off at the release:
+  play, the records, overdub, loop, metronome; the others fire on the press). Cards 3-8: Live's PLAY, RECORD, SESSION
+  RECORD, OVERDUB, LOOP, METRONOME. GLOBE again, KNOB BANK or FADER BANK: closed. Saved in the settings record (`aped`;
+  a record from before: PLAY/STOP, TAP), apart from DAW MODE's pedal. To the script: PLAY/STOP TAP as before (CC 74),
+  the others CC 37 = action + 1 (TAP), + 33 down / + 65 up (HOLD); Live's states back on CC 38 (bits). The keys and wheels play as in DAW MODE.
 - **SMK SCREEN** (the Deck's window, live): `FIRMWARE_SCREEN_INTEGRATION.md`.
 
 ### The Deck's FX PAGES tab

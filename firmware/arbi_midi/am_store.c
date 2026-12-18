@@ -164,7 +164,9 @@ typedef struct {
     uint8_t split, spoint;                              /* v13: SPLIT (AM_SPL_*), its key (0..36: the upper zone's lowest) */
     uint8_t mkdaw;                                      /* whose button codes DAW MODE's MCU uses (AM_MKD_*); a v13 record
                                                          * from before has 0 here: the Mackie names */
-    uint8_t reserved[AM_ST_REC - 113u - 96u - 128u - 384u - 4u - 19u - 66u - 128u - 2u - 4u - 1u - 16u - 12u - 32u - 2u - 5u - 1u];
+    uint8_t aped;                                       /* ABLETON PUSH's pedal: AM_AP_* | 0x80 MOMENTARY; a record from
+                                                         * before has 0 here: PLAY / STOP, TAP */
+    uint8_t reserved[AM_ST_REC - 113u - 96u - 128u - 384u - 4u - 19u - 66u - 128u - 2u - 4u - 1u - 16u - 12u - 32u - 2u - 5u - 1u - 1u];
     uint32_t crc;                                       /* CRC-32 (IEEE) of every byte before it */
 } am_rec_t;
 _Static_assert(sizeof(am_rec_t) == AM_ST_REC, "am_rec_t is one 1024-byte slot");

@@ -14,13 +14,18 @@
  *              the active rows up / down (at the box's edge the box moves), 14 PLAY, 15 REC
  *              page 3: 1-4 MUTE, 9-12 SOLO of the box's tracks; 16: 1-4 become ARM, 8: MUTE again
  *              page 4 (PARAM): 1 the device on / off (yellow), 2 HOT SWAP (orange; tapped: on / off, held: while held),
- *              4 (blue) held: Mouse Mode's knobs and screen while held (blinking green), let go: back; 7 / 8 the previous /
- *              next device; 9-16 devices 1-8 (the one picked again: its next 8 parameters); 3, 5, 6 nothing
+ *              3 (blue) Mouse Mode's knobs and screen on / off (on: blinking green), 4-6 the device's first 3 on / off
+ *              parameters (magenta), 7 / 8 the previous / next device, 9-16 devices 1-8 (selected, appointed, shown in
+ *              Live; the one picked again: its next 8 parameters). Top left the device's name, the knobs the parameters'
+ *              names and values as Live shows them (the script's texts: CC 34 the slot, 35 a character, 36 the end)
  *   PATCH      the pads play notes (MIDI CTRL's: 36.. the bottom row, 44.. the top, its channel and curve) for drums and
  *              samples, on ARBI MIDI (Port 1: the port Live's tracks listen to); again: the clips. Not on pages 3, 4
  *   < >        the track; GLOBE held, page 4: the previous / next device, into racks; PARA rewind, FX forward, SEQ stop, SEQ PLAY, SEQ REC;
  *              BT tap tempo, lit on the beat while Live plays
- *   pedal      play / stop
+ *   pedal      PEDAL SETUP's: PLAY / STOP (CC 74 as PLAY), else CC 37: the action + 1 (TAP), + 33 held / + 65 let go
+ *              (MOMENTARY); OFF: CC 64 as MIDI CTRL's
+ *   GLOBE      tapped (before: nothing, a modifier alone): PEDAL SETUP (the pedal's action, TAP / MOMENTARY, Live's
+ *              transport states); again, KNOB BANK, FADER BANK: closed. Held with KNOB BANK, FADER BANK, PARA, < >: as before
  *   GLOBE + PARA  MIDI CTRL's Mouse Mode (am_mouse.c), its settings, knobs and pads; the faders, the transport and the
  *              keys stay this mode's. PARA held + a pad saves its position; PARA tapped, KNOB BANK, GLOBE + PARA: back
  * The keys, OCT- OCT+ and the wheels play as in DAW MODE. */
@@ -29,7 +34,8 @@
 #define AM_ABL_SHOW_MS 1000u                            /* page 1: a value in its knob's cell after a move */
 enum {
     AM_AC_VOL = 1, AM_AC_PAN = 5, AM_AC_PARAM = 10, AM_AC_SVOL = 20, AM_AC_SPAN, AM_AC_SENDA, AM_AC_SENDB, AM_AC_MASTER,
-    AM_AC_MPAN, AM_AC_DSCENE = 30, AM_AC_DBOX, AM_AC_DTRACK, AM_AC_DTEMPO, AM_AC_PAD = 40,
+    AM_AC_MPAN, AM_AC_TOGGLE = 26, AM_AC_NTOGGLE = 29, AM_AC_DSCENE = 30, AM_AC_DBOX, AM_AC_DTRACK, AM_AC_DTEMPO,
+    AM_AC_TSLOT = 34, AM_AC_TCHAR, AM_AC_TEND, AM_AC_SONG, AM_AC_SONGST, AM_AC_PAD = 40,
     AM_AC_DEVON = 56, AM_AC_HOTSWAP, AM_AC_DEVPICK, AM_AC_TRKPREV = 60,
     AM_AC_TRKNEXT, AM_AC_DEVPREV, AM_AC_DEVNEXT, AM_AC_DEVBANK = 65, AM_AC_TAP, AM_AC_BEAT, AM_AC_DEV, AM_AC_NDEV,
     AM_AC_REW = 71, AM_AC_FWD, AM_AC_STOP,
@@ -46,7 +52,10 @@ typedef struct { uint8_t cc, kind; char name[8]; } am_abl_ctl_t;
 enum { AM_ABP_CLIPS, AM_ABP_KNOBS, AM_ABP_TRACKS, AM_ABP_DEVICE, AM_ABP_SEL, AM_ABP_N };
 static const char *const AM_ABP_NAME[AM_ABP_N] = {"PUSH", "PUSH KNOBS", "MIXER", "PARAM", "STRIP"};
 #define AM_ABL_SWAP_MS 500u                             /* PARAM's pad 2 held this long: HOT SWAP while held */
-enum { AM_APP_ON = 0, AM_APP_SWAP = 1, AM_APP_MOUSE = 3, AM_APP_PREV = 6, AM_APP_NEXT = 7 };  /* PARAM's pads */
+enum { AM_APP_ON = 0, AM_APP_SWAP = 1, AM_APP_MOUSE = 2, AM_APP_TOG = 3, AM_APP_PREV = 6, AM_APP_NEXT = 7 };  /* PARAM's
+                                                                                                  * pads (3-5 toggles) */
+/* the script's texts: 0 the device's name, 1-8 the parameters' names, 9-11 the toggles', 12-19 the parameters' values */
+enum { AM_AT_DEV = 0, AM_AT_PNAME = 1, AM_AT_TNAME = 9, AM_AT_PTEXT = 12, AM_AT_N = 20 };
 static const am_abl_ctl_t AM_ABL_KNOB[4][8] = {
     {{5, AM_AK_PAN, "PAN"}, {6, AM_AK_PAN, "PAN"}, {7, AM_AK_PAN, "PAN"}, {8, AM_AK_PAN, "PAN"},
      {AM_AC_DSCENE, AM_AK_REL, "SCENE"}, {AM_AC_DBOX, AM_AK_REL, "BOX"}, {AM_AC_DTRACK, AM_AK_REL, "TRACK"},
@@ -68,7 +77,12 @@ static struct {
     uint32_t rx_ms, hello_ms, say_ms;
     uint32_t beat, beat_ms;                             /* the place in the beat, 0..999, at beat_ms */
     const am_abl_ctl_t *say;                            /* the control moved last: page 1 shows its value */
-    uint8_t peek, blink;                                /* PARAM's pad 4 held: Mouse Mode's knobs; its LED's phase */
+    uint8_t peek, blink;                                /* PARAM's pad 3 on: Mouse Mode's knobs; its LED's phase */
+    char dname[17], pname[8][10], tname[3][6], ptext[8][10];     /* the script's texts (above) */
+    char tbuf[21];                                      /* .. one coming: its slot, its length */
+    uint8_t tslot, tlen;
+    uint8_t pset, gdown;                                /* PEDAL SETUP shown; GLOBE down (tapped: it) */
+    uint8_t ped_dn;                                     /* the pedal's action down (MOMENTARY: its release owed) */
     uint8_t swap, swap_was;                             /* PARAM's pad 2 held: HOT SWAP's; on before it */
     uint32_t swap_ms;
 } abl;
@@ -102,6 +116,8 @@ static void am_abl_name(const am_abl_ctl_t *c, char *b, uint32_t n)   /* "PAN 5"
     if (c->cc < AM_AC_PARAM) {
         str_cpy(b + str_len(b), " ", n - str_len(b));
         fmt_int(b + str_len(b), (int32_t)abl.v[AM_AC_BOX] + 1 + (c->cc - 1) % 4);
+    } else if (c->cc < AM_AC_PARAM + 8u && abl.pname[c->cc - AM_AC_PARAM][0]) {  /* Live's name for it */
+        str_cpy(b, abl.pname[c->cc - AM_AC_PARAM], n);
     } else if (c->cc < AM_AC_PARAM + 8u) {
         str_cpy(b + str_len(b), " ", n - str_len(b));
         fmt_int(b + str_len(b), c->cc - AM_AC_PARAM + 1);
@@ -118,6 +134,8 @@ static void am_abl_text(const am_abl_ctl_t *c, char *b)               /* the val
     int32_t v = abl.v[c->cc];
     if (!am_abl_avail(c)) {
         str_cpy(b, "--", 10);
+    } else if (c->cc >= AM_AC_PARAM && c->cc < AM_AC_PARAM + 8u && abl.ptext[c->cc - AM_AC_PARAM][0]) {
+        str_cpy(b, abl.ptext[c->cc - AM_AC_PARAM], 10);  /* (Live's own: "-6.0 dB", "440 Hz", "On") */
     } else if (c->kind == AM_AK_VOL) {                  /* the script's dB: 0 silent, else dB + 110 */
         v = abl.v[AM_AC_DB + (c->cc < AM_AC_PAN ? c->cc - AM_AC_VOL : c->cc == AM_AC_SVOL ? 4u : 5u)];
         if (!v) {
@@ -169,11 +187,15 @@ static void am_abl_start(void)
 static int am_abl_peeking(void) { return AM_ABL() && abl.peek; }
 static int am_abl_drums(void) { return abl.drums && abl.page != AM_ABP_TRACKS && abl.page != AM_ABP_DEVICE; }
 static uint32_t am_abl_note(uint32_t p) { return p >= 8u ? 36u + (p - 8u) : 44u + p; }
+static int am_abl_tog(uint32_t p)                       /* PARAM's pads 4-6: the device has that toggle */
+{
+    return p >= AM_APP_TOG && p < AM_APP_TOG + 3u && p - AM_APP_TOG < abl.v[AM_AC_NTOGGLE];
+}
 static uint32_t am_abl_pad_cc(uint32_t p)               /* what pad p sends to the script; 0: its own function */
 {
     if (abl.page == AM_ABP_DEVICE)
         return p >= 8u ? AM_AC_DEVPICK : p == AM_APP_ON ? AM_AC_DEVON : p == AM_APP_PREV ? AM_AC_DEVPREV
-               : p == AM_APP_NEXT ? AM_AC_DEVNEXT : 0u;
+               : p == AM_APP_NEXT ? AM_AC_DEVNEXT : am_abl_tog(p) ? AM_AC_TOGGLE + p - AM_APP_TOG : 0u;
     if (abl.page == AM_ABP_TRACKS) {
         if ((p & 7u) == 7u)
             return 0;
@@ -187,17 +209,66 @@ static void am_abl_swap(int on)                         /* HOT SWAP on / off */
     abl.v[AM_AC_HOTSWAP] = (uint8_t)(on ? 127u : 0u);
     am_abl_cc(AM_AC_HOTSWAP, on ? 127u : 1u);
 }
+static const char *const AM_AP_NAME[AM_AP_N] = {"PLAY/STOP", "RECORD", "SESS REC", "OVERDUB", "STOP", "LOOP",
+                                                "METRONOME", "TAP TEMPO", "UNDO", "CAPTURE", "SCENE", "CLIP", "OFF CC64"};
+static void am_abl_peek_off(void);
+/* GLOBE tapped (ABLETON PUSH's own pages, its PARAM mouse; not MIDI CTRL's Mouse Mode): PEDAL SETUP opens / closes */
+static int am_abl_globe(void)
+{
+    if (AM_ABL_MOUSE() && !abl.peek)
+        return 0;
+    am_abl_peek_off();
+    am_abl_stop();
+    abl.pset = (uint8_t)!abl.pset;
+    am.dirty |= AM_D_ALL;
+    return 1;
+}
+static void am_abl_ped_set(uint32_t a, uint32_t mom)    /* PEDAL SETUP's pick: kept (saved 3 s later) */
+{
+    if (abl.ped_dn)
+        return;                                         /* (the pedal down: changed after its release) */
+    am.aped = (uint8_t)(a % AM_AP_N | (mom ? AM_AP_MOM : 0u));
+    am_save_later(AM_SAVE_NAV_MS);
+    am.dirty |= AM_D_CARDS | AM_D_PADS;
+}
+/* the pedal: its action in Live (TAP: on the press; MOMENTARY: held on, let go off); OFF: 0, CC 64 as MIDI CTRL's */
+static int am_abl_pedal(uint32_t on)
+{
+    uint32_t a = am.aped & 0x7Fu, mom = (am.aped & AM_AP_MOM) != 0;
+    if (!on && abl.ped_dn) {                            /* (its release: the action it started, whatever is picked now) */
+        uint32_t d = abl.ped_dn - 1u;
+        abl.ped_dn = 0;
+        if (d >= 0x40u)
+            am_abl_cc(AM_AC_SONG, 65u + (d & 0x3Fu));
+        else
+            am_abl_cc(d == 0x3Fu ? AM_AC_PLAY : AM_AC_SONG, 0u);
+        return 1;
+    }
+    if (a == AM_AP_OFF || am.pedal || !on)
+        return a != AM_AP_OFF && !am.pedal;
+    if (a == AM_AP_PLAYSTOP && !mom) {                  /* (as before: the script's PLAY) */
+        am_abl_cc(AM_AC_PLAY, 127u);
+        abl.ped_dn = 0x3Fu + 1u;
+    } else {
+        am_abl_cc(AM_AC_SONG, (mom ? 33u : 1u) + a);
+        abl.ped_dn = (uint8_t)((mom ? 0x40u : 0u) + a + 1u);
+    }
+    return 1;
+}
+static void am_abl_peek_off(void)                       /* PARAM's Mouse Mode off: PARAM again, the button up */
+{
+    if (!abl.peek)
+        return;
+    abl.peek = 0;
+    if (AM_ABL_MOUSE())
+        am_page_to(am.mret);
+    am.dirty |= AM_D_ALL;
+}
 static void am_abl_pad_release(uint32_t p)              /* (what it started, whatever the page is now) */
 {
     uint32_t h = abl.hold[p];
     abl.hold[p] = 0;
     abl.held &= (uint16_t)~(1u << p);
-    if (p == AM_APP_MOUSE && abl.peek) {                /* PARAM's pad 4 let go: Mouse Mode left, its button up */
-        abl.peek = 0;
-        if (AM_ABL_MOUSE())
-            am_page_to(am.mret);
-        am.dirty |= AM_D_ALL;
-    }
     if (p == AM_APP_SWAP && abl.swap) {                 /* tapped: on / off; held: was on while held */
         int held = fm1_ms - abl.swap_ms >= AM_ABL_SWAP_MS;
         abl.swap = 0;
@@ -231,13 +302,15 @@ static void am_abl_pad_press(uint32_t p, uint32_t vel)
             abl.swap_ms = fm1_ms;
             if (!abl.swap_was)
                 am_abl_swap(1);
-        } else if (p == AM_APP_MOUSE && !AM_ABL_MOUSE()) {      /* Mouse Mode's knobs and screen while held */
+        } else if (p == AM_APP_MOUSE && abl.peek) {    /* Mouse Mode's knobs and screen: on / off */
+            am_abl_peek_off();
+        } else if (p == AM_APP_MOUSE && !AM_ABL_MOUSE()) {
             uint8_t km = am.kmret;
             abl.peek = 1;
             am.mret = am.page;
             am_page_to(AM_PG_MOUSE);
             am.kmret = km;
-        }                                               /* (pads 3, 5, 6: nothing) */
+        }                                               /* (pads 4-6 without a toggle: nothing) */
         return;
     }
     if (abl.hold[p])
@@ -250,6 +323,7 @@ static void am_abl_stop(void)                           /* the pads held let go 
     uint32_t i;
     for (i = 0; i < 16u; i++)
         am_abl_pad_release(i);
+    am_abl_peek_off();
 }
 /* the place in the beat now, 0..999: run here at Live's tempo, as the script's word comes only every 100 ms or so */
 static uint32_t am_abl_beat(void)
@@ -281,7 +355,7 @@ static void am_abl_poll(void)
     }
     if (!abl.linked && fm1_ms - abl.hello_ms >= 1000u)
         am_abl_hello();
-    if (abl.peek && ((fm1_ms / 250u) & 1u) != abl.blink) {     /* PARAM's pad 4 held: it blinks */
+    if (abl.peek && ((fm1_ms / 250u) & 1u) != abl.blink) {     /* PARAM's Mouse Mode on: pad 3 blinks */
         abl.blink ^= 1u;
         am.dirty |= AM_D_PADS;
     }
@@ -316,12 +390,62 @@ static const uint8_t AM_ABL_BTN[AM_NBTN] = {
 static int am_abl_event(const am_ev_t *e)
 {
     uint32_t on = e->val != 0;
-    if (abl.peek && AM_ABL_MOUSE()) {                   /* PARAM's pad 4 held: the knobs Mouse Mode's, the rest this
-                                                         * mode's; no page change meanwhile */
+    if (e->kind == AM_EV_BTN && e->id == AM_B_GLOBE) {  /* tapped alone: PEDAL SETUP (held with another: as before) */
+        if (on) {
+            abl.gdown = 1;
+            am.globe_used = 0;
+        } else if (abl.gdown) {
+            abl.gdown = 0;
+            if (!am.globe_used)
+                am_abl_globe();
+        }
+        return 0;
+    }
+    if (abl.pset) {                                     /* PEDAL SETUP: K1 / < > the action, K2 / pad 16 the mode, pads
+                                                         * 1-13 the action; KNOB BANK, FADER BANK: closed; PATCH: GLOBAL */
+        uint32_t a = am.aped & 0x7Fu, mom = (am.aped & AM_AP_MOM) != 0;
+        if (e->kind == AM_EV_ENC && e->id < 2u && e->val) {
+            if (e->id == 0u)
+                am_abl_ped_set(e->val > 0 ? (a + 1u < AM_AP_N ? a + 1u : a) : (a ? a - 1u : 0u), mom);
+            else
+                am_abl_ped_set(a, e->val > 0);
+            return 1;
+        }
+        if (e->kind == AM_EV_ENC)
+            return 1;
+        if (e->kind == AM_EV_PAD && e->id < 16u) {
+            abl.held = (uint16_t)(on ? abl.held | 1u << e->id : abl.held & ~(1u << e->id));
+            if (on && e->id < AM_AP_N)
+                am_abl_ped_set(e->id, mom);
+            else if (on && e->id == 15u)
+                am_abl_ped_set(a, !mom);
+            am.dirty |= AM_D_PADS;
+            return 1;
+        }
+        if (e->kind == AM_EV_BTN && (e->id == AM_B_LEFT || e->id == AM_B_RIGHT) && !am_btn_held(AM_B_GLOBE)) {
+            if (on)
+                am_abl_ped_set(e->id == AM_B_RIGHT ? (a + 1u) % AM_AP_N : (a + AM_AP_N - 1u) % AM_AP_N, mom);
+            return 1;
+        }
+        if (e->kind == AM_EV_BTN && (e->id == AM_B_KNOB_BANK || e->id == AM_B_FADER_BANK) && !am_btn_held(AM_B_GLOBE)) {
+            if (on) {
+                abl.pset = 0;
+                abl.held = 0;
+                am.dirty |= AM_D_ALL;
+            }
+            return 1;
+        }
+        if (e->kind == AM_EV_BTN && e->id == AM_B_PATCH)
+            return 1;
+    }
+    if (abl.peek && AM_ABL_MOUSE()) {                   /* PARAM's Mouse Mode: the knobs Mouse Mode's, the rest this
+                                                         * mode's; KNOB BANK / FADER BANK: off, then the page */
         if (e->kind == AM_EV_ENC)
             return am_ctrl_event(e);
-        if (e->kind == AM_EV_BTN && (e->id == AM_B_KNOB_BANK || e->id == AM_B_FADER_BANK || e->id == AM_B_PATCH ||
-                                     (e->id == AM_B_PARA && am_btn_held(AM_B_GLOBE))))
+        if (e->kind == AM_EV_BTN && on && (e->id == AM_B_KNOB_BANK || e->id == AM_B_FADER_BANK) &&
+            !am_btn_held(AM_B_GLOBE))
+            am_abl_peek_off();
+        else if (e->kind == AM_EV_BTN && (e->id == AM_B_PATCH || (e->id == AM_B_PARA && am_btn_held(AM_B_GLOBE))))
             return 1;
     } else if (e->kind == AM_EV_BTN && e->id == AM_B_PARA && on && am_btn_held(AM_B_GLOBE)) {
         am.globe_used = 1;
@@ -374,11 +498,9 @@ static int am_abl_event(const am_ev_t *e)
             am.dirty |= AM_D_PADS;
         }
         return 1;
-    case AM_EV_PEDAL:                                   /* PLAY / STOP (a sustain from before this mode: its release) */
-        if (am.pedal)
-            return 0;
-        am_abl_cc(AM_AC_PLAY, on ? 127u : 0u);
-        return 1;
+    case AM_EV_PEDAL:                                   /* PEDAL SETUP's action (a sustain from before this mode: its
+                                                         * release) */
+        return am_abl_pedal(on);
     case AM_EV_BTN:
         if ((e->id == AM_B_LEFT || e->id == AM_B_RIGHT) && am_btn_held(AM_B_GLOBE)) {   /* (other pages: as without GLOBE) */
             uint32_t next = e->id == AM_B_RIGHT;
@@ -428,6 +550,31 @@ static void am_abl_rx(const uint8_t *p)
         am_abl_beat_rx(v);
         return;
     }
+    if (cc == AM_AC_TSLOT) {                            /* a text: its slot, its characters, its end */
+        abl.tslot = (uint8_t)v;
+        abl.tlen = 0;
+        return;
+    }
+    if (cc == AM_AC_TCHAR) {
+        if (abl.tlen < sizeof abl.tbuf - 1u)
+            abl.tbuf[abl.tlen++] = (char)(v >= 32u && v < 127u ? v : '?');
+        return;
+    }
+    if (cc == AM_AC_TEND) {
+        uint32_t k = abl.tslot;
+        abl.tbuf[abl.tlen] = 0;
+        if (k == AM_AT_DEV)
+            str_cpy(abl.dname, abl.tbuf, sizeof abl.dname);
+        else if (k < AM_AT_TNAME)
+            str_cpy(abl.pname[k - AM_AT_PNAME], abl.tbuf, sizeof abl.pname[0]);
+        else if (k < AM_AT_PTEXT)
+            str_cpy(abl.tname[k - AM_AT_TNAME], abl.tbuf, sizeof abl.tname[0]);
+        else if (k < AM_AT_N)
+            str_cpy(abl.ptext[k - AM_AT_PTEXT], abl.tbuf, sizeof abl.ptext[0]);
+        abl.tslot = 0xFFu;
+        am.dirty |= k == AM_AT_DEV ? AM_D_HEAD : k < AM_AT_TNAME || k >= AM_AT_PTEXT ? AM_D_CARDS : AM_D_PADS;
+        return;
+    }
     if (cc == AM_AC_HELLO || abl.v[cc] == v)
         return;
     abl.v[cc] = (uint8_t)v;
@@ -440,15 +587,37 @@ static void am_abl_rx(const uint8_t *p)
 }
 static void am_abl_title(char *b, uint32_t n)
 {
+    if (abl.pset) {
+        str_cpy(b, "PEDAL SETUP", n);
+        return;
+    }
     if (!abl.linked) {
         str_cpy(b, "NO LIVE", n);
         return;
     }
     str_cpy(b, abl.page == AM_ABP_CLIPS && abl.drums ? "PUSH DRUMS" : AM_ABP_NAME[abl.page % AM_ABP_N], n);
 }
+/* the header's left side on PARAM: the device's name (else ABLETON PUSH); 1 = given */
+static int am_abl_head(char *b, uint32_t n)
+{
+    if (!AM_ABLV() || abl.pset || abl.page != AM_ABP_DEVICE || !abl.linked || !abl.v[AM_AC_NDEV] || !abl.dname[0])
+        return 0;
+    str_cpy(b, abl.dname, n);
+    return 1;
+}
 static void am_abl_cards(am_card_t *out)
 {
     uint32_t i;
+    if (abl.pset) {                                     /* PEDAL SETUP: the action, the mode, Live's states */
+        static const char *const ST[6] = {"PLAY", "RECORD", "S.REC", "OVDUB", "LOOP", "METRO"};
+        uint32_t a = am.aped & 0x7Fu;
+        am_card_set(&out[0], "ACTION", AM_AP_NAME[a % AM_AP_N], "", -1, 0);
+        am_card_set(&out[1], "MODE", a == AM_AP_OFF ? "CC 64" : am.aped & AM_AP_MOM ? "HOLD" : "TAP", "", -1, 0);
+        for (i = 0; i < 6u; i++)
+            am_card_set(&out[2u + i], ST[i], !abl.linked ? "--" : (abl.v[AM_AC_SONGST] >> i) & 1u ? "ON" : "OFF", "",
+                        -1, !abl.linked || !((abl.v[AM_AC_SONGST] >> i) & 1u));
+        return;
+    }
     for (i = 0; i < 8u; i++) {
         const am_abl_ctl_t *c = am_abl_ctl(i);
         char n[16], t[16];
@@ -493,11 +662,18 @@ static void am_abl_pad_rgb(uint32_t p, uint8_t *rgb)
                                          {{40, 40, 42}, {230, 230, 230}}};
     uint32_t held = (abl.held >> p) & 1u, s;
     const uint8_t *c;
+    if (abl.pset) {                                     /* PEDAL SETUP: pads 1-13 the actions (the one picked bright),
+                                                         * 16 the mode (amber: MOMENTARY) */
+        static const uint8_t PICK[2][3] = {{0, 30, 40}, {0, 200, 255}}, MODE[2][3] = {{40, 40, 42}, {255, 140, 0}};
+        c = p < AM_AP_N ? PICK[p == (am.aped & 0x7Fu)] : p == 15u ? MODE[(am.aped & AM_AP_MOM) != 0] : NONE;
+        memcpy(rgb, held ? WHITE : c, 3);
+        return;
+    }
     if (abl.page == AM_ABP_DEVICE) {                    /* PARAM: on / off yellow, HOT SWAP orange, the mouse blue (held:
                                                          * blinking green), the device's arrows, the devices 1-8 */
         static const uint8_t YEL[2][3] = {{50, 44, 0}, {255, 230, 0}}, ORA[2][3] = {{54, 22, 0}, {255, 110, 0}},
                              BLUE[3] = {0, 90, 255}, GRN[2][3] = {{0, 0, 0}, {0, 230, 40}}, ARROW[3] = {70, 70, 70},
-                             DEV[2][3] = {{0, 30, 40}, {0, 200, 255}};
+                             DEV[2][3] = {{0, 30, 40}, {0, 200, 255}}, MAG[2][3] = {{48, 0, 40}, {255, 0, 200}};
         int dev = abl.linked && abl.v[AM_AC_NDEV];
         c = NONE;
         if (p == AM_APP_ON && dev)
@@ -506,6 +682,8 @@ static void am_abl_pad_rgb(uint32_t p, uint8_t *rgb)
             c = ORA[held || abl.v[AM_AC_HOTSWAP]];
         else if (p == AM_APP_MOUSE)
             c = abl.peek ? GRN[!((fm1_ms / 250u) & 1u)] : BLUE;
+        else if (am_abl_tog(p) && abl.linked)
+            c = MAG[held || abl.v[AM_AC_TOGGLE + p - AM_APP_TOG]];
         else if ((p == AM_APP_PREV || p == AM_APP_NEXT) && dev)
             c = held ? WHITE : ARROW;
         else if (p >= 8u && abl.linked && p - 8u < abl.v[AM_AC_NDEV])
@@ -557,10 +735,19 @@ static void am_abl_ctl_text(uint32_t k, char *b, uint32_t n)          /* the con
 /* the small pads' labels: page 3's "1" "S1" "A1" (the track's number; lit: not muted) and the picks; "" the others */
 static void am_abl_small_text(uint32_t p, char *b, uint32_t n)
 {
-    static const char *const PARAM[8] = {"ON", "HOT", "", "MSE", "", "", "<", ">"};
+    static const char *const PARAM[8] = {"ON", "HOT", "MSE", "", "", "", "<", ">"};
+    static const char *const PED[AM_AP_N] = {"P/S", "REC", "SREC", "OVR", "STP", "LOOP", "MET", "TAP", "UND", "CAP",
+                                            "SCN", "CLIP", "OFF"};
     b[0] = 0;
-    if (abl.page == AM_ABP_DEVICE) {                    /* PARAM: what the pads do; 9-16 the devices' numbers */
-        if (p < 8u)
+    if (abl.pset) {
+        str_cpy(b, p < AM_AP_N ? PED[p] : p == 15u ? (am.aped & AM_AP_MOM ? "HLD" : "TAP") : "", n);
+        return;
+    }
+    if (abl.page == AM_ABP_DEVICE) {                    /* PARAM: what the pads do, the toggles' names (4 letters);
+                                                         * 9-16 the devices' numbers */
+        if (am_abl_tog(p) && abl.linked)
+            str_cpy(b, abl.tname[p - AM_APP_TOG], n < 5u ? n : 5u);
+        else if (p < 8u)
             str_cpy(b, PARAM[p], n);
         else if (abl.linked && p - 8u < abl.v[AM_AC_NDEV])
             fmt_int(b, (int32_t)p - 7);

@@ -30,7 +30,23 @@ CC_PAD = 40             # 40-55 from the SMK: pads 1-16, 127 / 0
 CC_CLIP = 40            # 40-55 to the SMK: the box's clips' states, row by row
 CC_DEVICE_ON = 56       # PARAM pad 1: pressed 127 toggles the selected device's Device On; back: 127 on / 0 off
 CC_HOT_SWAP = 57        # PARAM pad 2: 127 Hot-Swap on, 1 off (0: let go); back: 127 on / 0 off
-CC_DEVICE_PICK = 58     # PARAM pads 9-16: 1-8 selects device 1-8 (the selected one again: its next 8 parameters)
+CC_DEVICE_PICK = 58     # PARAM pads 9-16: 1-8 selects device 1-8, appoints it, shows and focuses it (the selected
+                        # one again: its next 8 parameters)
+CC_TOGGLE = 26          # 26-28 PARAM pads 4-6: pressed 127 toggles the device's on/off parameter 1-3; back 127 / 0
+CC_TOGGLE_COUNT = 29    # how many of those the device has, 0-3
+CC_TEXT_SLOT = 34       # a text to the SMK: CC 34 = its slot, CC 35 one character each (ASCII 32-126), CC 36 the end
+CC_TEXT_CHAR = 35
+CC_TEXT_END = 36
+CC_SONG = 37            # the pedal (PEDAL SETUP): action + 1 tapped, + 33 held down (MOMENTARY), + 65 let go; 0 nothing
+CC_SONG_STATE = 38      # to the SMK: bits playing, record, session record, overdub, loop, metronome
+SONG_ACTIONS = ('play_stop', 'record', 'session_record', 'overdub', 'stop', 'loop', 'metronome', 'tap_tempo', 'undo',
+                'capture_midi', 'launch_scene', 'launch_clip')   # (12, OFF: the SMK's own CC 64, nothing here)
+TEXT_DEVICE = 0         # the slots: the selected device's name; 1-8 the 8 parameters' names; 9-11 the toggles'
+TEXT_PARAM_NAME = 1     # names; 12-19 the 8 parameters' values as Live shows them ("-6.0 dB", "440 Hz", "On")
+TEXT_TOGGLE_NAME = 9
+TEXT_PARAM_VALUE = 12
+TEXT_LEN = (20, 12)     # the device's name, the others: characters at most
+TEXT_VALUE_S = 0.04     # the values' texts: a batch (what changed) at most 25 times a second
 CC_TRACK_PREV = 60
 CC_TRACK_NEXT = 61
 CC_DEVICE_PREV = 62
@@ -126,13 +142,16 @@ class SMK_AbletonPush(ControlSurface):
         self._device_bank = 0
         self._device = None
         self._sent = {}
+        self._texts = {}
+        self._text_at = 0.0
+        self._text_bank = None
         self._held_until = {}
         self._pads = set()
         self._resend_at = 0
         self._heartbeat_at = 0.0
         self._failure = None
         self._show_box()
-        self.log_message('SMK_AbletonPush ready: channel 9, use ARBI MIDI (Port 2)')
+        self.log_message('SMK_AbletonPush ready (v3: PARAM pads, names, values, PEDAL SETUP): channel 9, use ARBI MIDI (Port 2)')
 
     # ---- Live's callbacks
 
@@ -157,6 +176,7 @@ class SMK_AbletonPush(ControlSurface):
     def refresh_state(self):
         super(SMK_AbletonPush, self).refresh_state()
         self._sent = {}
+        self._texts = {}
 
     def disconnect(self):
         self._c_instance.set_session_highlight(-1, -1, -1, -1, False)
@@ -239,12 +259,61 @@ class SMK_AbletonPush(ControlSurface):
             self.song().view.select_device(devices[clamp(index, 0, len(devices) - 1)])
 
     def _pick_device(self, index):
+        """Device index of the selected track: selected, appointed (the blue hand), shown and focused in Live."""
         devices = self._devices()
-        if index < len(devices):
-            if self.song().view.selected_track.view.selected_device == devices[index]:
-                self._device_bank += 1
+        if index >= len(devices):
+            return
+        device = devices[index]
+        if self.song().view.selected_track.view.selected_device == device:
+            self._device_bank += 1
+        self.song().view.select_device(device)
+        try:
+            self.song().appointed_device = device
+        except Exception:
+            pass
+        view = Live.Application.get_application().view
+        view.show_view('Detail')
+        view.show_view('Detail/DeviceChain')
+        view.focus_view('Detail/DeviceChain')
+
+    def _song_action(self, index, how):
+        """The pedal's action: 'tap' toggles / fires it; 'down' / 'up' (MOMENTARY): on while held, where that means
+        something (play, the records, overdub, loop, metronome); the others fire on 'down' alone."""
+        if index >= len(SONG_ACTIONS):
+            return
+        song, name = self.song(), SONG_ACTIONS[index]
+        switches = {'record': 'record_mode', 'session_record': 'session_record', 'overdub': 'arrangement_overdub',
+                    'loop': 'loop', 'metronome': 'metronome'}
+        if name in switches:
+            if how == 'tap':
+                setattr(song, switches[name], not getattr(song, switches[name]))
             else:
-                self.song().view.select_device(devices[index])
+                setattr(song, switches[name], how == 'down')
+        elif name == 'play_stop':
+            if how == 'tap':
+                self._play_stop()
+            elif how == 'down':
+                song.start_playing()
+            else:
+                song.stop_playing()
+        elif how == 'up':
+            return
+        elif name == 'stop':
+            song.stop_playing()
+        elif name == 'tap_tempo':
+            song.tap_tempo()
+        elif name == 'undo':
+            if song.can_undo:
+                song.undo()
+        elif name == 'capture_midi':
+            if song.can_capture_midi:
+                song.capture_midi()
+        elif name == 'launch_scene':
+            song.view.selected_scene.fire()
+        elif name == 'launch_clip':
+            slot = song.view.highlighted_clip_slot
+            if slot is not None:
+                slot.fire()
 
     def _hot_swap(self, on):
         view = Live.Application.get_application().view
@@ -252,9 +321,36 @@ class SMK_AbletonPush(ControlSurface):
             view.toggle_browse()
 
     def _device_on(self):
-        """The selected device's parameter 0, Device On."""
+        """The selected device's Device On: parameter 0 (Live's devices, racks and plug-ins alike), else found by name."""
         device = self.song().view.selected_track.view.selected_device
-        return list(device.parameters)[0] if device is not None and len(device.parameters) else None
+        if device is None:
+            return None
+        parameters = list(device.parameters)
+        for parameter in parameters[:1] + parameters:
+            if parameter.original_name == 'Device On' or parameter.name == 'Device On':
+                return parameter
+        self.log_message('SMK_AbletonPush: %s has no Device On' % device.name)
+        return None
+
+    def _toggles(self):
+        """The selected device's first 3 on / off parameters (two values), Device On left out."""
+        device = self.song().view.selected_track.view.selected_device
+        if device is None:
+            return []
+        switch = self._device_on()
+        found = []
+        for parameter in device.parameters:
+            if parameter == switch or not parameter.is_enabled or not parameter.is_quantized:
+                continue
+            if len(list(parameter.value_items)) == 2 or parameter.max - parameter.min == 1:
+                found.append(parameter)
+                if len(found) == 3:
+                    break
+        return found
+
+    @staticmethod
+    def _flip(parameter):
+        parameter.value = parameter.min if parameter.value > parameter.min else parameter.max
 
     def _device_parameters(self):
         """The selected device's 8 parameters in the bank (parameter 0, Device On, left out)."""
@@ -274,6 +370,7 @@ class SMK_AbletonPush(ControlSurface):
     def _on_cc(self, cc, value):
         if cc == CC_HELLO:
             self._sent = {}
+            self._texts = {}
             self._show_box()
             return
         if CC_VOLUME <= cc < CC_PARAM + 8 or CC_SELECTED <= cc < CC_SELECTED + 6:
@@ -285,6 +382,9 @@ class SMK_AbletonPush(ControlSurface):
         elif cc == CC_DEVICE_PICK:
             if value:
                 self._pick_device(value - 1)
+        elif cc == CC_SONG:
+            if value:
+                self._song_action((value - 1) % 32, 'tap' if value < 33 else 'down' if value < 65 else 'up')
         elif cc == CC_HOT_SWAP:
             if value:
                 self._hot_swap(value == 127)
@@ -410,7 +510,11 @@ class SMK_AbletonPush(ControlSurface):
         elif cc == CC_DEVICE_ON:
             switch = self._device_on()
             if switch is not None and switch.is_enabled:
-                switch.value = switch.min if switch.value > switch.min else switch.max
+                self._flip(switch)
+        elif CC_TOGGLE <= cc < CC_TOGGLE + 3:
+            toggles = self._toggles()
+            if cc - CC_TOGGLE < len(toggles):
+                self._flip(toggles[cc - CC_TOGGLE])
         elif cc == CC_TAP_TEMPO:
             song.tap_tempo()
         elif cc in (CC_REWIND, CC_FORWARD):
@@ -430,6 +534,24 @@ class SMK_AbletonPush(ControlSurface):
         if self._sent.get(cc) != value and time.time() >= self._held_until.get(cc, 0.0):
             self._sent[cc] = value
             self._send_midi((STATUS, cc, value))
+
+    def _send_text(self, slot, text):
+        """A text to the SMK when it changed: its slot, its characters (ASCII; others '?'), the end."""
+        text = ''.join(c if 32 <= ord(c) < 127 else '?' for c in text)[:TEXT_LEN[slot != TEXT_DEVICE]]
+        if self._texts.get(slot) == text:
+            return
+        self._texts[slot] = text
+        self._send_midi((STATUS, CC_TEXT_SLOT, slot))
+        for c in text:
+            self._send_midi((STATUS, CC_TEXT_CHAR, ord(c)))
+        self._send_midi((STATUS, CC_TEXT_END, 0))
+
+    @staticmethod
+    def _value_text(parameter):
+        try:
+            return parameter.str_for_value(parameter.value)
+        except Exception:
+            return str(parameter)
 
     def _send_beat(self):
         song = self.song()
@@ -511,6 +633,22 @@ class SMK_AbletonPush(ControlSurface):
         self._send_cc(CC_PARAM_COUNT, len(parameters))
         for index, parameter in enumerate(parameters):
             self._send_cc(CC_PARAM + index, param_to_cc(parameter))
+        toggles = self._toggles()
+        self._send_cc(CC_TOGGLE_COUNT, len(toggles))
+        for index, parameter in enumerate(toggles):
+            self._send_cc(CC_TOGGLE + index, 127 if parameter.value > parameter.min else 0)
+        self._send_text(TEXT_DEVICE, device.name if device is not None else '')
+        for index in range(8):
+            self._send_text(TEXT_PARAM_NAME + index, parameters[index].name if index < len(parameters) else '')
+        for index in range(3):
+            self._send_text(TEXT_TOGGLE_NAME + index, toggles[index].name if index < len(toggles) else '')
+        bank = (device, self._device_bank)
+        if bank != self._text_bank or time.time() - self._text_at >= TEXT_VALUE_S:   # (another device or bank: now)
+            self._text_bank = bank
+            self._text_at = time.time()
+            for index in range(8):
+                self._send_text(TEXT_PARAM_VALUE + index,
+                                self._value_text(parameters[index]) if index < len(parameters) else '')
 
         for row in range(SCENES):
             for column in range(TRACKS):
@@ -525,6 +663,9 @@ class SMK_AbletonPush(ControlSurface):
                     15 in self._pads)
         for index, on in enumerate(controls):
             self._send_cc(CC_CONTROL + index, STATE_ON if on else STATE_READY)
+        self._send_cc(CC_SONG_STATE, sum(1 << bit for bit, on in enumerate(
+            (song.is_playing, song.record_mode, song.session_record, song.arrangement_overdub, song.loop,
+             song.metronome)) if on))
         self._send_cc(CC_PLAY, 127 if song.is_playing else 0)
         self._send_cc(CC_RECORD, 127 if song.record_mode else 0)
 
