@@ -7,10 +7,18 @@
 
 from __future__ import absolute_import, print_function, unicode_literals
 
+import datetime
+import json
+import os
 import time
 
 import Live
 from _Framework.ControlSurface import ControlSurface
+
+try:    # Live's own parameter banks for its devices (the ones Push uses): the names per bank, the "best of" bank
+    from _Generic.Devices import BANK_NAME_DICT, DEVICE_BOB_DICT, DEVICE_DICT
+except Exception:   # (not there: the devices' own order)
+    BANK_NAME_DICT, DEVICE_BOB_DICT, DEVICE_DICT = {}, {}, {}
 
 CHANNEL = 8
 STATUS = 0xB0 | CHANNEL
@@ -45,7 +53,14 @@ TEXT_DEVICE = 0         # the slots: the selected device's name; 1-8 the 8 param
 TEXT_PARAM_NAME = 1     # names; 12-19 the 8 parameters' values as Live shows them ("-6.0 dB", "440 Hz", "On")
 TEXT_TOGGLE_NAME = 9
 TEXT_PARAM_VALUE = 12
-TEXT_LEN = (20, 12)     # the device's name, the others: characters at most
+TEXT_LEARN = 20         # LEARN: the control clicked in Live ('' none, '!' not the selected device's)
+TEXT_BANK = 21          # the bank's name (Live's own banks), '' none
+TEXT_LEN = (20, 12)     # the device's name and LEARN's, the others: characters at most
+CC_LEARN = 39           # from the SMK (PARAM, SEQ REC held): 127 / 0 LEARN on / off; 1-8 knob 1-8, 9-11 pad 4-6 take
+                        # the control clicked in Live (+ 32: back to Live's own); 64 the device's all back
+CC_LEARNED = 18         # 18 / 19 to the SMK: the learned ones, bits: knobs 1-7; knob 8, pads 4-6
+RACKS = ('InstrumentGroupDevice', 'DrumGroupDevice', 'AudioEffectGroupDevice', 'MidiEffectGroupDevice')
+LEARN_FILE = os.path.join(os.path.expanduser('~'), 'Documents', 'SMK37_Mouse', 'ableton_learn.json')
 TEXT_VALUE_S = 0.04     # the values' texts: a batch (what changed) at most 25 times a second
 CC_TRACK_PREV = 60
 CC_TRACK_NEXT = 61
@@ -150,8 +165,12 @@ class SMK_AbletonPush(ControlSurface):
         self._resend_at = 0
         self._heartbeat_at = 0.0
         self._failure = None
+        self._learning = False
+        self._bank_cache = None
+        self._learn_file = LEARN_FILE
+        self._learned = self._load_learned()
         self._show_box()
-        self.log_message('SMK_AbletonPush ready (v3: PARAM pads, names, values, PEDAL SETUP): channel 9, use ARBI MIDI (Port 2)')
+        self.log_message('SMK_AbletonPush ready (v4: PARAM pads, names, values, PEDAL SETUP, best-of banks, LEARN): channel 9, use ARBI MIDI (Port 2)')
 
     # ---- Live's callbacks
 
@@ -175,6 +194,7 @@ class SMK_AbletonPush(ControlSurface):
 
     def refresh_state(self):
         super(SMK_AbletonPush, self).refresh_state()
+        self._bank_cache = None
         self._sent = {}
         self._texts = {}
 
@@ -333,7 +353,8 @@ class SMK_AbletonPush(ControlSurface):
         return None
 
     def _toggles(self):
-        """The selected device's first 3 on / off parameters (two values), Device On left out."""
+        """Pads 4-6: the selected device's first 3 on / off parameters (two values, Device On left out); a pad LEARNed:
+        its control instead. None: nothing on that pad."""
         device = self.song().view.selected_track.view.selected_device
         if device is None:
             return []
@@ -346,29 +367,174 @@ class SMK_AbletonPush(ControlSurface):
                 found.append(parameter)
                 if len(found) == 3:
                     break
+        found += [None] * (3 - len(found))
+        learned = self._learned_for(device).get('pads', {})
+        for index in range(3):
+            parameter = self._find(device, learned.get(str(index)))
+            if parameter is not None:
+                found[index] = parameter
+        while found and found[-1] is None:
+            found.pop()
         return found
 
     @staticmethod
     def _flip(parameter):
         parameter.value = parameter.min if parameter.value > parameter.min else parameter.max
 
-    def _device_parameters(self):
-        """The selected device's 8 parameters in the bank (parameter 0, Device On, left out)."""
+    @staticmethod
+    def _banks(device):
+        """The device's banks of 8 (None: a gap) and their names: Live's own for its devices ("Best of" first, as Push);
+        racks (their macros), plug-ins (Configure's order), Max and the others: their parameters in order, no name."""
+        def by_name(name):
+            for parameter in device.parameters:
+                if name and parameter.original_name == name:
+                    return parameter
+            return None
+        kind = device.class_name
+        if kind in DEVICE_DICT and kind not in RACKS:
+            banks = [[by_name(name) for name in bank][:8] for bank in DEVICE_DICT[kind]]
+            names = list(BANK_NAME_DICT.get(kind, ()))
+            names += [''] * (len(banks) - len(names))
+            best = DEVICE_BOB_DICT.get(kind)
+            best = (best if isinstance(best[0], str) else best[0]) if best else None
+            if best and tuple(best) != tuple(DEVICE_DICT[kind][0]):     # (the same as bank 1: not twice)
+                banks.insert(0, [by_name(name) for name in best][:8])
+                names.insert(0, 'Best of')
+            if banks and any(parameter is not None for bank in banks for parameter in bank):
+                return banks, names
+        parameters = list(device.parameters)[1:]
+        banks = [parameters[at:at + 8] for at in range(0, len(parameters), 8)] or [[]]
+        return banks, [''] * len(banks)
+
+    def _bank(self):
+        """The selected device, its bank's 8 (None: none), the bank's name."""
         device = self.song().view.selected_track.view.selected_device
         if device != self._device:
             self._device = device
             self._device_bank = 0
+            self._bank_cache = None
         if device is None:
-            return []
-        parameters = list(device.parameters)[1:]
-        if self._device_bank * 8 >= len(parameters):
+            return None, [], ''
+        if self._bank_cache is None:                     # (looked up by name once per device, not every tick)
+            self._bank_cache = self._banks(device)
+        banks, names = self._bank_cache
+        if self._device_bank >= len(banks):
             self._device_bank = 0
-        return parameters[self._device_bank * 8:self._device_bank * 8 + 8]
+        parameters = list(banks[self._device_bank]) + [None] * 8
+        learned = self._learned_for(device).get('banks', {}).get(str(self._device_bank), {})
+        for slot in range(8):
+            parameter = self._find(device, learned.get(str(slot)))
+            if parameter is not None:
+                parameters[slot] = parameter
+        parameters = parameters[:8]
+        while parameters and parameters[-1] is None:
+            parameters.pop()
+        return device, parameters, names[self._device_bank]
+
+    def _device_parameters(self):
+        """The selected device's 8 parameters in the bank, learned ones over Live's (None: a gap)."""
+        return self._bank()[1]
+
+    # ---- LEARN: a knob / pad 4-6 takes a control of the device, per device type and bank, kept in LEARN_FILE
+
+    @staticmethod
+    def _device_key(device):
+        """Live's devices: their type ("Operator"); racks, plug-ins, Max: the type and its name ("PluginDevice:Serum")."""
+        kind = device.class_name
+        if kind in DEVICE_DICT and kind not in RACKS:
+            return kind
+        name = device.class_display_name if 'Plugin' in kind else device.name
+        return '%s:%s' % (kind, name)
+
+    def _learned_for(self, device):
+        return self._learned.get(self._device_key(device), {}) if device is not None else {}
+
+    @staticmethod
+    def _find(device, saved):
+        """A saved control [name, index] back: the parameter at that index with that name, else the first so named."""
+        if not saved:
+            return None
+        name, index = saved[0], saved[1] if len(saved) > 1 else -1
+        parameters = list(device.parameters)
+        if 0 <= index < len(parameters) and parameters[index].original_name == name:
+            return parameters[index]
+        for parameter in parameters:
+            if parameter.original_name == name:
+                return parameter
+        return None
+
+    def _load_learned(self):
+        try:
+            with open(self._learn_file, 'r') as source:
+                learned = json.load(source)
+            return learned if isinstance(learned, dict) else {}
+        except (IOError, OSError, ValueError):
+            return {}
+
+    def _save_learned(self):
+        """Written whole to a new file, then put in place; the day's first change: the file before kept as
+        ableton_learn.YYYY-MM-DD.json."""
+        folder = os.path.dirname(self._learn_file)
+        if not os.path.isdir(folder):
+            os.makedirs(folder)
+        day = self._learn_file[:-5] + datetime.date.today().strftime('.%Y-%m-%d.json')
+        if os.path.exists(self._learn_file) and not os.path.exists(day):
+            with open(self._learn_file, 'rb') as source, open(day, 'wb') as target:
+                target.write(source.read())
+        temporary = self._learn_file + '.new'
+        with open(temporary, 'w') as target:
+            json.dump(self._learned, target, indent=1, sort_keys=True)
+        os.replace(temporary, self._learn_file)
+
+    def _selected_parameter(self, device):
+        """The control clicked in Live, if it is the device's (else False: another's)."""
+        parameter = self.song().view.selected_parameter
+        if parameter is None:
+            return None
+        return parameter if device is not None and parameter in list(device.parameters) else False
+
+    def _on_learn(self, value):
+        if value in (0, 127):
+            self._learning = value == 127
+            self._texts.pop(TEXT_LEARN, None)
+            return
+        device = self._bank()[0]
+        if device is None:
+            return
+        key = self._device_key(device)
+        entry = self._learned.setdefault(key, {})
+        if value == 64:
+            self._learned.pop(key, None)
+        else:
+            clear, slot = value > 32, (value - 1) % 32
+            where = (entry.setdefault('pads', {}) if slot >= 8 else
+                     entry.setdefault('banks', {}).setdefault(str(self._device_bank), {}))
+            name = str(slot - 8 if slot >= 8 else slot)
+            if clear:
+                where.pop(name, None)
+            else:
+                parameter = self._selected_parameter(device)
+                if not parameter:
+                    return
+                saved = [parameter.original_name, list(device.parameters).index(parameter)]
+                if where.get(name) == saved:
+                    return
+                where[name] = saved
+            for bank in list(entry.get('banks', {})):
+                if not entry['banks'][bank]:
+                    del entry['banks'][bank]
+            for part in ('banks', 'pads'):
+                if part in entry and not entry[part]:
+                    del entry[part]
+            if not entry:
+                self._learned.pop(key, None)
+        self._save_learned()
 
     # ---- from the SMK
 
     def _on_cc(self, cc, value):
         if cc == CC_HELLO:
+            self._bank_cache = None
             self._sent = {}
             self._texts = {}
             self._show_box()
@@ -382,6 +548,8 @@ class SMK_AbletonPush(ControlSurface):
         elif cc == CC_DEVICE_PICK:
             if value:
                 self._pick_device(value - 1)
+        elif cc == CC_LEARN:
+            self._on_learn(value)
         elif cc == CC_SONG:
             if value:
                 self._song_action((value - 1) % 32, 'tap' if value < 33 else 'down' if value < 65 else 'up')
@@ -410,7 +578,7 @@ class SMK_AbletonPush(ControlSurface):
                     cc_to_pan(mixer.panning, value)
         elif cc < CC_SELECTED:
             parameters = self._device_parameters()
-            if cc - CC_PARAM < len(parameters):
+            if cc - CC_PARAM < len(parameters) and parameters[cc - CC_PARAM] is not None:
                 cc_to_param(parameters[cc - CC_PARAM], value)
         else:
             mixer = self.song().view.selected_track.mixer_device
@@ -513,8 +681,9 @@ class SMK_AbletonPush(ControlSurface):
                 self._flip(switch)
         elif CC_TOGGLE <= cc < CC_TOGGLE + 3:
             toggles = self._toggles()
-            if cc - CC_TOGGLE < len(toggles):
-                self._flip(toggles[cc - CC_TOGGLE])
+            if cc - CC_TOGGLE < len(toggles) and toggles[cc - CC_TOGGLE] is not None:
+                if toggles[cc - CC_TOGGLE].is_enabled:
+                    self._flip(toggles[cc - CC_TOGGLE])
         elif cc == CC_TAP_TEMPO:
             song.tap_tempo()
         elif cc in (CC_REWIND, CC_FORWARD):
@@ -537,7 +706,7 @@ class SMK_AbletonPush(ControlSurface):
 
     def _send_text(self, slot, text):
         """A text to the SMK when it changed: its slot, its characters (ASCII; others '?'), the end."""
-        text = ''.join(c if 32 <= ord(c) < 127 else '?' for c in text)[:TEXT_LEN[slot != TEXT_DEVICE]]
+        text = ''.join(c if 32 <= ord(c) < 127 else '?' for c in text)[:TEXT_LEN[slot not in (TEXT_DEVICE, TEXT_LEARN)]]
         if self._texts.get(slot) == text:
             return
         self._texts[slot] = text
@@ -629,26 +798,39 @@ class SMK_AbletonPush(ControlSurface):
         switch = self._device_on()
         self._send_cc(CC_DEVICE_ON, 127 if switch is not None and switch.value > switch.min else 0)
         self._send_cc(CC_HOT_SWAP, 127 if Live.Application.get_application().view.browse_mode else 0)
-        parameters = self._device_parameters()
+        device, parameters, bank_name = self._bank()
         self._send_cc(CC_PARAM_COUNT, len(parameters))
         for index, parameter in enumerate(parameters):
-            self._send_cc(CC_PARAM + index, param_to_cc(parameter))
+            if parameter is not None:
+                self._send_cc(CC_PARAM + index, param_to_cc(parameter))
         toggles = self._toggles()
         self._send_cc(CC_TOGGLE_COUNT, len(toggles))
         for index, parameter in enumerate(toggles):
-            self._send_cc(CC_TOGGLE + index, 127 if parameter.value > parameter.min else 0)
+            if parameter is not None:
+                self._send_cc(CC_TOGGLE + index, 127 if parameter.value > parameter.min else 0)
+        learned = self._learned_for(device)
+        bits = sum(1 << int(slot) for slot in learned.get('banks', {}).get(str(self._device_bank), {}))
+        bits |= sum(1 << (8 + int(pad)) for pad in learned.get('pads', {}))
+        self._send_cc(CC_LEARNED, bits & 127)
+        self._send_cc(CC_LEARNED + 1, bits >> 7)
         self._send_text(TEXT_DEVICE, device.name if device is not None else '')
+        self._send_text(TEXT_BANK, bank_name)
         for index in range(8):
-            self._send_text(TEXT_PARAM_NAME + index, parameters[index].name if index < len(parameters) else '')
+            name = parameters[index].name if index < len(parameters) and parameters[index] is not None else ''
+            self._send_text(TEXT_PARAM_NAME + index, name)
         for index in range(3):
-            self._send_text(TEXT_TOGGLE_NAME + index, toggles[index].name if index < len(toggles) else '')
+            name = toggles[index].name if index < len(toggles) and toggles[index] is not None else ''
+            self._send_text(TEXT_TOGGLE_NAME + index, name)
+        if self._learning:
+            clicked = self._selected_parameter(device)
+            self._send_text(TEXT_LEARN, '!' if clicked is False else clicked.name if clicked else '')
         bank = (device, self._device_bank)
         if bank != self._text_bank or time.time() - self._text_at >= TEXT_VALUE_S:   # (another device or bank: now)
             self._text_bank = bank
             self._text_at = time.time()
             for index in range(8):
-                self._send_text(TEXT_PARAM_VALUE + index,
-                                self._value_text(parameters[index]) if index < len(parameters) else '')
+                self._send_text(TEXT_PARAM_VALUE + index, self._value_text(parameters[index])
+                                if index < len(parameters) and parameters[index] is not None else '')
 
         for row in range(SCENES):
             for column in range(TRACKS):

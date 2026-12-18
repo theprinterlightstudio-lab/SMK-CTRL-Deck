@@ -27,8 +27,9 @@ class Param(object):
 
 
 class Device(object):
-    def __init__(self, name, parameters):
+    def __init__(self, name, parameters, kind=None):
         self.name, self.parameters = name, [Param('Device On', 1.0, 0.0, 1.0, True, ('Off', 'On'))] + parameters
+        self.class_name, self.class_display_name = kind or name.replace(' ', ''), name
         self.can_have_chains, self.chains = False, []
 
 
@@ -54,6 +55,7 @@ class Track(object):
 class SongView(object):
     def __init__(self, track):
         self.selected_track = track
+        self.selected_parameter = None
 
     def select_device(self, device):
         self.selected_track.view.selected_device = device
@@ -131,7 +133,15 @@ class ControlSurface(object):
 
 
 cs_mod.ControlSurface = ControlSurface
-sys.modules.update({'Live': live, '_Framework': framework, '_Framework.ControlSurface': cs_mod})
+generic = types.ModuleType('_Generic')                  # Live's banks, a device's worth (Compressor's)
+devices_mod = types.ModuleType('_Generic.Devices')
+devices_mod.DEVICE_DICT = {'Compressor2': (('Threshold', 'Ratio', 'Attack', 'Release', 'Knee', 'Model', 'Dry/Wet',
+                                            'Output Gain'), ('Makeup', '', 'Lookahead', '', '', '', '', ''))}
+devices_mod.DEVICE_BOB_DICT = {'Compressor2': (('Threshold', 'Ratio', 'Output Gain', 'Attack', 'Release', 'Dry/Wet',
+                                                '', ''),)}
+devices_mod.BANK_NAME_DICT = {'Compressor2': ('Compression', 'Sidechain')}
+sys.modules.update({'Live': live, '_Framework': framework, '_Framework.ControlSurface': cs_mod, '_Generic': generic,
+                    '_Generic.Devices': devices_mod})
 sys.path.insert(0, ROOT)
 
 SYNTH = Device('Operator', [Param('Filter Freq', 0.5, unit='Hz'), Param('Osc-A On', 1.0, 0, 1, True, ('Off', 'On')),
@@ -142,7 +152,13 @@ TRACK = Track('Bass', [SYNTH, EQ])
 SONG = Song(TRACK)
 TRACK.view.selected_device = SYNTH
 
+import tempfile  # noqa: E402
+
+import SMK_AbletonPush.smk_ableton_push as script  # noqa: E402
 from SMK_AbletonPush.smk_ableton_push import SMK_AbletonPush  # noqa: E402
+
+LEARN_DIR = tempfile.mkdtemp()
+script.LEARN_FILE = os.path.join(LEARN_DIR, 'ableton_learn.json')
 
 failed = 0
 
@@ -176,7 +192,7 @@ class C(object):
 
 
 s = SMK_AbletonPush(C())
-check('v3' in s.logs[-1], 'the ready line names v3')
+check('v4' in s.logs[-1], 'the ready line names v4')
 s.out = []
 s.receive_midi((0xB8, 110, 127))                         # HELLO: everything
 t = texts(s.out)
@@ -264,5 +280,96 @@ s.update_display()
 check((0xB8, 38, 2 + 16 + 32) in s.out, 'the state: record, loop, metronome')
 s.receive_midi((0xB8, 37, 13)); s.receive_midi((0xB8, 37, 45))  # (OFF / unknown: nothing, no failure)
 check(not [l for l in s.logs if 'Error' in l], 'no failure logged: %r' % s.logs)
+# Live's own banks ("Best of" first, as Push), racks / plug-ins in order; LEARN over them, kept per device type
+COMP = Device('Compressor', [Param(n) for n in ('Threshold', 'Ratio', 'Attack', 'Release', 'Knee', 'Model', 'Dry/Wet',
+                                               'Output Gain', 'Makeup', 'Lookahead', 'Env Mode')], 'Compressor2')
+PLUG = Device('Serum', [Param('P%d' % i) for i in range(1, 12)], 'PluginDevice')
+TRACK.devices = [SYNTH, EQ, COMP, PLUG]
+TRACK.view.selected_device = COMP
+
+
+def state(surface=None):
+    surface = surface or s
+    surface.out = []
+    surface.receive_midi((0xB8, 110, 127))
+    return texts(surface.out), surface.out
+
+
+t, out = state()
+check(t.get(21) == 'Best of' and [t.get(k) for k in range(1, 9)] ==
+      ['Threshold', 'Ratio', 'Output Gain', 'Attack', 'Release', 'Dry/Wet', '', ''] and (0xB8, 90, 6) in out,
+      'Compressor: Best of first: %r' % t)
+s.receive_midi((0xB8, 65, 127)); s.receive_midi((0xB8, 65, 0))
+t, out = state()
+check(t.get(21) == 'Compression' and t.get(1) == 'Threshold' and t.get(8) == 'Output Gain', 'bank 2: %r' % t)
+s.receive_midi((0xB8, 65, 127)); s.receive_midi((0xB8, 65, 0))
+t, out = state()
+check(t.get(21) == 'Sidechain' and t.get(1) == 'Makeup' and t.get(2) == '' and t.get(3) == 'Lookahead' and
+      (0xB8, 90, 3) in out, 'bank 3, its gap: %r' % t)
+s.receive_midi((0xB8, 11, 100))                          # (the gap's knob: nothing, no failure)
+TRACK.view.selected_device = PLUG
+t, out = state()
+check(t.get(21) == '' and t.get(1) == 'P1' and t.get(8) == 'P8', 'a plug-in: its order, no bank name: %r' % t)
+
+TRACK.view.selected_device = COMP                        # LEARN
+t, out = state()
+s.out = []
+s.receive_midi((0xB8, 39, 127))
+check(texts(s.out).get(20) == '', 'LEARN: nothing clicked yet')
+SONG.view.selected_parameter = SYNTH.parameters[1]
+s.out = []
+s.update_display()
+check(texts(s.out).get(20) == '!', "LEARN: another device's control")
+s.receive_midi((0xB8, 39, 1))
+check(not os.path.exists(script.LEARN_FILE), '.. not taken')
+SONG.view.selected_parameter = COMP.parameters[10]       # Lookahead on K1
+s.out = []
+s.update_display()
+check(texts(s.out).get(20) == 'Lookahead', 'LEARN: the control clicked')
+s.receive_midi((0xB8, 39, 1))
+t, out = state()
+check(t.get(1) == 'Lookahead' and t.get(2) == 'Ratio' and (0xB8, 18, 1) in out, 'K1 learned: %r' % t)
+s.receive_midi((0xB8, 10, 127))
+check(COMP.parameters[10].value == 1.0, 'K1 turns Lookahead')
+SONG.view.selected_parameter = COMP.parameters[9]        # Makeup (not on / off) on pad 5
+s.receive_midi((0xB8, 39, 10))
+s.receive_midi((0xB8, 39, 0))
+t, out = state()
+check(t.get(10) == 'Makeup' and t.get(9) == '' and (0xB8, 29, 2) in out and (0xB8, 19, 4) in out,
+      'pad 5 learned: %r' % t)
+s.out = []
+s.receive_midi((0xB8, 27, 127)); s.receive_midi((0xB8, 27, 0))
+check(COMP.parameters[9].value == 1.0, 'pad 5: Makeup to its top')
+check((0xB8, 27, 127) in s.out, "pad 5's LED: on")
+s.receive_midi((0xB8, 27, 127)); s.receive_midi((0xB8, 27, 0))
+check(COMP.parameters[9].value == 0.0, 'pad 5 again: its bottom')
+
+s2 = SMK_AbletonPush(C())                                # kept: a new script (Live started again) has them
+t, out = state(s2)
+check(t.get(1) == 'Lookahead' and t.get(10) == 'Makeup', 'kept over a reload: %r' % t)
+COMP2 = Device('Glue', [Param(n) for n in ('Threshold', 'Ratio', 'Attack', 'Release', 'Knee', 'Model', 'Dry/Wet',
+                                           'Output Gain', 'Makeup', 'Lookahead')], 'Compressor2')
+TRACK.devices.append(COMP2)
+TRACK.view.selected_device = COMP2
+t, out = state(s2)
+check(t.get(1) == 'Lookahead', 'the same type: the same layout')
+TRACK.view.selected_device = PLUG
+t, out = state(s2)
+check(t.get(1) == 'P1' and (0xB8, 18, 0) in out and (0xB8, 19, 0) in out, 'another type: its own')
+TRACK.view.selected_device = COMP
+state(s2)
+s2.receive_midi((0xB8, 39, 127))
+s2.receive_midi((0xB8, 39, 33))                          # K1 back to Live's
+t, out = state(s2)
+check(t.get(1) == 'Threshold' and t.get(10) == 'Makeup' and (0xB8, 18, 0) in out, 'K1 cleared: %r' % t)
+s2.receive_midi((0xB8, 39, 64))                          # all back
+s2.receive_midi((0xB8, 39, 0))
+t, out = state(s2)
+check(t.get(10) == 'Filter On' or t.get(10) == '', 'pads cleared: %r' % t.get(10))
+import json  # noqa: E402
+check(json.load(open(script.LEARN_FILE)) == {}, 'the file: empty again')
+check(any(name.startswith('ableton_learn.20') for name in os.listdir(LEARN_DIR)), "the day's copy kept")
+check(not [l for l in s.logs + s2.logs if 'Error' in l], 'no failure logged: %r' % (s.logs + s2.logs))
+
 print('script: %s' % ('ALL PASS' if not failed else '%d FAILED' % failed))
 sys.exit(1 if failed else 0)

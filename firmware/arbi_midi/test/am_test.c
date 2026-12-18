@@ -6927,7 +6927,7 @@ int main(int argc, char **argv)
             am_mode_name(t, sizeof t);
             CHECK(!strcmp(t, "Operator") && !strcmp(k[0].label, "Filter Fr") && !strcmp(k[0].val, "1.20 kHz") &&
                   !strcmp(k[1].label, "Osc-A Lvl") && !strcmp(k[1].val, "-6.0 dB") && !strcmp(k[2].label, "PARAM 3") &&
-                  !strcmp(k[2].val, "25%"));
+                  !strcmp(k[2].val, "--") && k[2].dim);   /* (no name from Live there: a gap in the bank) */
             am_abl_small_text(3, pb, sizeof pb);
             CHECK(!strcmp(pb, "Osc-"));
             am_abl_small_text(5, pb, sizeof pb);
@@ -7031,6 +7031,108 @@ int main(int argc, char **argv)
             CHECK(!abl.peek && am.page == pg);
             am_daw_enter();
             abl = live2;
+            {                                           /* PARAM: SEQ REC held = LEARN; tapped = RECORD */
+                static uint16_t w2[240 * 240];
+                int8_t oc;
+                char sm[8];
+                abl.page = AM_ABP_DEVICE;
+                am.dirty |= AM_D_ALL;
+                ABL_IN(90, 8); ABL_IN(29, 2); ABL_TEXT(9, "Osc-A On"); ABL_TEXT(10, "Filter On");
+                ABL_IN(68, 1); ABL_IN(69, 5); ABL_TEXT(0, "Operator");
+                {
+                    static const char *const PN[8] = {"Algorithm", "Osc-A Lvl", "Filter Freq", "Filter Res",
+                                                      "Osc-B Lvl", "Osc-C Lvl", "Osc-D Lvl", "Transpose"};
+                    static const char *const PV[8] = {"1", "0.0 dB", "1.20 kHz", "0.31", "-12 dB", "-inf dB",
+                                                      "-inf dB", "0 st"};
+                    uint32_t q;
+                    for (q = 0; q < 8u; q++) {
+                        ABL_TEXT(1u + q, PN[q]);
+                        ABL_TEXT(12u + q, PV[q]);
+                        ABL_IN(10u + q, 20u + q * 12u);
+                    }
+                }
+                nsent = 0;
+                press(AM_B_SEQ_REC);
+                CHECK(nsent == 2 && ABL_IS(0, 75u, 127u) && ABL_IS(1, 75u, 0u) && !abl.lrn);
+                nsent = 0;
+                ev(AM_EV_BTN, AM_B_SEQ_REC, 1);
+                run_ms(200);
+                CHECK(abl.lrn == 1 && nsent == 0);
+                run_ms(250);
+                CHECK(abl.lrn == 2 && nsent == 1 && ABL_IS(0, 39u, 127u));
+                am_pers_title(t, sizeof t);
+                CHECK(!strcmp(t, "LEARN"));
+                am_mode_name(t, sizeof t);
+                CHECK(!strcmp(t, "CLICK A CONTROL"));
+                ABL_TEXT(20, "!");
+                am_mode_name(t, sizeof t);
+                CHECK(!strcmp(t, "NOT THIS DEVICE"));
+                ABL_TEXT(20, "Filter Freq");
+                am_mode_name(t, sizeof t);
+                CHECK(!strcmp(t, "Filter Freq"));
+                nsent = 0;                              /* K3 takes it; pad 5 */
+                ev(AM_EV_ENC, 2, 1);
+                ev(AM_EV_PAD, 4, 100); ev(AM_EV_PAD, 4, 0);
+                CHECK(nsent == 2 && ABL_IS(0, 39u, 3u) && ABL_IS(1, 39u, 10u));
+                oc = am.oct;                            /* OCT- held: back to Live's own; OCT+: all; no octave */
+                ev(AM_EV_BTN, AM_B_OCT_DN, 1);
+                nsent = 0;
+                ev(AM_EV_ENC, 0, -1);
+                ev(AM_EV_PAD, 3, 100); ev(AM_EV_PAD, 3, 0);
+                ev(AM_EV_BTN, AM_B_OCT_DN, 0);
+                press(AM_B_OCT_UP);
+                CHECK(nsent == 3 && ABL_IS(0, 39u, 33u) && ABL_IS(1, 39u, 41u) && ABL_IS(2, 39u, 64u) && am.oct == oc);
+                nsent = 0;                              /* (the banks, PATCH, the other pads: nothing meanwhile) */
+                press(AM_B_KNOB_BANK);
+                press(AM_B_PATCH);
+                ev(AM_EV_PAD, 9, 100); ev(AM_EV_PAD, 9, 0);
+                CHECK(nsent == 0 && abl.page == AM_ABP_DEVICE && !abl.drums);
+                ev(AM_EV_FADER, 0, 33);                 /* (the faders: as ever) */
+                CHECK(nsent == 1 && ABL_IS(0, 1u, 33u));
+                ABL_IN(18, 4); ABL_IN(19, 4);           /* the script: K3, pad 5 learned */
+                frame();
+                CHECK(padled_rgb[3] == 0x0078A0u && padled_rgb[4] == 0x0078A0u && padled_rgb[5] == 0x0078A0u);
+                memcpy(w2, fb, sizeof w2);
+                redraw();
+                CHECK(!memcmp(w2, fb, sizeof w2));
+                dump("push_4_param_learn");
+                nsent = 0;
+                ev(AM_EV_BTN, AM_B_SEQ_REC, 0);
+                CHECK(!abl.lrn && nsent == 1 && ABL_IS(0, 39u, 0u));
+                am_pers_cards(k);
+                am_abl_small_text(4, sm, sizeof sm);
+                CHECK(k[2].hot && !k[1].hot && !strcmp(sm, "*Fil"));
+                am_pers_title(t, sizeof t);
+                CHECK(!strcmp(t, "PARAM"));
+                frame();
+                dump("push_4_param_learned");
+                ev(AM_EV_BTN, AM_B_SEQ_REC, 1);         /* a knob at once: LEARN without the wait */
+                nsent = 0;
+                ev(AM_EV_ENC, 1, 1);
+                ev(AM_EV_BTN, AM_B_SEQ_REC, 0);
+                CHECK(nsent == 3 && ABL_IS(0, 39u, 127u) && ABL_IS(1, 39u, 2u) && ABL_IS(2, 39u, 0u));
+                /* a new bank: its name a moment */
+                ABL_TEXT(21, "Oscillator");
+                am_mode_name(t, sizeof t);
+                CHECK(!strcmp(t, "Oscillator"));
+                run_ms(1600);
+                am_mode_name(t, sizeof t);
+                CHECK(!strcmp(t, "Operator"));
+                ev(AM_EV_BTN, AM_B_SEQ_REC, 1);         /* leaving the mode in LEARN: ended */
+                run_ms(450);
+                nsent = 0;
+                am_daw_leave();
+                CHECK(!abl.lrn && nsent >= 1 && ABL_IS(0, 39u, 0u));
+                ev(AM_EV_BTN, AM_B_SEQ_REC, 0);
+                am_daw_enter();
+                abl = live2;
+                abl.page = AM_ABP_CLIPS;                /* the other pages: RECORD as before */
+                nsent = 0;
+                ev(AM_EV_BTN, AM_B_SEQ_REC, 1);
+                CHECK(nsent == 1 && ABL_IS(0, 75u, 127u));
+                ev(AM_EV_BTN, AM_B_SEQ_REC, 0);
+                abl = live2;
+            }
 #undef ABL_TEXT
         }
         {                                               /* GLOBE tapped: PEDAL SETUP; the pedal's action, TAP / MOMENTARY;

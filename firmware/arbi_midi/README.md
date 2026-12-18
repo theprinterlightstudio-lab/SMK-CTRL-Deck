@@ -721,7 +721,16 @@ it is held does nothing; a key already sounding before the button ends as usual.
   play, the records, overdub, loop, metronome; the others fire on the press). Cards 3-8: Live's PLAY, RECORD, SESSION
   RECORD, OVERDUB, LOOP, METRONOME. GLOBE again, KNOB BANK or FADER BANK: closed. Saved in the settings record (`aped`;
   a record from before: PLAY/STOP, TAP), apart from DAW MODE's pedal. To the script: PLAY/STOP TAP as before (CC 74),
-  the others CC 37 = action + 1 (TAP), + 33 down / + 65 up (HOLD); Live's states back on CC 38 (bits). The keys and wheels play as in DAW MODE.
+  the others CC 37 = action + 1 (TAP), + 33 down / + 65 up (HOLD); Live's states back on CC 38 (bits).
+  **PARAM's knobs: Live's own banks, and LEARN.** Ableton's devices show Live's parameter banks (the ones Push uses,
+  "Best of" first; the bank's name shows in the header a moment after KNOB BANK); racks their macros, plug-ins their
+  Configure order. **SEQ REC held on PARAM: LEARN** (tapped: RECORD, at its release). Click a control of the device in
+  Live (its name in the header; NOT THIS DEVICE for another's), then turn K1-K8 or press pad 4-6: that knob / pad is it
+  from now on (a pad: on / off, or bottom / top). OCT- held + a knob / pad: back to Live's own; OCT+: all of the
+  device's back. Learned knobs carry a cyan dot, pads a `*`. The script keeps them per device type (and per bank) in
+  Documents\SMK37_Mouse\ableton_learn.json (the day's first change keeps the file before as ableton_learn.DATE.json).
+  CC 39 (SMK -> Live): 127 / 0 LEARN on / off, 1-8 knob, 9-11 pad, + 32 cleared, 64 all cleared; CC 18 / 19 back: the
+  learned ones; texts 20 (the control clicked) and 21 (the bank's name). The keys and wheels play as in DAW MODE.
 - **SMK SCREEN** (the Deck's window, live): `FIRMWARE_SCREEN_INTEGRATION.md`.
 
 ### The Deck's FX PAGES tab

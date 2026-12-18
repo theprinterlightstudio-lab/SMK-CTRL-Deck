@@ -1790,6 +1790,8 @@ static void am_kg_paint(int all, const am_card_t *now, const am_ppshow_t *v)
         bk_endless = 0;
         bk_cc = 0;
         cv_frame(0, 0, AM_CARD_W, AM_CARD_H, T_LINE);
+        if (AM_ABL() && !abl.pset && abl.page == AM_ABP_DEVICE && c->hot)   /* (PARAM: a LEARN'd knob: a dot) */
+            cv_rrect(AM_CARD_W - 9, 3, 6, 6, -3, RGB(0, 200, 255), T_SURF);
         cv_blit((uint32_t)AM_CARD_X(i & 3u), (uint32_t)AM_CARD_Y(i >> 2));
         am_kg_shown[i] = *c;
         am_kg_ok |= (uint8_t)(1u << i);

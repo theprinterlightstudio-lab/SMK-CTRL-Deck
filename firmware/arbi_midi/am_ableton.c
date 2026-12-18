@@ -26,6 +26,11 @@
  *              (MOMENTARY); OFF: CC 64 as MIDI CTRL's
  *   GLOBE      tapped (before: nothing, a modifier alone): PEDAL SETUP (the pedal's action, TAP / MOMENTARY, Live's
  *              transport states); again, KNOB BANK, FADER BANK: closed. Held with KNOB BANK, FADER BANK, PARA, < >: as before
+ *   SEQ REC    PARAM: held (0.4 s, or a knob / pad meanwhile): LEARN. Click a control of the device in Live (its name in
+ *              the header), then turn K1-K8 or press pad 4-6: it is that knob's / pad's (the script keeps it per device
+ *              type and bank). OCT- held + a knob / pad: that one back to Live's own; OCT+: all of the device's back. Let
+ *              go: done; tapped: RECORD as on the other pages. CC 39: 127 / 0 learn on / off, 1-8 knob, 9-11 pad (+ 32:
+ *              cleared), 64 all cleared; CC 18 / 19 back: the learned ones (bits: knobs 1-7; knob 8, pads 4-6)
  *   GLOBE + PARA  MIDI CTRL's Mouse Mode (am_mouse.c), its settings, knobs and pads; the faders, the transport and the
  *              keys stay this mode's. PARA held + a pad saves its position; PARA tapped, KNOB BANK, GLOBE + PARA: back
  * The keys, OCT- OCT+ and the wheels play as in DAW MODE. */
@@ -35,7 +40,8 @@
 enum {
     AM_AC_VOL = 1, AM_AC_PAN = 5, AM_AC_PARAM = 10, AM_AC_SVOL = 20, AM_AC_SPAN, AM_AC_SENDA, AM_AC_SENDB, AM_AC_MASTER,
     AM_AC_MPAN, AM_AC_TOGGLE = 26, AM_AC_NTOGGLE = 29, AM_AC_DSCENE = 30, AM_AC_DBOX, AM_AC_DTRACK, AM_AC_DTEMPO,
-    AM_AC_TSLOT = 34, AM_AC_TCHAR, AM_AC_TEND, AM_AC_SONG, AM_AC_SONGST, AM_AC_PAD = 40,
+    AM_AC_LMASK = 18, AM_AC_LMASK2 = 19,
+    AM_AC_TSLOT = 34, AM_AC_TCHAR, AM_AC_TEND, AM_AC_SONG, AM_AC_SONGST, AM_AC_LEARN, AM_AC_PAD = 40,
     AM_AC_DEVON = 56, AM_AC_HOTSWAP, AM_AC_DEVPICK, AM_AC_TRKPREV = 60,
     AM_AC_TRKNEXT, AM_AC_DEVPREV, AM_AC_DEVNEXT, AM_AC_DEVBANK = 65, AM_AC_TAP, AM_AC_BEAT, AM_AC_DEV, AM_AC_NDEV,
     AM_AC_REW = 71, AM_AC_FWD, AM_AC_STOP,
@@ -54,8 +60,11 @@ static const char *const AM_ABP_NAME[AM_ABP_N] = {"PUSH", "PUSH KNOBS", "MIXER",
 #define AM_ABL_SWAP_MS 500u                             /* PARAM's pad 2 held this long: HOT SWAP while held */
 enum { AM_APP_ON = 0, AM_APP_SWAP = 1, AM_APP_MOUSE = 2, AM_APP_TOG = 3, AM_APP_PREV = 6, AM_APP_NEXT = 7 };  /* PARAM's
                                                                                                   * pads (3-5 toggles) */
-/* the script's texts: 0 the device's name, 1-8 the parameters' names, 9-11 the toggles', 12-19 the parameters' values */
-enum { AM_AT_DEV = 0, AM_AT_PNAME = 1, AM_AT_TNAME = 9, AM_AT_PTEXT = 12, AM_AT_N = 20 };
+/* the script's texts: 0 the device's name, 1-8 the parameters' names, 9-11 the toggles', 12-19 the parameters' values,
+ * 20 LEARN's: the control clicked in Live ("" none, "!" not the device's), 21 the bank's name (Live's) */
+enum { AM_AT_DEV = 0, AM_AT_PNAME = 1, AM_AT_TNAME = 9, AM_AT_PTEXT = 12, AM_AT_LEARN = 20, AM_AT_BANK, AM_AT_N };
+#define AM_ABL_LEARN_MS 400u                            /* SEQ REC held this long on PARAM: LEARN */
+#define AM_ABL_BANK_MS 1500u                            /* a new bank: its name in the header this long */
 static const am_abl_ctl_t AM_ABL_KNOB[4][8] = {
     {{5, AM_AK_PAN, "PAN"}, {6, AM_AK_PAN, "PAN"}, {7, AM_AK_PAN, "PAN"}, {8, AM_AK_PAN, "PAN"},
      {AM_AC_DSCENE, AM_AK_REL, "SCENE"}, {AM_AC_DBOX, AM_AK_REL, "BOX"}, {AM_AC_DTRACK, AM_AK_REL, "TRACK"},
@@ -85,6 +94,10 @@ static struct {
     uint8_t ped_dn;                                     /* the pedal's action down (MOMENTARY: its release owed) */
     uint8_t swap, swap_was;                             /* PARAM's pad 2 held: HOT SWAP's; on before it */
     uint32_t swap_ms;
+    uint8_t texts;                                      /* the script sends texts (its names: what exists) */
+    uint8_t lrn;                                        /* SEQ REC on PARAM: 1 down, 2 LEARN */
+    uint32_t lrn_ms, bname_ms;
+    char lname[21], bname[13];                          /* LEARN's control; the bank's name (shown from bname_ms) */
 } abl;
 
 static void am_abl_cc(uint32_t cc, uint32_t v)
@@ -104,8 +117,8 @@ static int am_abl_avail(const am_abl_ctl_t *c)
         return (uint32_t)(c->cc - AM_AC_VOL) < abl.v[AM_AC_NTRACK];
     if (c->cc >= AM_AC_PAN && c->cc < AM_AC_PAN + 4u)
         return (uint32_t)(c->cc - AM_AC_PAN) < abl.v[AM_AC_NTRACK];
-    if (c->cc >= AM_AC_PARAM && c->cc < AM_AC_PARAM + 8u)
-        return (uint32_t)(c->cc - AM_AC_PARAM) < abl.v[AM_AC_NPARAM];
+    if (c->cc >= AM_AC_PARAM && c->cc < AM_AC_PARAM + 8u)   /* (a bank with a gap: no name there) */
+        return (uint32_t)(c->cc - AM_AC_PARAM) < abl.v[AM_AC_NPARAM] && (!abl.texts || abl.pname[c->cc - AM_AC_PARAM][0]);
     if (c->cc == AM_AC_SENDA || c->cc == AM_AC_SENDB)
         return (uint32_t)(c->cc - AM_AC_SENDA) < abl.v[AM_AC_NSEND];
     return 1;
@@ -189,7 +202,57 @@ static int am_abl_drums(void) { return abl.drums && abl.page != AM_ABP_TRACKS &&
 static uint32_t am_abl_note(uint32_t p) { return p >= 8u ? 36u + (p - 8u) : 44u + p; }
 static int am_abl_tog(uint32_t p)                       /* PARAM's pads 4-6: the device has that toggle */
 {
-    return p >= AM_APP_TOG && p < AM_APP_TOG + 3u && p - AM_APP_TOG < abl.v[AM_AC_NTOGGLE];
+    return p >= AM_APP_TOG && p < AM_APP_TOG + 3u && p - AM_APP_TOG < abl.v[AM_AC_NTOGGLE] &&
+           (!abl.texts || abl.tname[p - AM_APP_TOG][0]);
+}
+static int am_abl_learned(uint32_t k)                   /* LEARN: knob 0-7, pad 4-6 as 8-10, is the user's */
+{
+    return (((uint32_t)abl.v[AM_AC_LMASK2] << 7 | abl.v[AM_AC_LMASK]) >> k) & 1u;
+}
+static void am_abl_learn_on(void)
+{
+    if (abl.lrn == 1u) {
+        abl.lrn = 2;
+        abl.lname[0] = 0;
+        am_abl_cc(AM_AC_LEARN, 127);
+        am.dirty |= AM_D_ALL;
+    }
+}
+static void am_abl_learn_off(void)
+{
+    if (abl.lrn == 2u)
+        am_abl_cc(AM_AC_LEARN, 0);
+    if (abl.lrn)
+        am.dirty |= AM_D_ALL;
+    abl.lrn = 0;
+}
+/* LEARN on: a knob / pad 4-6 takes the control clicked in Live (OCT- held: back to Live's own); OCT+ all back. 1: taken */
+static int am_abl_learn_ev(const am_ev_t *e)
+{
+    uint32_t clr = am_btn_held(AM_B_OCT_DN) ? 32u : 0u;
+    if (e->kind == AM_EV_ENC && e->id < 8u && e->val) {
+        am_abl_learn_on();
+        am_abl_cc(AM_AC_LEARN, 1u + e->id + clr);
+        return 1;
+    }
+    if (e->kind == AM_EV_PAD && e->id < 16u) {
+        abl.held = (uint16_t)(e->val ? abl.held | 1u << e->id : abl.held & ~(1u << e->id));
+        if (e->val && e->id >= AM_APP_TOG && e->id < AM_APP_TOG + 3u) {
+            am_abl_learn_on();
+            am_abl_cc(AM_AC_LEARN, 9u + e->id - AM_APP_TOG + clr);
+        }
+        am.dirty |= AM_D_PADS;
+        return 1;
+    }
+    if (e->kind == AM_EV_BTN && (e->id == AM_B_OCT_UP || e->id == AM_B_OCT_DN || e->id == AM_B_KNOB_BANK ||
+                                 e->id == AM_B_FADER_BANK || e->id == AM_B_PATCH)) {
+        if (e->id == AM_B_OCT_UP && e->val) {
+            am_abl_learn_on();
+            am_abl_cc(AM_AC_LEARN, 64);
+        }
+        return 1;
+    }
+    return e->kind == AM_EV_ENC;
 }
 static uint32_t am_abl_pad_cc(uint32_t p)               /* what pad p sends to the script; 0: its own function */
 {
@@ -324,6 +387,7 @@ static void am_abl_stop(void)                           /* the pads held let go 
     for (i = 0; i < 16u; i++)
         am_abl_pad_release(i);
     am_abl_peek_off();
+    am_abl_learn_off();
 }
 /* the place in the beat now, 0..999: run here at Live's tempo, as the script's word comes only every 100 ms or so */
 static uint32_t am_abl_beat(void)
@@ -355,15 +419,22 @@ static void am_abl_poll(void)
     }
     if (!abl.linked && fm1_ms - abl.hello_ms >= 1000u)
         am_abl_hello();
-    if (abl.peek && ((fm1_ms / 250u) & 1u) != abl.blink) {     /* PARAM's Mouse Mode on: pad 3 blinks */
+    if ((abl.peek || abl.lrn == 2u) && ((fm1_ms / 250u) & 1u) != abl.blink) {   /* PARAM's Mouse Mode on: pad 3
+                                                                                 * blinks; LEARN: SEQ REC */
         abl.blink ^= 1u;
         am.dirty |= AM_D_PADS;
+    }
+    if (abl.lrn == 1u && fm1_ms - abl.lrn_ms >= AM_ABL_LEARN_MS)
+        am_abl_learn_on();
+    if (abl.bname_ms && fm1_ms - abl.bname_ms >= AM_ABL_BANK_MS) {
+        abl.bname_ms = 0;
+        am.dirty |= AM_D_HEAD;
     }
     fm1_led[AM_B_BT] = (uint8_t)(abl.linked && abl.v[AM_AC_PLAY] ? am_abl_beat() < 250u : am_btn_held(AM_B_BT));
     fm1_led[AM_B_PARA] = (uint8_t)AM_ABL_MOUSE();
     fm1_led[AM_B_PATCH] = (uint8_t)am_abl_drums();
     fm1_led[AM_B_SEQ_PLAY] = (uint8_t)(abl.linked && abl.v[AM_AC_PLAY]);
-    fm1_led[AM_B_SEQ_REC] = (uint8_t)(abl.linked && abl.v[AM_AC_REC]);
+    fm1_led[AM_B_SEQ_REC] = (uint8_t)(abl.lrn == 2u ? !((fm1_ms / 250u) & 1u) : abl.linked && abl.v[AM_AC_REC]);
 }
 static void am_abl_knob(uint32_t k, int32_t d)
 {
@@ -461,6 +532,21 @@ static int am_abl_event(const am_ev_t *e)
         am.para_dn = 0;
         return 1;
     }
+    if (abl.page == AM_ABP_DEVICE && !AM_ABL_MOUSE() && e->kind == AM_EV_BTN && e->id == AM_B_SEQ_REC) {
+        if (on && !abl.lrn) {                           /* PARAM: held LEARN, tapped RECORD (at its release) */
+            abl.lrn = 1;
+            abl.lrn_ms = fm1_ms;
+        } else if (!on && abl.lrn == 1u) {
+            abl.lrn = 0;
+            am_abl_cc(AM_AC_REC, 127);
+            am_abl_cc(AM_AC_REC, 0);
+        } else if (!on) {
+            am_abl_learn_off();
+        }
+        return 1;
+    }
+    if (abl.lrn && abl.page == AM_ABP_DEVICE && !AM_ABL_MOUSE() && am_abl_learn_ev(e))
+        return 1;
     if (AM_ABL_MOUSE() && !abl.peek) {
         if (e->kind == AM_EV_ENC || e->kind == AM_EV_PAD ||
             (e->kind == AM_EV_BTN && (e->id == AM_B_PARA || (am.page == AM_PG_PADS && (e->id == AM_B_LEFT ||
@@ -563,7 +649,22 @@ static void am_abl_rx(const uint8_t *p)
     if (cc == AM_AC_TEND) {
         uint32_t k = abl.tslot;
         abl.tbuf[abl.tlen] = 0;
-        if (k == AM_AT_DEV)
+        abl.texts = 1;
+        if (k == AM_AT_LEARN) {
+            str_cpy(abl.lname, abl.tbuf, sizeof abl.lname);
+            am.dirty |= AM_D_HEAD;
+        } else if (k == AM_AT_BANK) {
+            char nb[sizeof abl.bname];
+            uint32_t q = 0;
+            str_cpy(nb, abl.tbuf, sizeof nb);
+            while (nb[q] && nb[q] == abl.bname[q])
+                q++;
+            if (nb[q] != abl.bname[q]) {                /* (a new bank: its name a moment) */
+                str_cpy(abl.bname, nb, sizeof abl.bname);
+                abl.bname_ms = abl.bname[0] ? fm1_ms | 1u : 0u;
+                am.dirty |= AM_D_HEAD;
+            }
+        } else if (k == AM_AT_DEV)
             str_cpy(abl.dname, abl.tbuf, sizeof abl.dname);
         else if (k < AM_AT_TNAME)
             str_cpy(abl.pname[k - AM_AT_PNAME], abl.tbuf, sizeof abl.pname[0]);
@@ -591,6 +692,10 @@ static void am_abl_title(char *b, uint32_t n)
         str_cpy(b, "PEDAL SETUP", n);
         return;
     }
+    if (abl.lrn == 2u) {
+        str_cpy(b, "LEARN", n);
+        return;
+    }
     if (!abl.linked) {
         str_cpy(b, "NO LIVE", n);
         return;
@@ -600,9 +705,13 @@ static void am_abl_title(char *b, uint32_t n)
 /* the header's left side on PARAM: the device's name (else ABLETON PUSH); 1 = given */
 static int am_abl_head(char *b, uint32_t n)
 {
+    if (AM_ABLV() && !abl.pset && abl.lrn == 2u && abl.page == AM_ABP_DEVICE) {   /* LEARN: the control clicked */
+        str_cpy(b, !abl.lname[0] ? "CLICK A CONTROL" : abl.lname[0] == '!' && !abl.lname[1] ? "NOT THIS DEVICE" : abl.lname, n);
+        return 1;
+    }
     if (!AM_ABLV() || abl.pset || abl.page != AM_ABP_DEVICE || !abl.linked || !abl.v[AM_AC_NDEV] || !abl.dname[0])
         return 0;
-    str_cpy(b, abl.dname, n);
+    str_cpy(b, abl.bname_ms ? abl.bname : abl.dname, n);
     return 1;
 }
 static void am_abl_cards(am_card_t *out)
@@ -625,6 +734,8 @@ static void am_abl_cards(am_card_t *out)
         am_abl_name(c, n, sizeof n);
         am_abl_text(c, t);
         am_card_set(&out[i], n, t, "", ok && c->kind != AM_AK_REL ? (int32_t)abl.v[c->cc] * 1000 / 127 : -1, !ok);
+        if (abl.page == AM_ABP_DEVICE && am_abl_learned(i))
+            out[i].hot = 1;                             /* (LEARN's: a dot on the card) */
         if (abl.page == AM_ABP_CLIPS) {                 /* page 1: the names; a knob moved: its value, a fader: the
                                                          * volume in its track's cell */
             int hot = abl.say && (abl.say == c || abl.say == &AM_ABL_KNOB[1][i]) && (i < 4u || abl.say == c);
@@ -673,7 +784,8 @@ static void am_abl_pad_rgb(uint32_t p, uint8_t *rgb)
                                                          * blinking green), the device's arrows, the devices 1-8 */
         static const uint8_t YEL[2][3] = {{50, 44, 0}, {255, 230, 0}}, ORA[2][3] = {{54, 22, 0}, {255, 110, 0}},
                              BLUE[3] = {0, 90, 255}, GRN[2][3] = {{0, 0, 0}, {0, 230, 40}}, ARROW[3] = {70, 70, 70},
-                             DEV[2][3] = {{0, 30, 40}, {0, 200, 255}}, MAG[2][3] = {{48, 0, 40}, {255, 0, 200}};
+                             DEV[2][3] = {{0, 30, 40}, {0, 200, 255}}, MAG[2][3] = {{48, 0, 40}, {255, 0, 200}},
+                             CYAN[3] = {0, 120, 160};
         int dev = abl.linked && abl.v[AM_AC_NDEV];
         c = NONE;
         if (p == AM_APP_ON && dev)
@@ -682,6 +794,8 @@ static void am_abl_pad_rgb(uint32_t p, uint8_t *rgb)
             c = ORA[held || abl.v[AM_AC_HOTSWAP]];
         else if (p == AM_APP_MOUSE)
             c = abl.peek ? GRN[!((fm1_ms / 250u) & 1u)] : BLUE;
+        else if (abl.lrn == 2u && p >= AM_APP_TOG && p < AM_APP_TOG + 3u)
+            c = held ? WHITE : CYAN;                    /* (LEARN: pads 4-6 take a control too) */
         else if (am_abl_tog(p) && abl.linked)
             c = MAG[held || abl.v[AM_AC_TOGGLE + p - AM_APP_TOG]];
         else if ((p == AM_APP_PREV || p == AM_APP_NEXT) && dev)
@@ -745,8 +859,13 @@ static void am_abl_small_text(uint32_t p, char *b, uint32_t n)
     }
     if (abl.page == AM_ABP_DEVICE) {                    /* PARAM: what the pads do, the toggles' names (4 letters);
                                                          * 9-16 the devices' numbers */
-        if (am_abl_tog(p) && abl.linked)
+        if (am_abl_tog(p) && abl.linked && am_abl_learned(8u + p - AM_APP_TOG) && n > 1u) {
+            b[0] = '*';                                 /* (LEARN's: marked) */
+            str_cpy(b + 1, abl.tname[p - AM_APP_TOG], n - 1u < 4u ? n - 1u : 4u);
+        } else if (am_abl_tog(p) && abl.linked)
             str_cpy(b, abl.tname[p - AM_APP_TOG], n < 5u ? n : 5u);
+        else if (abl.lrn == 2u && p >= AM_APP_TOG && p < AM_APP_TOG + 3u)
+            str_cpy(b, "LRN", n);
         else if (p < 8u)
             str_cpy(b, PARAM[p], n);
         else if (abl.linked && p - 8u < abl.v[AM_AC_NDEV])
