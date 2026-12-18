@@ -192,7 +192,7 @@ class C(object):
 
 
 s = SMK_AbletonPush(C())
-check('v4' in s.logs[-1], 'the ready line names v4')
+check('v5' in s.logs[-1], 'the ready line names v5')
 s.out = []
 s.receive_midi((0xB8, 110, 127))                         # HELLO: everything
 t = texts(s.out)
@@ -370,6 +370,31 @@ import json  # noqa: E402
 check(json.load(open(script.LEARN_FILE)) == {}, 'the file: empty again')
 check(any(name.startswith('ableton_learn.20') for name in os.listdir(LEARN_DIR)), "the day's copy kept")
 check(not [l for l in s.logs + s2.logs if 'Error' in l], 'no failure logged: %r' % (s.logs + s2.logs))
+
+# the AI KNOB (CC 9, 64 + the turn): the control clicked last in Live, any; its name and value back (texts 22, 23)
+SONG.view.selected_parameter = None
+s.out = []
+s.receive_midi((0xB8, 9, 70))                            # (nothing clicked: nothing, no failure)
+check(texts(s.out).get(22, '') == '', 'AI KNOB: no control')
+VOLUME = TRACK.mixer_device.volume
+VOLUME.value = 0.5
+SONG.view.selected_parameter = VOLUME                    # the track's volume: not a device's, turned all the same
+s.out = []
+s.receive_midi((0xB8, 9, 64 + 10))
+t = texts(s.out)
+check(abs(VOLUME.value - (0.5 + 10 / 127.0)) < 1e-9, 'AI KNOB: +10 steps: %r' % VOLUME.value)
+check(t.get(22) == 'Volume' and t.get(23) == VOLUME.str_for_value(VOLUME.value), 'AI KNOB: its name, value: %r' % t)
+s.receive_midi((0xB8, 9, 64 - 63)); s.receive_midi((0xB8, 9, 64 - 63))
+check(VOLUME.value == 0.0, 'AI KNOB: stops at the bottom')
+MODE = SYNTH.parameters[5]                               # a choice: one item a turn
+MODE.value = 1.0
+SONG.view.selected_parameter = MODE
+s.receive_midi((0xB8, 9, 64 + 5))
+check(MODE.value == 2.0, 'AI KNOB: a choice, one item: %r' % MODE.value)
+s.receive_midi((0xB8, 9, 64 + 1)); s.receive_midi((0xB8, 9, 64 + 1))
+check(MODE.value == 3.0, 'AI KNOB: a choice stops at its last')
+check(not [l for l in s.logs if 'Error' in l], 'no failure logged (AI KNOB): %r' % s.logs)
+SONG.view.selected_parameter = None
 
 print('script: %s' % ('ALL PASS' if not failed else '%d FAILED' % failed))
 sys.exit(1 if failed else 0)

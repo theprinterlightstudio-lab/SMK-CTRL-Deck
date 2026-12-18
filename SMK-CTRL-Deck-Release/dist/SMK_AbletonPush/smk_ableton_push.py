@@ -55,6 +55,10 @@ TEXT_TOGGLE_NAME = 9
 TEXT_PARAM_VALUE = 12
 TEXT_LEARN = 20         # LEARN: the control clicked in Live ('' none, '!' not the selected device's)
 TEXT_BANK = 21          # the bank's name (Live's own banks), '' none
+TEXT_AI_NAME = 22       # the AI KNOB's control (the one clicked last in Live): its name ('' none), its value
+TEXT_AI_VALUE = 23
+CC_AI_KNOB = 9          # from the SMK (PARAM pad 3's K8): 64 + the turn; the control clicked last in Live, any (a
+                        # device's, the mixer's, a plug-in's), turned: 1/127 of its range a step, a choice one item
 TEXT_LEN = (20, 12)     # the device's name and LEARN's, the others: characters at most
 CC_LEARN = 39           # from the SMK (PARAM, SEQ REC held): 127 / 0 LEARN on / off; 1-8 knob 1-8, 9-11 pad 4-6 take
                         # the control clicked in Live (+ 32: back to Live's own); 64 the device's all back
@@ -169,8 +173,9 @@ class SMK_AbletonPush(ControlSurface):
         self._bank_cache = None
         self._learn_file = LEARN_FILE
         self._learned = self._load_learned()
+        self._ai_at = 0.0
         self._show_box()
-        self.log_message('SMK_AbletonPush ready (v4: PARAM pads, names, values, PEDAL SETUP, best-of banks, LEARN): channel 9, use ARBI MIDI (Port 2)')
+        self.log_message('SMK_AbletonPush ready (v5: PARAM pads, names, values, PEDAL SETUP, best-of banks, LEARN, AI KNOB): channel 9, use ARBI MIDI (Port 2)')
 
     # ---- Live's callbacks
 
@@ -334,6 +339,18 @@ class SMK_AbletonPush(ControlSurface):
             slot = song.view.highlighted_clip_slot
             if slot is not None:
                 slot.fire()
+
+    def _ai_knob(self, steps):
+        """The AI KNOB: the control clicked last in Live turned (as css_sideshowfx's AI Knob, but by steps: no jump)."""
+        parameter = self.song().view.selected_parameter
+        if parameter is None or not steps or not parameter.is_enabled:
+            return
+        if parameter.is_quantized:
+            value = parameter.value + (1 if steps > 0 else -1)
+        else:
+            value = parameter.value + steps * (parameter.max - parameter.min) / 127.0
+        parameter.value = clamp(value, parameter.min, parameter.max)
+        self._ai_at = 0.0                                   # (its value back at once)
 
     def _hot_swap(self, on):
         view = Live.Application.get_application().view
@@ -539,7 +556,9 @@ class SMK_AbletonPush(ControlSurface):
             self._texts = {}
             self._show_box()
             return
-        if CC_VOLUME <= cc < CC_PARAM + 8 or CC_SELECTED <= cc < CC_SELECTED + 6:
+        if cc == CC_AI_KNOB:                             # (9: between the pans and the parameters)
+            self._ai_knob(value - 64)
+        elif CC_VOLUME <= cc < CC_PAN + 4 or CC_PARAM <= cc < CC_PARAM + 8 or CC_SELECTED <= cc < CC_SELECTED + 6:
             self._sent[cc] = value
             self._held_until[cc] = time.time() + HOLD_S
             self._on_absolute(cc, value)
@@ -821,6 +840,11 @@ class SMK_AbletonPush(ControlSurface):
         for index in range(3):
             name = toggles[index].name if index < len(toggles) and toggles[index] is not None else ''
             self._send_text(TEXT_TOGGLE_NAME + index, name)
+        clicked = song.view.selected_parameter            # the AI KNOB's control: its name, its value (throttled)
+        self._send_text(TEXT_AI_NAME, clicked.name if clicked is not None else '')
+        if time.time() - self._ai_at >= TEXT_VALUE_S:
+            self._ai_at = time.time()
+            self._send_text(TEXT_AI_VALUE, self._value_text(clicked) if clicked is not None else '')
         if self._learning:
             clicked = self._selected_parameter(device)
             self._send_text(TEXT_LEARN, '!' if clicked is False else clicked.name if clicked else '')

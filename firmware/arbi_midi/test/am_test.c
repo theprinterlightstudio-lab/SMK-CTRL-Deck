@@ -6996,6 +6996,33 @@ int main(int argc, char **argv)
             am_hq_r = am_hq_w;                          /* K3: the mouse drags; nothing to Live */
             fm1_ms += 500; ev(AM_EV_ENC, 2, 1);
             CHECK(HQN() >= 1 && amm.btn == 1 && nsent == 0);
+            {                                           /* K8: the AI KNOB (CC 9, 64 + the turn); K7: the wheel */
+                uint32_t q0;
+                nsent = 0;
+                am_pers_cards(k);
+                CHECK(!strcmp(k[7].label, "AI KNOB") && !strcmp(k[7].val, "CLICK ONE") && !strcmp(k[6].label, "SCROLL") &&
+                      !strcmp(k[6].val, "UP DN"));
+                ev(AM_EV_ENC, 7, 3);
+                ev(AM_EV_ENC, 7, -2);
+                CHECK(nsent == 2 && ABL_IS(0, 9u, 67u) && ABL_IS(1, 9u, 62u));
+                ABL_TEXT(22, "Filter Fr");
+                ABL_TEXT(23, "1.20 kHz");
+                am_pers_cards(k);
+                CHECK(!strcmp(k[7].label, "Filter Fr") && !strcmp(k[7].val, "1.20 kHz") && k[7].hot);
+                run_ms(3000);
+                ABL_IN(110, 1);                         /* (the script's heartbeat meanwhile) */
+                am_pers_cards(k);
+                CHECK(!strcmp(k[7].label, "AI KNOB") && !strcmp(k[7].val, "Filter Fr") && !k[7].hot);
+                nsent = 0;
+                q0 = HQN();
+                amm.wh = 0;
+                fm1_ms += 500; ev(AM_EV_ENC, 6, 1);
+                CHECK(nsent == 0 && HQN() > q0);       /* (the wheel: a HID report, nothing to Live) */
+                ev(AM_EV_ENC, 7, 1);
+                am_pers_cards(k);
+                CHECK(k[6].hot && k[7].hot && !strcmp(k[7].label, "Filter Fr"));
+                nsent = 0;
+            }
             am.msg_ms = 0;
             {
                 char ft[48];
@@ -7131,6 +7158,40 @@ int main(int argc, char **argv)
                 ev(AM_EV_BTN, AM_B_SEQ_REC, 1);
                 CHECK(nsent == 1 && ABL_IS(0, 75u, 127u));
                 ev(AM_EV_BTN, AM_B_SEQ_REC, 0);
+                abl = live2;
+            }
+            {                                           /* pads 6 ARM, 7 REC, 14 PLAY, 15 STOP on every page but PARAM */
+                static const uint8_t PG[4] = {AM_ABP_CLIPS, AM_ABP_KNOBS, AM_ABP_TRACKS, AM_ABP_SEL};
+                uint32_t q;
+                abl = live2;
+                abl.drums = 0;
+                ABL_IN(110, 1);
+                ABL_IN(100, 0); ABL_IN(96, 0);          /* (record off, nothing held) */
+                for (q = 0; q < 4u; q++) {
+                    abl.page = PG[q];
+                    am.dirty |= AM_D_ALL;
+                    nsent = 0;
+                    ev(AM_EV_PAD, 5, 100); ev(AM_EV_PAD, 5, 0);
+                    ev(AM_EV_PAD, 6, 100); ev(AM_EV_PAD, 6, 0);
+                    ev(AM_EV_PAD, 13, 100); ev(AM_EV_PAD, 13, 0);
+                    ev(AM_EV_PAD, 14, 100); ev(AM_EV_PAD, 14, 0);
+                    CHECK(nsent == 8 && ABL_IS(0, 45u, 127u) && ABL_IS(2, 54u, 127u) && ABL_IS(4, 53u, 127u) &&
+                          ABL_IS(6, 46u, 127u));       /* (the script's pads 6 ARM, 15 REC, 14 PLAY, 7 STOP clips) */
+                    frame();
+                    CHECK(padled_rgb[6] == 0x320000u && padled_rgb[14] == 0x362C00u);
+                    ABL_IN(100, 127);                   /* Live records: pad 7 bright red */
+                    frame();
+                    CHECK(padled_rgb[6] == 0xFF0000u && padled_rgb[14] == 0x362C00u);
+                    ABL_IN(100, 0);
+                }
+                abl.page = AM_ABP_CLIPS;
+                am.dirty |= AM_D_ALL;
+                frame();
+                dump("push_1_transport_pads");
+                abl.page = AM_ABP_DEVICE;               /* PARAM: as before (pad 7 the previous device) */
+                nsent = 0;
+                ev(AM_EV_PAD, 6, 100); ev(AM_EV_PAD, 6, 0);
+                CHECK(nsent >= 1 && ABL_IS(0, 62u, 127u));
                 abl = live2;
             }
 #undef ABL_TEXT

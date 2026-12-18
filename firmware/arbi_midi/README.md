@@ -703,7 +703,7 @@ it is held does nothing; a key already sounding before the button ends as usual.
 
   | Page | Knobs | Pads |
   | --- | --- | --- |
-  | 1 PUSH | PAN 1-4, SCENE, BOX, TRACK, TEMPO (the pads big) | 1-4 / 9-12 the clips of two rows, 5 / 13 their scenes, 6 ARM, 7 STOP, 8 / 16 rows up / down, 14 PLAY, 15 REC; PATCH: drums |
+  | 1 PUSH | PAN 1-4, SCENE, BOX, TRACK, TEMPO (the pads big) | 1-4 / 9-12 the clips of two rows, 5 / 13 their scenes, 6 ARM, 7 REC, 8 / 16 rows up / down, 14 PLAY, 15 STOP (all clips); the same four on PUSH KNOBS, MIXER, STRIP; PATCH: drums |
   | 2 PUSH KNOBS | the same, the knobs big | as page 1 |
   | 3 MIXER | VOL 1-4, PAN 1-4 | 1-4 MUTE (16: ARM), 9-12 SOLO |
   | 4 PARAM | the device's 8 parameters, titled with Live's names, their values as Live shows them ("-6.0 dB", "440 Hz"; % until a text arrives); top left the device's name | 1 device on / off (CC 56, yellow) · 2 HOT SWAP (CC 57 127 on / 1 off, orange; tapped: on / off, held: on while held) · 3 (blue) Mouse Mode's knobs and screen on / off (on: blinking green; KNOB / FADER BANK or leaving the mode: off, the mouse button up) · 4-6 the device's first 3 on / off parameters, found by the script (CC 26-28, count CC 29; magenta bright on, dim off, dark none) · 7 / 8 previous / next device (CC 62 / 63) · 9-16 devices 1-8 (CC 58 = 1-8: selected, appointed, shown and focused in Live; the one picked again: its next 8 parameters) |
@@ -730,7 +730,12 @@ it is held does nothing; a key already sounding before the button ends as usual.
   device's back. Learned knobs carry a cyan dot, pads a `*`. The script keeps them per device type (and per bank) in
   Documents\SMK37_Mouse\ableton_learn.json (the day's first change keeps the file before as ableton_learn.DATE.json).
   CC 39 (SMK -> Live): 127 / 0 LEARN on / off, 1-8 knob, 9-11 pad, + 32 cleared, 64 all cleared; CC 18 / 19 back: the
-  learned ones; texts 20 (the control clicked) and 21 (the bank's name). The keys and wheels play as in DAW MODE.
+  learned ones; texts 20 (the control clicked) and 21 (the bank's name).
+  **PARAM's pad 3 (its Mouse Mode): K7 the scroll wheel (up / down), K8 the AI KNOB** (from the css_sideshowfx script):
+  it turns the control clicked last in Live, any (a device's, the mixer's, a plug-in's), 1/127 of its range a step (a
+  choice: one item), so it never jumps. Its card: AI KNOB and the control's name; turned: the name over its value.
+  CC 9 (SMK -> Live): 64 + the turn; texts 22 (the name) and 23 (the value) back. Live tells a script the control
+  clicked, not the one under the pointer: click it once (as with css_sideshowfx's). The keys and wheels play as in DAW MODE.
 - **SMK SCREEN** (the Deck's window, live): `FIRMWARE_SCREEN_INTEGRATION.md`.
 
 ### The Deck's FX PAGES tab

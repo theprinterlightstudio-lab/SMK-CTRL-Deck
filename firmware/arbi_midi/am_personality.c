@@ -121,6 +121,7 @@ enum { AM_AP_PLAYSTOP, AM_AP_REC, AM_AP_SREC, AM_AP_OVERDUB, AM_AP_STOP, AM_AP_L
 #define AM_AP_MOM 0x80u
 static int am_abl_peeking(void);                        /* PARAM's pad 3 on: Mouse Mode's knobs */
 static int am_abl_head(char *b, uint32_t n);
+static void am_abl_ai_card(am_card_t *c, int hot);      /* PARAM pad 3's K8: the AI KNOB's card */
 #define AM_ABL() (am.pers == AM_P_MCU && am.dawm == AM_DW_ABL)
 /* MIDI CTRL's Mouse Mode opened in ABLETON PUSH (GLOBE + PARA): am.page says so; its screen, knobs and pads are MIDI
  * CTRL's: AM_VP() the personality the screen shows, AM_ABLV() ABLETON PUSH's own pages shown */
@@ -4812,6 +4813,12 @@ static void am_pers_cards(am_card_t *out)
             uint32_t hot = am.khot_ms[i] != 0 || ((i == 2u || i == 3u) && (amm.btn & 1u)) || (i < 2u && amm.snap);
             am_card_field(&out[i], L[i], V[i], -1, hot ? 1u : 0u);
             out[i].dim = (uint8_t)(i < 2u && !amm.linked);   /* (SNAP: needs the helper) */
+        }
+        if (am_abl_peeking()) {                         /* ABLETON PUSH's PARAM pad 3: K7 the wheel, K8 the AI KNOB
+                                                         * (its control's name; turned: its value under the name) */
+            int ai = am.khot_ms[7] != 0;
+            am_card_field(&out[6], "SCROLL", "UP DN", -1, am.khot_ms[6] ? 1u : 0u);
+            am_abl_ai_card(&out[7], ai);
         }
         return;
     }
