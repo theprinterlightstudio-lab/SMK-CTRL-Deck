@@ -3191,7 +3191,7 @@ int main(int argc, char **argv)
         CHECK(am.mkpage == AM_MKP_VIEWS);
         press(AM_B_FADER_BANK);
         CHECK(am.mkpage == AM_MKP_TRK_A);
-        S(T(46), T(47), T(95), T(91), T(92), 0x90, 71, 0x7F, 0x90, 91, 0x7F, 0x90, 91, 0x00, 0x90, 71, 0x00,
+        S(T(46), T(47), T(95), T(91), T(92), T(86),     /* (PATCH: CYCLE, was RTZ = OPTION + REWIND) */
           T(93), T(86), T(84), T(81), T(80), T(89));
         /* SEQ PLAY: PLAY, or STOP while the DAW's PLAY LED is lit */
         i0 = nsent;
@@ -3546,6 +3546,44 @@ int main(int argc, char **argv)
         mk_in(0x90, 42, 0x7F);
         for (int i = 0x34; i < 0x38; i++)
             mk_in(0xB0, (uint8_t)i, 0x00);
+        /* (Arbi: "PAN mode stuck") the V-Pot word is PAN only by the ring's centre LED (bit 6) or the PAN assign lit,
+         * not "no other assign lit": a DAW that lights no assign (or TRACK / FLIP / GLOBAL) no longer shows <L <C> R>.
+         * And F3 / F4's send goes back to the assign pressed here when the DAW lit none (it stayed in SEND) */
+        {
+            uint8_t b[256];
+            uint32_t m;
+            for (int n = 40; n <= 51; n++)
+                mk_in(0x90, (uint8_t)n, 0x00);          /* no assign LED at all */
+            mk_in(0xB0, 0x30, 0x16);
+            CHECK(!strcmp(am_mk_vbar_word(0), "0"));    /* boost / cut, no centre: not PAN */
+            mk_in(0xB0, 0x30, 0x04);
+            CHECK(!am_mk_vbar_word(0)[0]);              /* a dot, no centre: no word */
+            mk_in(0xB0, 0x30, 0x56);
+            CHECK(!strcmp(am_mk_vbar_word(0), "<C>"));  /* Cubase's pan: mode 1 + centre */
+            mk_in(0xB0, 0x30, 0x44);
+            CHECK(!strcmp(am_mk_vbar_word(0), "<L"));   /* Studio One's pan: mode 0 + centre */
+            mk_in(0x90, 40, 0x7F);                      /* TRACK lit: was PAN words before */
+            mk_in(0xB0, 0x30, 0x16);
+            CHECK(!strcmp(am_mk_vbar_word(0), "0"));
+            mk_in(0x90, 40, 0x00);
+            am.mkpage = AM_MKP_VPOTS;
+            ev(AM_EV_PAD, 10, 100);                     /* PAN pressed here; the DAW lights nothing */
+            ev(AM_EV_PAD, 10, 0);
+            CHECK(am.mkassign == AM_MKF_A_PAN + 1u);
+            mk_in(0x90, 0x19, 0x7F);
+            run_ms(600);
+            i0 = nsent;
+            ev(AM_EV_FADER, 2, 20);
+            ev(AM_EV_FADER, 2, 24);
+            CHECK(am.mksend == 1);
+            run_ms(510);
+            m = mk_bytes(i0, b, sizeof b);
+            CHECK(am.mksend == 0 && m >= 12 && b[0] == 0x90 && b[1] == 41 && b[m - 6] == 0x90 && b[m - 5] == 42 &&
+                  b[m - 3] == 0x90 && b[m - 2] == 42 && b[m - 1] == 0);   /* SEND .. PAN tapped back */
+            mk_in(0x90, 0x19, 0x00);
+            mk_in(0xB0, 0x30, 0x00);
+            mk_in(0x90, 42, 0x7F);
+        }
         am.mkpage = AM_MKP_NAV;
         mk_in(0x90, 101, 0x7F);                         /* SCRUB on */
         fm1_ms += 600;
@@ -3587,7 +3625,7 @@ int main(int argc, char **argv)
         press(AM_B_OCT_DN);
         press(AM_B_LEFT);
         press(AM_B_NOTE_REPEAT);                        /* (CLICK: none in HUI) */
-        S(HSW(0x0E, 4), HSW(0x0F, 0), HSW(0x0A, 1), HSW(0x00, 1));
+        S(HSW(0x0E, 4), HSW(0x0F, 3), HSW(0x0A, 1), HSW(0x00, 1));   /* (PATCH: CYCLE zone 0F port 3) */
         /* GROUP A: a knob fader (touch zone s port 0, CC s MSB + 20+s LSB, released 300 ms on); pads MUTE / SOLO;
          * V-POTS: F4 / F2: none in HUI */
         i0 = nsent;
@@ -3674,6 +3712,139 @@ int main(int argc, char **argv)
         am.mkpage = AM_MKP_VPOTS;
         redraw();
         dump("daw_hui_vpots");
+        am.mkpage = AM_MKP_TRK_A;
+        /* (HUI parity, page by page) the 8 DAW MODE pages as in MCU: every pad's function either HUI's switch (CC 0F zone,
+         * 2F 40|port .. port) or, with none in HUI, nothing sent and "NOT IN HUI" (its cell greyed); the strip buttons
+         * (GROUP A / B, V-POTS' V-Sel, SELECTED's M S R) on their zone; the V-Pots CC 40+n */
+        {
+            static const char *const PGN[AM_MKP_N] = {"GROUP A", "GROUP B", "V-POTS", "NAV", "SELECTED", "SHIFT", "F-KEYS", "VIEWS"};
+            uint32_t pg, p, k, n_in[AM_MKP_N] = {0}, n_na[AM_MKP_N] = {0};
+            uint8_t b[512];
+            uint32_t m;
+            mk_in(0x90, 0x00, 0x00);
+            mk_in(0xB0, 0x0C, 0x02);
+            mk_in(0xB0, 0x2C, 0x41);                    /* strip 3 selected (zone 2 port 1) */
+            run_ms(20);
+            CHECK(am_mk_selected() == 2);
+            for (pg = 0; pg < AM_MKP_N; pg++) {
+                am.mkpage = (uint8_t)pg;
+                for (p = 0; p < 16u; p++) {
+                    uint32_t kind = am_mk_pad_led(pg, p, &k), j, zone, port, hit = 0;
+                    if (kind == 2u || (kind == 1u && am_mk_mod_of(k)))
+                        continue;                       /* (TRACK < >, the modifiers: their own tests) */
+                    if (kind == 0u && (pg == AM_MKP_SEL ? p > 2u : pg == AM_MKP_VPOTS && p > 7u))
+                        continue;
+                    am.msg_ms = 0;
+                    am.msg[0] = 0;
+                    fm1_ms += 50;
+                    i0 = nsent;
+                    ev(AM_EV_PAD, (int)p, 100);
+                    ev(AM_EV_PAD, (int)p, 0);
+                    m = mk_bytes(i0, b, sizeof b);
+                    if (kind == 1u && !am_mk_has(k)) {
+                        CHECK(m == 0 && strcmp(am.msg, "NOT IN HUI") == 0);
+                        n_na[pg]++;
+                        continue;
+                    }
+                    if (kind == 1u) {
+                        zone = AM_MK_FN[k].zone;
+                        port = AM_MK_FN[k].port & 7u;
+                    } else {
+                        zone = am_mk_pad_strip(pg, p);
+                        port = AM_MKS_PORT[k % AM_MKS_N];
+                    }
+                    for (j = 0; j + 6u <= m; j += 3u)
+                        if (b[j] == 0xB0 && b[j + 1] == 0x0F && b[j + 2] == zone && b[j + 4] == 0x2F && b[j + 5] == (0x40 | port))
+                            hit = 1;
+                    if (!hit)
+                        printf("  HUI page %s pad %u: no switch zone %02X port %u\n", PGN[pg], p + 1, zone, port);
+                    CHECK(hit);
+                    n_in[pg]++;
+                }
+                printf("  HUI page %-8s: %2u pads HUI switches, %2u n/a in HUI\n", PGN[pg], n_in[pg], n_na[pg]);
+            }
+            CHECK(n_in[AM_MKP_TRK_A] == 16 && n_in[AM_MKP_TRK_B] == 16 && n_na[AM_MKP_TRK_A] == 0);
+            CHECK(n_in[AM_MKP_FKEYS] >= 8 && n_na[AM_MKP_FKEYS] == 8);   /* (F1-F8 zone 1B; SHIFT+F1..F8: none) */
+            am.mkpage = AM_MKP_VPOTS;
+            for (p = 0; p < 8u; p++) {
+                fm1_ms += 300;
+                i0 = nsent;
+                ev(AM_EV_ENC, (int)p, 1);
+                m = mk_bytes(i0, b, sizeof b);
+                CHECK(m == 3 && b[0] == 0xB0 && b[1] == 0x40 + p && b[2] == (0x40 | 1));
+                fm1_ms += 300;
+                i0 = nsent;
+                ev(AM_EV_ENC, (int)p, -1);
+                m = mk_bytes(i0, b, sizeof b);
+                CHECK(m == 3 && b[0] == 0xB0 && b[1] == 0x40 + p && b[2] == 1);
+            }
+            am.msg_ms = 0;
+            /* (PAN stuck, HUI) the word PAN by the ring's centre LED (0x40) or PAN (zone 0B port 2) lit; INPUT lit:
+             * not PAN any more */
+            mk_in(0x90, 0x00, 0x00);
+            mk_in(0xB0, 0x0C, 0x0B);
+            mk_in(0xB0, 0x2C, 0x01);                    /* INPUT on: zone 0B port 1 */
+            mk_in(0xB0, 0x10, 0x06);
+            CHECK(!am_mk_vbar_word(0)[0]);
+            mk_in(0xB0, 0x10, 0x46);
+            CHECK(!strcmp(am_mk_vbar_word(0), "<C>"));
+            mk_in(0xB0, 0x2C, 0x41);
+            mk_in(0xB0, 0x2C, 0x42);                    /* PAN on */
+            mk_in(0xB0, 0x10, 0x09);
+            CHECK(!strcmp(am_mk_vbar_word(0), "R>"));
+            mk_in(0xB0, 0x2C, 0x02);
+            mk_in(0xB0, 0x2C, 0x01);
+            mk_in(0xB0, 0x10, 0x00);
+            /* (HUI: meters, faders, timecode) the meter A0 strip, side << 4 | step 0-12: left always, right when louder
+             * (one bar a strip), 13+ ignored */
+            mk_in(0x90, 0x00, 0x00);
+            mk_in(0xA0, 0x05, 0x08);
+            CHECK(am_mk.vu[5] == 8);
+            mk_in(0xA0, 0x05, 0x1A);
+            CHECK(am_mk.vu[5] == 10);
+            mk_in(0xA0, 0x05, 0x13);
+            CHECK(am_mk.vu[5] == 10);
+            mk_in(0xA0, 0x05, 0x02);
+            mk_in(0xA0, 0x05, 0x0D);
+            CHECK(am_mk.vu[5] == 2);
+            /* a fader in: CC s the MSB (kept), CC 20+s the LSB (then set) */
+            am_mk.fknown &= (uint16_t)~(1u << 4);
+            mk_in(0xB0, 0x04, 0x50);
+            CHECK(!(am_mk.fknown & (1u << 4)));
+            mk_in(0xB0, 0x24, 0x10);
+            CHECK(am_mk.fader[4] == (0x50u << 7 | 0x10u) && (am_mk.fknown & (1u << 4)));
+            /* a fader out (GROUP B, F1 = strip 5): touch (zone 4 port 0), CC 04 MSB + CC 24 LSB, the touch let go after */
+            am.mkpage = AM_MKP_TRK_B;
+            am.fphys[0] = 0xFF;
+            am.mkfown[0] = 0;
+            fm1_ms += 1000;
+            i0 = nsent;
+            ev(AM_EV_FADER, 0, 80);
+            ev(AM_EV_FADER, 0, 90);
+            run_ms(600);
+            m = mk_bytes(i0, b, sizeof b);
+            {
+                uint32_t j, touch = 0, msb = 0, rel = 0;
+                for (j = 0; j + 6u <= m; j += 3u) {
+                    if (b[j] == 0xB0 && b[j + 1] == 0x0F && b[j + 2] == 4 && b[j + 4] == 0x2F && b[j + 5] == 0x40) touch = j + 1u;
+                    if (b[j] == 0xB0 && b[j + 1] == 0x0F && b[j + 2] == 4 && b[j + 4] == 0x2F && b[j + 5] == 0x00) rel = j + 1u;
+                }
+                for (j = 0; j + 6u <= m; j += 3u)
+                    if (b[j] == 0xB0 && b[j + 1] == 0x04 && b[j + 3] == 0xB0 && b[j + 4] == 0x24 && b[j + 2] == 90u * 16383u / 127u >> 7)
+                        msb = j + 1u;
+                if (!(touch && msb && rel && touch < msb && msb < rel))
+                    printf("  HUI fader out: touch %u msb %u release %u (%u bytes)\n", touch, msb, rel, m);
+                CHECK(touch && msb && rel && touch < msb && msb < rel);
+            }
+            /* the timecode: SysEx 11, digits right to left, 10 + n a dot after the digit */
+            {
+                static const uint8_t TC8[] = {0x00, 0x00, 0x66, 0x05, 0x00, 0x11, 0x00, 0x00, 0x13, 0x00, 0x12, 0x00, 0x11, 0x00};
+                mk_sx(TC8, sizeof TC8);
+                printf("  HUI timecode: \"%s\"\n", am_mk.htime);
+                CHECK(strcmp(am_mk.htime, "01.02.03.00") == 0);
+            }
+            am.mkpage = AM_MKP_TRK_A;
+        }
         am.mkpage = AM_MKP_TRK_A;
         /* no ping for 3 s: offline, the LEDs cleared */
         run_ms(3100);

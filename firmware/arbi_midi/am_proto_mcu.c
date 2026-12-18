@@ -230,7 +230,7 @@ static const char *am_mk_fn_name(uint32_t f)
     if (am_mk.proto == AM_MK_HUI && f == AM_MKF_ZOOM)
         return "MODE (ZOOM)";
     if (am_mk.proto == AM_MK_HUI && f == AM_MKF_DROP)
-        return "QUICKPUNCH";
+        return "Q-PUNCH";                              /* (HUI's QUICKPUNCH: fits a pad cell) */
     return am_mk_ovr(f) ? am_mk_ovr(f)->name : AM_MKF_NAME[f];
 }
 /* a strip's buttons: MCU note base, HUI port (V-POT PUSH: MCU 0x20+s, HUI zone s port 5 "V-Sel") */
@@ -294,6 +294,7 @@ static void am_mk_tap(uint32_t f)                       /* press + release at on
 }
 /* RETURN TO ZERO: HUI's RTZ switch (zone 0F port 0); MCU has none: OPTION held + REWIND (Logic / Cubase: to the
  * start). on: the press, 0: the release */
+static void am_mk_rtz(uint32_t on) __attribute__((unused));   /* (PATCH is CYCLE now: kept for a pad / pedal) */
 static void am_mk_rtz(uint32_t on)
 {
     if (am_mk.proto == AM_MK_HUI || am_mk_note_of(AM_MKF_RTZ) != 0xFFu) {   /* (Cubase: the left locator; Live: HOME) */

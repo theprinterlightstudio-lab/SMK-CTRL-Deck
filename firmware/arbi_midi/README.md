@@ -397,7 +397,7 @@ switches MCU <-> HUI (saved). MIDI CTRL is unchanged.
 | < > | previous / next track selected | the neighbour strip's SELECT tapped (`90 18+s 7F`, `90 18+s 00`); at the bank's edge CHANNEL < / > (`90 30` / `90 31`) first, then the edge strip (SMB sendSelectPrevious / NextTrack); none selected: strip 1 | the same with SELECT (zone s port 1) and CHANNEL (zone 0A ports 0 / 2) |
 | SEQ PLAY | PLAY, or STOP while the DAW's PLAY LED is lit | `90 5E` / `90 5D` | zone 0E port 4 / 3 |
 | SEQ REC | RECORD | `90 5F` | zone 0E port 5 |
-| PATCH | RETURN TO ZERO | MCU has no RTZ key: OPTION held + REWIND (`90 47 7F`, `90 5B 7F`, `90 5B 00`, `90 47 00`), "go to start" in Logic and Cubase | RTZ (zone 0F port 0) |
+| PATCH | CYCLE (was RETURN TO ZERO) | `90 56 7F` / `90 56 00` (CYCLE, as SCALE) | CYCLE / LOOP (zone 0F port 3) |
 | PARA / FX | REWIND / FAST FWD | `90 5B` / `90 5C` | zone 0E ports 1 / 2 |
 | SEQ, SCALE, CHORD, BT, ARP, NOTE REPEAT | STOP, CYCLE, MARKER, UNDO, SAVE, CLICK | 93, 86, 84, 81, 80, 89 | 0E/3, 0F/3, 09/3, 08/3, 08/7, none |
 | F1-F4 on GROUP A / B | the group's 4 track faders, soft takeover | as F1 below | as F1 below |
@@ -434,7 +434,7 @@ of it. On GROUP A / B passing it is enough, and a grey arrow shows where a waiti
   beats in 4/4, or seconds when the MCU SMPTE LED is lit; MCU / HUI send no markers or song length, so the ruler is
   relative to the current position only), the jog / scrub direction and speed, large SCRUB /
   ZOOM / CYCLE lights and the knob names in 2 rows of 4 under it.
-- **Transport card** (the bottom 48 lines, every page): PATCH RTZ, PARA REWIND, FX FAST FWD, SEQ PLAY STOP / PLAY, SEQ REC
+- **Transport card** (the bottom 48 lines, every page): PATCH CYCLE (a loop icon, lit by the DAW's CYCLE LED), PARA REWIND, FX FAST FWD, SEQ PLAY STOP / PLAY, SEQ REC
   RECORD, lit by the DAW's LEDs (RTZ blue, REWIND / FAST FWD yellow, PLAY green, REC red; blinking when the DAW sends velocity 01),
   white for 150 ms on a press, each with its SMK button name. CYCLE did not fit beside the names: its state is on NAV
   and the SCALE button's LED. The SMK's button LEDs follow the same DAW LEDs.

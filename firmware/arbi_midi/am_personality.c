@@ -158,6 +158,8 @@ static struct {
     uint32_t mkjog_ms;
     uint8_t mksend;                                     /* F2 / F3 driving a send: its slot (1 / 2), 0 none */
     uint8_t mksend_prev;                                /* .. the V-Pot assign lit before (AM_MKF_* + 1, 0 none) */
+    uint8_t mkassign;                                   /* the V-Pot assign last pressed here (AM_MKF_* + 1, 0 none):
+                                                         * the one to go back to when the DAW lights none */
     uint8_t mksend_pos[2];                              /* .. the fader's last position (+ 1; 0 not read) */
     uint32_t mksend_ms;                                 /* .. its last move (| 1) */
     uint8_t mkflash;                                    /* the transport key pressed last (AM_MKF_* + 1), flashed */
@@ -3375,7 +3377,7 @@ static int am_ctrl_event(const am_ev_t *e)
  *                     VIEWS; KNOB BANK: the page before
  *   OCTAVE- / +       BANK < >                      < >           the previous / next track selected
  *   SEQ REC           RECORD                        SEQ PLAY      PLAY, or STOP while the DAW's PLAY LED is lit
- *   PATCH             RETURN TO ZERO                PARA / FX     REWIND / FAST FWD
+ *   PATCH             CYCLE (was RTZ)               PARA / FX     REWIND / FAST FWD
  *   SEQ STOP, SCALE CYCLE, CHORD MARKER, BT UNDO, ARP SAVE, NOTE REPEAT CLICK; GLOBE + FADER BANK: MCU -> HUI -> ABLETON PUSH -> FL STUDIO
  *   the other pages: F1 the selected track's fader, F2 MASTER (MCU fader 9; both soft takeover), F3 / F4 the selected track's sends;
  *   picked up against the DAW's value (no motors)
@@ -3406,7 +3408,7 @@ static const uint8_t AM_MK_BTN_FN[AM_NBTN] = {          /* a button's plain func
     0xFF, AM_MKF_UNDO, 0xFF, AM_MKF_REW, AM_MKF_FF, AM_MKF_STOP, 0xFF, AM_MKF_REC};
 static const uint8_t AM_MK_BTN_LED[AM_NBTN] = {         /* the DAW LED a button's LED shows */
     0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, AM_MKF_SAVE, AM_MKF_CLICK, AM_MKF_CYCLE, AM_MKF_MARKER,
-    0xFF, AM_MKF_UNDO, AM_MKF_RTZ, AM_MKF_REW, AM_MKF_FF, AM_MKF_STOP, AM_MKF_PLAY, AM_MKF_REC};
+    0xFF, AM_MKF_UNDO, AM_MKF_CYCLE, AM_MKF_REW, AM_MKF_FF, AM_MKF_STOP, AM_MKF_PLAY, AM_MKF_REC};
 static const uint8_t AM_MK_NAV_PAD[16] = {
     AM_MKF_ZOOM, AM_MKF_SCRUB, AM_MKF_MARKER, AM_MKF_CYCLE, AM_MKF_CLICK, AM_MKF_DROP, AM_MKF_REPLACE, AM_MKF_SAVE,
     AM_MKF_F1, AM_MKF_F1 + 1, AM_MKF_F1 + 2, AM_MKF_F1 + 3, AM_MKF_F1 + 4, AM_MKF_F1 + 5, AM_MKF_F1 + 6, AM_MKF_F1 + 7};
@@ -3522,6 +3524,8 @@ static void am_mk_pad_press(uint32_t pg, uint32_t p, uint32_t on)   /* a pad's p
         if (on)
             am_mk_track_step(k ? 1 : -1);
     } else if (kind) {
+        if (on && k >= AM_MKF_A_TRACK && k <= AM_MKF_A_INST)
+            am.mkassign = (uint8_t)(k + 1u);
         am_mk_fn(k, on);
     } else {
         s = am_mk_pad_strip(pg, p);
@@ -3751,6 +3755,8 @@ static void am_mk_send_d(uint32_t slot, int32_t d)
         for (a = AM_MKF_A_TRACK; a <= AM_MKF_A_INST; a++)
             if (am_mk_led_fn(a))
                 am.mksend_prev = (uint8_t)(a + 1u);
+        if (!am.mksend_prev)                            /* (no assign LED from the DAW: the one pressed here) */
+            am.mksend_prev = am.mkassign;
         if (am.mksend_prev - 1u != AM_MKF_A_SEND || !am.mksend_prev)
             am_mk_tap(AM_MKF_A_SEND);
         if (slot == 2u)
@@ -3849,11 +3855,11 @@ static int am_mcu_event0(const am_ev_t *e)
                 am.mkplay = 0;
             }
             return 1;
-        case AM_B_PATCH:
-            am_mk_rtz(on);
+        case AM_B_PATCH:                                /* (Arbi: CYCLE, was RETURN TO ZERO) */
+            am_mk_fn(AM_MKF_CYCLE, on);
             if (on) {
-                am_say(am_mk_fn_name(AM_MKF_RTZ), 0);
-                am.mkflash = AM_MKF_RTZ + 1u;
+                am_say(am_mk_has(AM_MKF_CYCLE) ? am_mk_fn_name(AM_MKF_CYCLE) : am_mk_not_in(), 0);
+                am.mkflash = AM_MKF_CYCLE + 1u;
                 am.mkflash_ms = fm1_ms | 1u;
                 am.dirty |= AM_D_STRIP;
             }

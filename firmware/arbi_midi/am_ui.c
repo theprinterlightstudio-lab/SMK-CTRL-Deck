@@ -736,17 +736,21 @@ static void am_draw_mk_strip(uint32_t i)
 static const char *am_mk_vbar_word(uint32_t s)
 {
     uint32_t r = am_mk.ring[s], pos = r & 15u, m = (r >> 4) & 3u;
-    int other = am_mk_led_fn(AM_MKF_A_SEND) || am_mk_led_fn(AM_MKF_A_EQ) || am_mk_led_fn(AM_MKF_A_PLUG) ||
-                am_mk_led_fn(AM_MKF_A_INST);            /* (the assign is not PAN) */
+    /* PAN: the ring's centre LED (bit 6; SMB: "the reliable pan signal": Studio One mode 0 + centre, Cubase mode 1 +
+     * centre), or the PAN assign lit. (Before: PAN unless SEND / EQ / PLUG-IN / INSTRUMENT was lit: a DAW that lights
+     * no assign LED, or TRACK / FLIP / GLOBAL, HUI's INPUT / SEND D / E, kept showing <L <C> R>: "stuck in PAN") */
+    int pan = (r & 0x40u) || am_mk_led_fn(AM_MKF_A_PAN);
     if (m == 2u)
         return "LEVEL";
-    if (!pos || pos > 11u || (m == 0u && other))
+    if (!pos || pos > 11u)
         return "";
     if (m == 3u)
         return "WIDTH";
-    if (other)
+    if (pan)
+        return pos < 6u ? "<L" : pos > 6u ? "R>" : "<C>";
+    if (m == 1u)
         return pos < 6u ? "-" : pos > 6u ? "+" : "0";
-    return pos < 6u ? "<L" : pos > 6u ? "R>" : "<C>";
+    return "";
 }
 static void am_draw_mk_vpot(uint32_t s)
 {
@@ -928,6 +932,12 @@ static void am_draw_mk_sel(void)
         uint16_t c = RGB(FC[i][0], FC[i][1], FC[i][2]);
         int32_t v = -1;
         cv_rrect(cx - 3, AM_MKF_Y - 3, 7, AM_MKF_HS + 6, -3, dk, T_SURF);
+        if (am_mk.proto == AM_MK_HUI) {                 /* (HUI: no master fader, no per-strip send level: n/a) */
+            cv_rrect(cx - 12, AM_MKF_Y + AM_MKF_HS / 2 - 8, 25, 15, -3, RGB(28, 30, 31), T_SURF);
+            cv_text_in(cx - 12, AM_MKF_Y + AM_MKF_HS / 2 - 8 + CAP_IN(S, 15), 25, &AF_S, "N/A", RGB(110, 112, 116), RGB(28, 30, 31));
+            cv_text_in(cx - 14, 89 - AF_S_CAP_Y, 28, &AF_S, i ? (i == 1u ? "S1" : "S2") : FN[0], RGB(80, 82, 84), T_SURF);
+            continue;
+        }
         if (i == 0u && am_mk.proto == AM_MK_MCU)
             v = am_mk.fader[AM_MK_STRIPS];
         else if (i && am.mksend == i && sel >= 0 && am_mk_vbar(am_mk.ring[s], &a, &b, &l) && l >= 0)
@@ -1073,7 +1083,8 @@ static void am_draw_daw(void)
     }
     am_shown_ok = 0;
 }
-/* the transport card (DAW MODE: the strip and the footer's room; its messages are in the top line): RTZ blue, REWIND and
+/* the transport card (DAW MODE: the strip and the footer's room; its messages are in the top line): CYCLE blue (PATCH;
+ * was RETURN TO ZERO), REWIND and
  * FAST FWD yellow, PLAY / STOP green, RECORD red; dark until the DAW's LED lights it (blinking when the DAW blinks it),
  * white for 150 ms on a press, the SMK button's name under it. CYCLE: page NAV and the SCALE button's LED */
 static void am_mk_tri(int32_t x, int32_t y, int32_t h, int right, uint16_t c)   /* a triangle h high, w = h / 2 */
@@ -1112,14 +1123,14 @@ static void am_mk_tiny(int32_t x, int32_t w, int32_t y, const char *s, uint16_t 
 }
 static void am_mk_transport(void)
 {
-    static const uint8_t F[5] = {AM_MKF_RTZ, AM_MKF_REW, AM_MKF_FF, AM_MKF_PLAY, AM_MKF_REC};
+    static const uint8_t F[5] = {AM_MKF_CYCLE, AM_MKF_REW, AM_MKF_FF, AM_MKF_PLAY, AM_MKF_REC};
     static const char *const L[5] = {"PATCH", "PARA", "FX", "SEQ PLAY", "SEQ REC"};
     static const uint8_t C[5][3] = {{60, 150, 255}, {255, 200, 0}, {255, 200, 0}, {40, 230, 80}, {255, 40, 40}};
     int32_t x = 0, i;
     cv_begin(240, 240 - AM_STRIP_Y, T_BG);
     for (i = 0; i < 5; i++) {
         uint32_t f = F[i];
-        int lit = f == AM_MKF_RTZ && am_mk.proto == AM_MK_MCU ? 0 : am_mk_led_fn(f);
+        int lit = am_mk_led_fn(f);
         int fl = am.mkflash_ms && am.mkflash == f + 1u;
         int32_t w = i == 3 ? 64 : 44, cx = x + w / 2;
         uint16_t full = RGB(C[i][0], C[i][1], C[i][2]), edge, bg, c;
@@ -1132,10 +1143,11 @@ static void am_mk_transport(void)
         if (!fl && !lit)
             cv_rrect(x + 3, 3, w - 6, 33, -5, bg, edge);
         switch (f) {
-        case AM_MKF_RTZ:
-            cv_rect(cx - 13, 10, 3, 19, c);
-            am_mk_tri(cx - 9, 10, 19, 0, c);
-            am_mk_tri(cx + 2, 10, 19, 0, c);
+        case AM_MKF_CYCLE:                              /* a loop, its arrow on top going right */
+            cv_rrect(cx - 13, 11, 26, 17, -8, c, bg);
+            cv_rrect(cx - 10, 14, 20, 11, -5, bg, c);
+            cv_rect(cx - 2, 9, 5, 7, bg);
+            am_mk_tri(cx - 2, 7, 11, 1, c);
             break;
         case AM_MKF_REW:
             am_mk_tri(cx - 11, 10, 19, 0, c);
