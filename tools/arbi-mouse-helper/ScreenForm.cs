@@ -76,52 +76,130 @@ namespace ArbiMouseHelper
         }
     }
 
+    // the window: 1x (240 x 240) by default, 1x / 2x / 3x or any size (drag its edge; whole steps, sharp pixels), stuck
+    // to the Deck's right edge (it moves with it) unless dragged away. Paused (no hello: the SMK stops sending after 3 s)
+    // while it or the Deck is minimised or hidden; back: all of it again.
     class ScreenForm : Form
     {
         readonly Helper h;
-        PictureBox screen;
+        Panel screen;
         Label status;
         Bitmap bmp;
         Timer timer;
+        Button[] zb = new Button[3];
         int shown = -1, helloMs = int.MinValue / 2;
         bool first = true;
+        public bool Stuck = true;                                  // (moves with the Deck's window)
+        public Form Owner2;
+        const int BAR = 30;
 
+        class Pix : Panel
+        {
+            public Pix() { DoubleBuffered = true; }
+        }
         public ScreenForm(Helper helper)
         {
             h = helper;
             Text = "SMK Screen";
-            FormBorderStyle = FormBorderStyle.FixedToolWindow;
+            FormBorderStyle = FormBorderStyle.SizableToolWindow;
             ShowIcon = false;
             StartPosition = FormStartPosition.Manual;
-            ClientSize = new Size(Screen2.W * 2 + 10, Screen2.H * 2 + 34);
             BackColor = Color.FromArgb(20, 20, 20);
+            MinimumSize = new Size(140, 180);
 
-            screen = new PictureBox();
+            screen = new Pix();
             screen.BackColor = Color.Black;
-            screen.SizeMode = PictureBoxSizeMode.Zoom;
-            screen.SetBounds(5, 5, Screen2.W * 2, Screen2.H * 2);
+            screen.Paint += delegate(object s, PaintEventArgs e) {
+                Rectangle r = Fit();
+                e.Graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
+                e.Graphics.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
+                e.Graphics.DrawImage(bmp, r);
+            };
+            screen.Resize += delegate { screen.Invalidate(); };
             Controls.Add(screen);
 
+            for (int z = 0; z < 3; z++) {
+                int zz = z + 1;
+                Button b = new Button();
+                b.Text = zz + "x";
+                b.FlatStyle = FlatStyle.Flat;
+                b.FlatAppearance.BorderColor = Color.FromArgb(70, 70, 78);
+                b.ForeColor = Color.FromArgb(230, 230, 235);
+                b.Font = new Font("Segoe UI", 8f, FontStyle.Bold);
+                b.Click += delegate { Zoom(zz); };
+                Controls.Add(b);
+                zb[z] = b;
+            }
             status = new Label();
             status.Text = "Waiting for the SMK...";
             status.ForeColor = Color.FromArgb(150, 150, 150);
-            status.Font = new Font("Segoe UI", 8.5f);
-            status.SetBounds(5, Screen2.H * 2 + 10, Screen2.W * 2, 20);
+            status.Font = new Font("Segoe UI", 8f);
+            status.AutoEllipsis = true;
             Controls.Add(status);
 
             bmp = new Bitmap(Screen2.W, Screen2.H, PixelFormat.Format32bppRgb);
-            screen.Image = bmp;
+            Zoom(1);
             timer = new Timer();
-            timer.Interval = 40;                                   // (25 pictures a second at most)
+            timer.Interval = 15;                                   // (a change shown within 15 ms of coming)
             timer.Tick += delegate { Tick(); };
             timer.Start();
             Tick();
+        }
+        // the picture: the biggest whole step that fits, centred
+        Rectangle Fit()
+        {
+            int k = Math.Max(1, Math.Min(screen.Width / Screen2.W, screen.Height / Screen2.H));
+            int w = Screen2.W * k, hh = Screen2.H * k;
+            if (screen.Width < Screen2.W || screen.Height < Screen2.H) {   // (smaller than 1x: scaled down)
+                int m = Math.Min(screen.Width, screen.Height);
+                w = hh = m;
+            }
+            return new Rectangle((screen.Width - w) / 2, (screen.Height - hh) / 2, w, hh);
+        }
+        public void Zoom(int k)
+        {
+            ClientSize = new Size(Screen2.W * k, Screen2.H * k + BAR);
+            for (int z = 0; z < 3; z++) zb[z].BackColor = z + 1 == k ? Color.FromArgb(150, 20, 26) : Color.FromArgb(34, 34, 40);
+        }
+        protected override void OnLayout(LayoutEventArgs e)
+        {
+            base.OnLayout(e);
+            if (screen == null || status == null || zb[2] == null) return;
+            int w = ClientSize.Width, hh = ClientSize.Height;
+            screen.SetBounds(0, 0, w, Math.Max(1, hh - BAR));
+            for (int z = 0; z < 3; z++) zb[z].SetBounds(4 + z * 34, hh - BAR + 4, 30, 22);
+            status.SetBounds(108, hh - BAR + 7, Math.Max(10, w - 112), 18);
+        }
+        bool moving;
+        protected override void OnMove(EventArgs e)
+        {
+            base.OnMove(e);
+            if (!moving && Owner2 != null && Visible && Location != new Point(Owner2.Right + 6, Owner2.Top))
+                Stuck = false;                                     // (dragged away by hand: it stays there)
+        }
+        // the Deck moved or resized: follow it (stuck)
+        public void Follow()
+        {
+            if (!Stuck || Owner2 == null || Owner2.WindowState == FormWindowState.Minimized) return;
+            moving = true;
+            Location = new Point(Owner2.Right + 6, Owner2.Top);
+            moving = false;
+        }
+        bool Paused()
+        {
+            return !Visible || WindowState == FormWindowState.Minimized ||
+                   (Owner2 != null && (!Owner2.Visible || Owner2.WindowState == FormWindowState.Minimized));
         }
 
         void Tick()
         {
             int now = Environment.TickCount;
-            if (now - helloMs >= 1000) {                           // the hello: the SMK keeps sending while it comes
+            if (Paused()) {                                        // (no hello: the SMK stops; back: all of it again)
+                first = true;
+                status.Text = "Paused (hidden)";
+                return;
+            }
+            if (now - helloMs >= 1000 || first) {                  // the hello: the SMK keeps sending while it comes
                 helloMs = now;
                 if (h.SendScreenHello(first)) first = false;
                 else first = true;                                 // (the SMK away: all of it again once it is back)
@@ -131,8 +209,7 @@ namespace ArbiMouseHelper
                 shown = f;
                 Render();
             }
-            status.Text = !h.Online ? "SMK not connected" : !h.ScrInfo ? "Waiting for the SMK (ARBI MIDI with SMK SCREEN)..."
-                                                                       : "Live   ·   " + f + " updates";
+            status.Text = !h.Online ? "SMK not connected" : !h.ScrInfo ? "Waiting for the SMK..." : "Live · " + f;
         }
 
         void Render()
@@ -152,13 +229,37 @@ namespace ArbiMouseHelper
             bmp.UnlockBits(bd);
             screen.Invalidate();
         }
+        // (--screen-shot <picture> <png> <zoom>: the window drawn with a picture of the SMK's screen)
+        public static void Shot(Helper h, string pic, string png, int zoom)
+        {
+            using (Bitmap src = new Bitmap(pic))
+                for (int y = 0; y < Screen2.H; y++)
+                    for (int x = 0; x < Screen2.W; x++) {
+                        Color c = src.GetPixel(x * src.Width / Screen2.W, y * src.Height / Screen2.H);
+                        h.Scr[y * Screen2.W + x] = (ushort)((c.R >> 3) << 11 | (c.G >> 2) << 5 | c.B >> 3);
+                    }
+            h.ScrInfo = true;
+            h.ScrFrames = 1;
+            using (ScreenForm f = new ScreenForm(h)) {
+                f.Location = new Point(-3000, -3000);
+                f.Zoom(zoom);
+                f.Show();
+                f.timer.Stop();
+                f.Render();
+                f.status.Text = "Live · 1";
+                Application.DoEvents();
+                using (Bitmap b = new Bitmap(f.Width, f.Height)) {
+                    f.DrawToBitmap(b, new Rectangle(0, 0, f.Width, f.Height));
+                    b.Save(png, ImageFormat.Png);
+                }
+            }
+        }
 
         protected override void Dispose(bool disposing)
         {
             if (disposing) {
                 timer.Stop();
                 timer.Dispose();
-                screen.Image = null;
                 bmp.Dispose();
             }
             base.Dispose(disposing);
