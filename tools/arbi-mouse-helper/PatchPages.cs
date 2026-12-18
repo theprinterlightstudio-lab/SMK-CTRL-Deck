@@ -1127,6 +1127,7 @@ namespace ArbiMouseHelper
         {
             string app = page < PP.PAGES && pad <= PP.PED ? PB.Pad[page, pad].App : idx < stepApps.Count ? stepApps[idx] : "";
             LastRun = app;
+            if (Companion.RunApp(app)) return;                     // ("companion:<spec>": a Companion button, Companion.cs)
             if (string.IsNullOrEmpty(app) || NoLaunch) return;
             try {
                 ProcessStartInfo si = new ProcessStartInfo(app);

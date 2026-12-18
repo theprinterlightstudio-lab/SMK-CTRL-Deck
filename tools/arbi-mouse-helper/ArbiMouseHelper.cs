@@ -2835,6 +2835,7 @@ namespace ArbiMouseHelper
         Form tip;
         Label tipText;
         ScreenForm screenForm;
+        bool screenFollow;
         System.Windows.Forms.Timer tick = new System.Windows.Forms.Timer();
         bool loading, pickingWindow;
         public bool NoHook;                                        // (--editor-shot: no hook, no timer)
@@ -2967,6 +2968,7 @@ namespace ArbiMouseHelper
             parent.Controls.Add(c);
             return c;
         }
+        public static void DarkItemShot(ComboBox c, DrawItemEventArgs e) { DarkItem(c, e); }
         static void DarkItem(object sender, DrawItemEventArgs e)
         {
             ComboBox c = (ComboBox)sender;
@@ -2974,6 +2976,12 @@ namespace ArbiMouseHelper
             using (SolidBrush b = new SolidBrush(hot ? Color.FromArgb(150, 20, 26) : KEY)) e.Graphics.FillRectangle(b, e.Bounds);
             if (e.Index < 0) return;
             int x = e.Bounds.X + 4;
+            string[] icons = c.Tag as string[];
+            if (icons != null && e.Index < icons.Length) {           // (an action dropdown: its monochrome icon)
+                DeckIcons.Draw(e.Graphics, icons[e.Index], new RectangleF(x, e.Bounds.Y + 1, e.Bounds.Height - 2, e.Bounds.Height - 2),
+                               c.Enabled ? Color.White : DIM, 1.4f);
+                x += e.Bounds.Height + 4;
+            }
             Color[] sw = c.Tag as Color[];
             if (sw != null && e.Index > 0 && e.Index - 1 < sw.Length) {
                 using (SolidBrush b = new SolidBrush(sw[e.Index - 1])) e.Graphics.FillRectangle(b, x, e.Bounds.Y + 3, 14, e.Bounds.Height - 6);
@@ -3076,7 +3084,7 @@ namespace ArbiMouseHelper
             };
             Controls.Add(lib);
 
-            screenToggle = B(this, "📺 SMK Screen", 16, 708, 120, 34, delegate { ToggleScreenForm(); });
+            screenToggle = B(this, "SMK SCREEN", 16, 708, 120, 34, delegate { ToggleScreenForm(); });
             screenToggle.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             dirty = L(this, "", 150, 712, 300, SEL, 10f, true);
             dirty.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
@@ -3104,6 +3112,7 @@ namespace ArbiMouseHelper
             save = B(this, "Save and send to SMK", 1024, 708, 200, 34, delegate { SaveSend(); });
             save.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
             save.BackColor = Color.FromArgb(150, 20, 26);
+            BuildProfiles();                                       // (SMK CTRL Deck: Profiles.cs)
 
             hook.Armed = delegate {
                 return Visible && WindowState != FormWindowState.Minimized &&
@@ -4487,14 +4496,20 @@ namespace ArbiMouseHelper
             {
                 screenForm = new ScreenForm(h);                // (ScreenForm.cs: the SMK's own screen, live)
                 screenForm.StartPosition = FormStartPosition.Manual;
-                screenForm.Location = new Point(this.Right + 10, this.Top);
+                screenForm.Owner2 = this;                      // (stuck to the Deck's right edge; 1x)
+                screenForm.Location = new Point(this.Right + 6, this.Top);
+                if (!screenFollow) {
+                    screenFollow = true;
+                    LocationChanged += delegate { if (screenForm != null && !screenForm.IsDisposed) screenForm.Follow(); };
+                    SizeChanged += delegate { if (screenForm != null && !screenForm.IsDisposed) screenForm.Follow(); };
+                }
                 screenForm.FormClosed += delegate {
                     screenForm = null;
-                    screenToggle.Text = "📺 SMK Screen";
+                    screenToggle.Text = "SMK SCREEN";
                     screenToggle.BackColor = KEY;
                 };
                 screenForm.Show();
-                screenToggle.Text = "📺 SMK Screen ON";
+                screenToggle.Text = "SMK SCREEN ON";
                 screenToggle.BackColor = Color.FromArgb(60, 100, 60);
             }
             else
@@ -4503,7 +4518,7 @@ namespace ArbiMouseHelper
                 screenForm = null;
                 sf.Close();                                    // (its FormClosed: the button back)
                 sf.Dispose();
-                screenToggle.Text = "📺 SMK Screen";
+                screenToggle.Text = "SMK SCREEN";
                 screenToggle.BackColor = KEY;
             }
         }
@@ -5376,6 +5391,7 @@ namespace ArbiMouseHelper
             }
             helper = new Helper(p);
             DeckPlugin.Install(helper);                             // (V2: the Deck's own plugin actions)
+            helper.ProfileInit();                                   // (Profiles.cs: OPEN / NEXT / PREVIOUS PROFILE)
             try {
                 helper.F.Load();
             } catch (Exception) {
@@ -6825,6 +6841,184 @@ namespace ArbiMouseHelper
                         }
                         Check(EditorForm.APP == "SMK CTRL Deck" && Shortcut.StartupLink().EndsWith("SMK CTRL Deck.lnk"), "SMK CTRL Deck: the name");
                     }
+                    {                                              // PROFILES (Profiles.cs): folders, migrate, live, export / import
+                        string pd = Path.Combine(dir, "prof");
+                        Directory.CreateDirectory(Path.Combine(pd, "thumbs"));
+                        File.WriteAllText(Path.Combine(pd, "patch.ini"), "; patch\r\nX=1\r\n");
+                        File.WriteAllText(Path.Combine(pd, "midi.ini"), "; midi\r\n");
+                        File.WriteAllBytes(Path.Combine(pd, "thumbs", "fx_p1_k1.png"), new byte[] { 1, 2, 3, 0, 255 });
+                        File.WriteAllText(Path.Combine(pd, "ports.ini"), "relay=1\r\n");
+                        Directory.CreateDirectory(SmkProfile.Folder(pd));
+                        File.WriteAllText(Path.Combine(SmkProfile.Folder(pd), "Old Set.smkProfile"),
+                                          "SMKPROFILE 1\r\nname=Old Set\r\nid=0badc0de\r\nfile patch.ini " + Convert.ToBase64String(Encoding.ASCII.GetBytes("Y=2")) + "\r\n");
+                        string defId = SmkProfile.Migrate(pd);
+                        List<ProfInfo> pl = SmkProfile.List(pd);
+                        ProfInfo pdef = SmkProfile.Find(pd, defId), pold = pl.Find(pa => pa.Name == "Old Set");
+                        Check(pl.Count == 2 && pdef != null && pdef.Name == "Default" && File.Exists(Path.Combine(pdef.Dir, "thumbs", "fx_p1_k1.png")) &&
+                              !File.Exists(Path.Combine(pdef.Dir, "ports.ini")) && pold != null && pold.Id == "0badc0de" &&
+                              File.ReadAllText(Path.Combine(pold.Dir, "patch.ini")) == "Y=2" &&
+                              File.Exists(Path.Combine(SmkProfile.Folder(pd), "Old Set.smkProfile")) && SmkProfile.Migrate(pd) == null,
+                              "PROFILE: first start: the setup as Default, .smkProfile files imported (kept), PORTS left out");
+                        File.WriteAllText(Path.Combine(pd, "patch.ini"), "; patch\r\nX=3\r\n");
+                        File.Delete(Path.Combine(pd, "thumbs", "fx_p1_k1.png"));
+                        bool mch = SmkProfile.Mirror(pd, pdef.Dir);
+                        Check(mch && File.ReadAllText(Path.Combine(pdef.Dir, "patch.ini")).Contains("X=3") &&
+                              !File.Exists(Path.Combine(pdef.Dir, "thumbs", "fx_p1_k1.png")) && !SmkProfile.Mirror(pd, pdef.Dir),
+                              "PROFILE: edited live (the working files into the active profile; nothing more when the same)");
+                        string pf = Path.Combine(dir, "x", "Nuendo Mix" + SmkProfile.EXT);
+                        int pn = SmkProfile.Export(pdef, pf);
+                        Dictionary<string, string> pi = new Dictionary<string, string>();
+                        Dictionary<string, byte[]> pr = SmkProfile.Read(pf, pi);
+                        ProfInfo pimp = SmkProfile.Import(pd, pf);
+                        Check(pn == 2 && pr.Count == 2 && pi["id"] == pdef.Id && pimp.Name == "Default 2" && pimp.Id != pdef.Id &&
+                              File.ReadAllText(Path.Combine(pimp.Dir, "patch.ini")).Contains("X=3"),
+                              "PROFILE: EXPORT / IMPORT .smkProfile (an id in use: a new one; the name made free)");
+                        File.WriteAllText(Path.Combine(pd, "bad.smkprofile"), "SMKPROFILE 1\r\nfile ..\\x.ini QUJD\r\nfile ports.ini QUJD\r\nfile midi.ini QUJD\r\n");
+                        Dictionary<string, byte[]> bad = SmkProfile.Read(Path.Combine(pd, "bad.smkprofile"), null);
+                        Check(bad.Count == 1 && bad.ContainsKey("midi.ini") && SmkProfile.IsProfile("a.SMKPROFILE"),
+                              "PROFILE: only the Deck's own files taken; the extension matched in any case");
+                        string oid = pimp.Id;
+                        SmkProfile.Rename(pd, pimp, "Live Set");
+                        Check(SmkProfile.Find(pd, oid) != null && SmkProfile.Find(pd, oid).Name == "Live Set" && Directory.Exists(Path.Combine(SmkProfile.Folder(pd), "Live Set")),
+                              "PROFILE: RENAME keeps the id (OPEN PROFILE keys still open it)");
+                        string pbk3 = SmkProfile.DailyBackup(pd);
+                        Check(pbk3 != null && File.Exists(Path.Combine(pbk3, "Live Set" + SmkProfile.EXT)) && SmkProfile.DailyBackup(pd) == null,
+                              "PROFILE: the daily backup (once a day)");
+                        Pads pp = new Pads(Path.Combine(pd, "pads.ini"));
+                        Helper ph = new Helper(pp);
+                        ph.ProfileInit();
+                        string opened = null;
+                        ph.ProfileOpen = delegate(string px) { opened = px; };
+                        V2Action po = ph.V2Actions.Find(pa => pa.Action == "p:" + oid);
+                        V2Action pnx = ph.V2Actions.Find(pa => pa.Action == "profile.next");
+                        po.Run(new V2Trigger { Type = V2.T_PRESS });
+                        Check(opened == oid && ph.ProfileId == defId, "PROFILE: OPEN PROFILE (p:<id>) opens it; the active one kept in profile.ini");
+                        opened = null;
+                        pnx.Run(new V2Trigger { Type = V2.T_PRESS });
+                        List<ProfInfo> pl2 = SmkProfile.List(pd);
+                        Check(opened == pl2[(pl2.FindIndex(pa => pa.Id == defId) + 1) % pl2.Count].Id, "PROFILE: NEXT PROFILE opens the next");
+                        string del = SmkProfile.Delete(pd, SmkProfile.Find(pd, oid));
+                        Check(Directory.Exists(del) && File.Exists(Path.Combine(del, SmkProfile.INFO)) && SmkProfile.Find(pd, oid) == null,
+                              "PROFILE: DELETE moves it to backup\\deleted-profiles");
+                    }
+                    {                                              // COMPANION (Companion.cs): A by HTTP, B as a Satellite surface
+                        List<string> got = new List<string>();
+                        System.Net.Sockets.TcpListener hs = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+                        hs.Start();
+                        System.Threading.Thread ht = new System.Threading.Thread(delegate() {
+                            try {
+                                while (true) {
+                                    using (System.Net.Sockets.TcpClient hc = hs.AcceptTcpClient()) {
+                                        StreamReader hrd = new StreamReader(hc.GetStream());
+                                        string rl = hrd.ReadLine();
+                                        while (true) { string hl = hrd.ReadLine(); if (string.IsNullOrEmpty(hl)) break; }
+                                        lock (got) got.Add(rl);
+                                        byte[] ok = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                                        hc.GetStream().Write(ok, 0, ok.Length);
+                                    }
+                                }
+                            } catch (Exception) {
+                            }
+                        }) { IsBackground = true };
+                        ht.Start();
+                        string ch0 = Companion.Host; int cp0 = Companion.Port;
+                        Companion.Host = "127.0.0.1";
+                        Companion.Port = ((System.Net.IPEndPoint)hs.LocalEndpoint).Port;
+                        Companion.Sync = true;
+                        Helper chh = new Helper(new Pads(Path.Combine(dir, "cpads.ini")));
+                        V2Action cpr = chh.CompanionEnsure("press/1/0/2"), cho = chh.CompanionEnsure("hold/2/1/3"), cro = chh.CompanionEnsure("rotate/1/2/0"),
+                                 cva = chh.CompanionEnsure("var/level"), ctx = chh.CompanionEnsure("var/cue=intro%20A");
+                        cpr.Run(new V2Trigger { Type = V2.T_PRESS }); cpr.Run(new V2Trigger { Type = V2.T_RELEASE });
+                        cho.Run(new V2Trigger { Type = V2.T_PRESS }); cho.Run(new V2Trigger { Type = V2.T_RELEASE });
+                        cro.Run(new V2Trigger { Type = V2.T_TURN, Value = 2 }); cro.Run(new V2Trigger { Type = V2.T_TURN, Value = -1 });
+                        cva.Run(new V2Trigger { Type = V2.T_TURN, Value = 5 }); cva.Run(new V2Trigger { Type = V2.T_TURN, Value = 200 });
+                        ctx.Run(new V2Trigger { Type = V2.T_PRESS });
+                        bool appRan = Companion.RunApp("companion:down/3/0/1");
+                        string[] want = { "POST /api/location/1/0/2/press HTTP/1.1", "POST /api/location/2/1/3/down HTTP/1.1", "POST /api/location/2/1/3/up HTTP/1.1",
+                                          "POST /api/location/1/2/0/rotate-right HTTP/1.1", "POST /api/location/1/2/0/rotate-right HTTP/1.1",
+                                          "POST /api/location/1/2/0/rotate-left HTTP/1.1", "POST /api/custom-variable/level/value?value=5 HTTP/1.1",
+                                          "POST /api/custom-variable/level/value?value=127 HTTP/1.1", "POST /api/custom-variable/cue/value?value=intro%20A HTTP/1.1",
+                                          "POST /api/location/3/0/1/down HTTP/1.1" };
+                        string gotAll; lock (got) gotAll = string.Join("|", got.ToArray());
+                        Check(gotAll == string.Join("|", want) && appRan, "COMPANION A: PRESS, HOLD (down / up), ROTATE (one a detent), SET VARIABLE (a knob 0-127, a text), a multi-action step (companion:<spec>) [" + gotAll + "]");
+                        Check(Companion.Spec(0, 1, 0, 2, null, null) == "press/1/0/2" && Companion.Spec(4, 0, 0, 0, "cue", "a b") == "var/cue=a%20b" &&
+                              Companion.Spec(3, 0, 0, 0, "a-name-much-too-long-for-it", null) == null && Companion.Spec(3, 0, 0, 0, " ", null) == null &&
+                              EditorForm.CompanionActionName("co.hold/2/1/3") == "COMPANION HOLD: page 2, row 1, column 3",
+                              "COMPANION A: the settings as the action's id (27 characters at most); the inspector's words");
+                        hs.Stop();
+                        Companion.Sync = false;
+                        Companion.Host = ch0; Companion.Port = cp0;
+
+                        // B: a fake Companion Satellite server
+                        System.Net.Sockets.TcpListener ss = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+                        ss.Start();
+                        int sport = ((System.Net.IPEndPoint)ss.LocalEndpoint).Port;
+                        List<string> sin = new List<string>();
+                        System.Threading.AutoResetEvent sev = new System.Threading.AutoResetEvent(false);
+                        System.Net.Sockets.TcpClient sc = null;
+                        StreamWriter sw = null;
+                        int accepted = 0;
+                        System.Threading.Thread st = new System.Threading.Thread(delegate() {
+                            try {
+                                while (true) {
+                                    System.Net.Sockets.TcpClient scc = ss.AcceptTcpClient();
+                                    accepted++;
+                                    sc = scc;
+                                    sw = new StreamWriter(scc.GetStream()) { AutoFlush = true, NewLine = "\n" };
+                                    sw.WriteLine("BEGIN CompanionVersion=4.3.0 ApiVersion=1.10.0");
+                                    StreamReader srd = new StreamReader(scc.GetStream());
+                                    string l;
+                                    try {
+                                        while ((l = srd.ReadLine()) != null) {
+                                            if (l.StartsWith("PING")) continue;
+                                            lock (sin) sin.Add(l);
+                                            sev.Set();
+                                        }
+                                    } catch (Exception) {
+                                    }
+                                }
+                            } catch (Exception) {
+                            }
+                        }) { IsBackground = true };
+                        st.Start();
+                        Func<string, bool> waitFor = delegate(string pre) {
+                            for (int w = 0; w < 60; w++) {
+                                lock (sin) if (sin.Exists(sx => sx.StartsWith(pre))) return true;
+                                sev.WaitOne(100);
+                            }
+                            return false;
+                        };
+                        CompanionSat sat = new CompanionSat("127.0.0.1", sport);
+                        sat.Waits = new int[] { 300 };
+                        int kIdx = -1; Color kCol = Color.Empty; string kTxt = null;
+                        System.Threading.AutoResetEvent kev = new System.Threading.AutoResetEvent(false);
+                        sat.KeyState = delegate(int ki, Color kc, string kt, bool pr) { if (kt.Length > 0) { kIdx = ki; kCol = kc; kTxt = kt; kev.Set(); } };
+                        sat.Start();
+                        bool added = waitFor("ADD-DEVICE ");
+                        string addl; lock (sin) addl = sin.Find(sx => sx.StartsWith("ADD-DEVICE "));
+                        Dictionary<string, string> aa = CompanionSat.Args(addl ?? "");
+                        string man = aa.ContainsKey("LAYOUT_MANIFEST") ? Encoding.UTF8.GetString(Convert.FromBase64String(aa["LAYOUT_MANIFEST"])) : "";
+                        Check(added && aa.ContainsKey("DEVICEID") && man.Contains("\"1/0\":{\"row\":1,\"column\":0}") && man.Contains("\"2/7\":{\"row\":2,\"column\":7}") &&
+                              man.Contains("\"enc/7\":{\"row\":0,\"column\":7,\"stylePreset\":\"encoder\"}") && man.Contains("\"default\""),
+                              "COMPANION B: ADD-DEVICE with a LAYOUT_MANIFEST: 16 pads as buttons, 8 knobs as encoders");
+                        sw.WriteLine("ADD-DEVICE OK");
+                        sw.WriteLine("KEY-STATE DEVICEID=" + CompanionSat.DEV + " CONTROLID=\"1/2\" COLOR=#ff8000 TEXT=" + Convert.ToBase64String(Encoding.UTF8.GetBytes("REC")) + " PRESSED=false");
+                        Check(kev.WaitOne(3000) && kIdx == 2 && kCol.R == 255 && kCol.G == 128 && kTxt == "REC", "COMPANION B: KEY-STATE: the pad's text and colour");
+                        sat.Press(9, true); sat.Press(9, false); sat.Rotate(16, 2); sat.Rotate(23, -1); sat.Page(1);
+                        sw.WriteLine("PING abc");
+                        bool keys = waitFor("CHANGE-PAGE") && waitFor("PONG abc");
+                        string sall; lock (sin) sall = string.Join("|", sin.FindAll(sx => !sx.StartsWith("ADD-DEVICE")).ToArray());
+                        Check(keys && sall.Contains("KEY-PRESS DEVICEID=" + CompanionSat.DEV + " CONTROLID=\"2/1\" PRESSED=true|KEY-PRESS DEVICEID=" + CompanionSat.DEV + " CONTROLID=\"2/1\" PRESSED=false|" +
+                                                     "KEY-ROTATE DEVICEID=" + CompanionSat.DEV + " CONTROLID=\"enc/0\" DIRECTION=1|KEY-ROTATE DEVICEID=" + CompanionSat.DEV + " CONTROLID=\"enc/0\" DIRECTION=1|" +
+                                                     "KEY-ROTATE DEVICEID=" + CompanionSat.DEV + " CONTROLID=\"enc/7\" DIRECTION=-1|CHANGE-PAGE DEVICEID=" + CompanionSat.DEV + " DIRECTION=1"),
+                              "COMPANION B: KEY-PRESS on a pad's down / up, KEY-ROTATE a detent, CHANGE-PAGE, PONG to a PING [" + sall + "]");
+                        lock (sin) sin.Clear();
+                        sc.Close();                                // Companion gone: the Deck tries again, and adds the SMK again
+                        bool again = waitFor("ADD-DEVICE ");
+                        Check(again && accepted >= 2 && sat.Connects >= 2, "COMPANION B: reconnects (with a wait) and adds the SMK again");
+                        sat.Stop();
+                        ss.Stop();
+                    }
                     string lnk = Path.Combine(dir, "t.lnk");
                     Shortcut.Make(lnk, "");
                     Check(File.Exists(lnk) && Shortcut.ReadId(lnk) == Shortcut.AUMID,
@@ -6976,6 +7170,25 @@ namespace ArbiMouseHelper
                 int[] a = { 0, 1, 0, 2 };
                 for (int i = 3; i < args.Length && i < 7; i++) a[i - 3] = int.Parse(args[i]);
                 EditorForm.Shot(eh, a[0], a[1] - 1, a[2], a[3] < 0 ? -1 : a[3], args[2]);
+                return 0;
+            }
+            if (args.Length >= 3 && args[0] == "--profile-new") {   // <dir> <name>: the dir's setup as a new profile
+                ProfInfo np = SmkProfile.Create(args[1], args[2], args[1]);
+                Console.WriteLine(np.Dir + " " + np.Id);
+                return 0;
+            }
+            if (args.Length >= 3 && args[0] == "--companion-shot") { // <png> <spec | settings>: the Companion dialog drawn
+                Application.EnableVisualStyles();
+                CompanionAsk.Shot(args[1], args[2] == "settings" ? null : args[2], args[2] == "settings");
+                return 0;
+            }
+            if (args.Length >= 2 && args[0] == "--icons-shot") {     // <png>: the PAD and KNOB action dropdowns, opened, drawn
+                DeckIcons.Shot(args[1]);
+                return 0;
+            }
+            if (args.Length >= 5 && args[0] == "--name-shot") {     // <png> <title> <name> <ok>: the name dialog drawn
+                Application.EnableVisualStyles();
+                NameAsk.Shot(args[1], args[2], args[3], args[4]);
                 return 0;
             }
             if (args.Length >= 3 && args[0] == "--titles-shot") {   // the title editor drawn: <dir with pads.ini> <png>

@@ -84,10 +84,10 @@ namespace ArbiMouseHelper
             };
             pptop = L(ppan, "", 184, 0, 600, TXT, 9f, true);
             pgrid = new PatchGrid(this);
-            pgrid.SetBounds(184, 22, 600, 350);
+            pgrid.SetBounds(184, 22, 600, PatchGrid.CardStyle != 0 ? 270 : 350);
             ppan.Controls.Add(pgrid);
-            ppsmk = L(ppan, "", 184, 378, 600, DIM, 9f, false);
-            ppsmk.Height = 56;
+            ppsmk = L(ppan, "", 184, PatchGrid.CardStyle != 0 ? 292 : 378, 600, DIM, 9f, false);
+            ppsmk.Height = PatchGrid.CardStyle != 0 ? 36 : 56;
             Label help = L(ppan, "On the SMK (MIDI CTRL): PATCH opens these pages; tapped there: the next page with something.\n" +
                                  "PATCH held: the page map on the pads; + a pad: that page; + < >: the page before / after.\n" +
                                  "< > on a page: before / after; KNOB / FADER BANK: back to the knobs / faders.\n" +
@@ -96,11 +96,16 @@ namespace ArbiMouseHelper
                            184, 470, 600, DIM, 8.5f, false);
             help.Height = 90;
             help.Visible = false;
-            ppedal = B(ppan, "SUSTAIN PEDAL", 392, 438, 392, 26, delegate { PSelect(0, PP.PED); });   // (v13)
+            int by = PatchGrid.CardStyle != 0 ? 330 : 438;
+            ppedal = B(ppan, "SUSTAIN PEDAL", 392, by, 270, 26, delegate { PSelect(0, PP.PED); });   // (v13)
+            Button cmp = null;
+            cmp = B(ppan, "COMPANION  ▾", 668, by, 116, 26, delegate { CompanionMenu(cmp); });   // (Companion.cs)
             ppedal.TextAlign = ContentAlignment.MiddleLeft;
-            Button hb = B(ppan, "?  HOW PATCH PAGES WORK", 184, 438, 200, 26, null);
+            Button hb = B(ppan, "?  HOW PATCH PAGES WORK", 184, by, 200, 26, null);
+            if (PatchGrid.CardStyle != 0) { help.Top = 366; help.Height = 120; BuildPatchActions(); }
             hb.Click += delegate {
                 help.Visible = !help.Visible;
+                if (help.Visible) help.BringToFront();
                 hb.Text = (help.Visible ? "×  " : "?  ") + "HOW PATCH PAGES WORK";
             };
 
@@ -503,6 +508,9 @@ namespace ArbiMouseHelper
         {
             if (PSelIdx < 0) return "";
             string s = PSelKind == 0 ? PW().Pad[PPage, PSelIdx].Describe() : PW().Knob[PPage, PSelIdx].Describe();
+            string ac = PSelKind == 0 ? PW().Pad[PPage, PSelIdx].Action : PW().Knob[PPage, PSelIdx].Action;
+            string pn = ProfileActionName(ac);                     // (Profiles.cs: "p:<id>" as the profile's name)
+            if (pn != null) return pn;
             return s.Length > 0 ? s : "Nothing set";
         }
         string PTop()
@@ -594,6 +602,7 @@ namespace ArbiMouseHelper
             pcol.SelectedIndex = Math.Min(16, pad ? d.Col : k.Col);
             pact.Items.Clear();
             pact.Items.AddRange(pad ? PP.PK_NAMES : PP.KT_NAMES);
+            pact.Tag = pad ? DeckIcons.PAD_IDS : DeckIcons.KNOB_IDS;      // (DarkItem: a line icon before each)
             int t = pad ? d.T : k.T;
             pact.SelectedIndex = Math.Min(t, pact.Items.Count - 1);
             int y = 172;
@@ -780,12 +789,13 @@ namespace ArbiMouseHelper
                 pplug.Items.Clear();
                 foreach (V2Action a in h.V2Actions)
                     if (a.Run != null) pplug.Items.Add(a.Plugin + " / " + a.Action);
+                pplugst.Tag = ProfileActionName(ac);
                 string cur = pl + " / " + ac;
                 if (pl.Length > 0 && !pplug.Items.Contains(cur)) pplug.Items.Add(cur);
                 pplug.SelectedIndex = pl.Length > 0 ? pplug.Items.IndexOf(cur) : -1;
                 pplugst.SetBounds(14, y + 50, 390, 36);
                 pplugst.Visible = true;
-                pplugst.Text = PlugState(pl, ac);
+                pplugst.Text = (pplugst.Tag != null ? pplugst.Tag + ".  " : "") + PlugState(pl, ac);
                 y += 90;
             }
             if (pad && t == PP.PK_APP) {
@@ -1094,10 +1104,12 @@ namespace ArbiMouseHelper
             if (kind == PP.SK_PAD) {
                 PPage = (i / 16) & 15;
                 PSelect(0, i % 16);
+                pgrid.Flash(0, i % 16);
                 status.Text = "From the SMK: PATCH " + (PPage + 1) + " PAD " + (i % 16 + 1);
             } else if (kind == PP.SK_KNOB) {
                 PPage = (i / 8) & 15;
                 PSelect(1, i % 8);
+                pgrid.Flash(1, i % 8);
                 status.Text = "From the SMK: PATCH " + (PPage + 1) + " KNOB " + (i % 8 + 1);
             } else {
                 PShowPage(i);
@@ -1126,6 +1138,182 @@ namespace ArbiMouseHelper
             ppWork = null;
             ppDirty = false;
         }
+        // ---- the PATCH actions library (the Stream Deck look): a search box, the kinds as groups (MIDI, MOUSE, KEYBOARD,
+        // TEXT, APP, MULTI-ACTION, PLUGINS / DAW), each action with its icon; dragged onto a key or dial (or double-clicked
+        // with one selected) it becomes that key's action, its settings in the inspector ----
+        Panel apan;
+        TextBox asearch;
+        TreeView atree;
+        static readonly string[,] PGROUPS = { { "MIDI", "\uEC4F" }, { "MOUSE", "\uE962" }, { "KEYBOARD", "\uE765" }, { "TEXT", "\uE8D2" },
+                                              { "APP", "\uE8A7" }, { "MULTI-ACTION", "\uE8FD" }, { "PLUGINS / DAW", "\uEA86" },
+                                              { "PROFILES", "\uE8B7" }, { "COMPANION", "\uE968" } };
+        static readonly Color[] PGROUP_COL = { Color.FromArgb(0, 190, 255), Color.FromArgb(255, 150, 0), Color.FromArgb(160, 120, 255),
+                                               Color.FromArgb(60, 220, 120), Color.FromArgb(255, 210, 0), Color.FromArgb(255, 80, 160),
+                                               Color.FromArgb(255, 70, 70), Color.FromArgb(120, 220, 255), Color.FromArgb(255, 255, 255) };
+        static int PGroupOf(int kind, int t)
+        {
+            if (kind == 0)
+                switch (t) {
+                case PP.PK_CC: case PP.PK_NOTE: case PP.PK_SYSEX: return 0;
+                case PP.PK_KEY: return 2;
+                case PP.PK_TEXT: return 3;
+                case PP.PK_APP: return 4;
+                case PP.PK_MULTI: return 5;
+                case PP.PK_ACTION: return 6;
+                default: return 1;
+                }
+            return t == PP.KT_CC || t == PP.KT_CWMIDI ? 0 : t == PP.KT_CWKEY ? 2 : t == PP.KT_ACTION ? 6 : 1;
+        }
+        void BuildPatchActions()
+        {
+            apan = new Panel();
+            apan.BackColor = Color.FromArgb(30, 30, 32);
+            apan.SetBounds(184, 366, 600, 274);
+            apan.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Bottom;
+            ppan.Controls.Add(apan);
+            L(apan, "ACTIONS", 12, 10, 90, TXT, 10f, true);
+            L(apan, "drag one onto a key or a dial (or double-click it with a key selected)", 96, 12, 400, DIM, 8.5f, false);
+            asearch = T(apan, 12, 36, 576);
+            asearch.Font = new Font("Segoe UI", 10f);
+            SendMessage(asearch.Handle, 0x1501, (IntPtr)1, "\u2315  Search");   // (EM_SETCUEBANNER)
+            asearch.TextChanged += delegate { FillPatchActions(); };
+            atree = new TreeView();
+            atree.BackColor = apan.BackColor;
+            atree.ForeColor = TXT;
+            atree.BorderStyle = BorderStyle.None;
+            atree.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
+            atree.ShowLines = false;
+            atree.ShowPlusMinus = false;
+            atree.ShowRootLines = false;
+            atree.FullRowSelect = true;
+            atree.HideSelection = false;
+            atree.ItemHeight = 26;
+            atree.Indent = 4;
+            atree.DrawMode = TreeViewDrawMode.OwnerDrawAll;
+            atree.SetBounds(6, 66, 588, 202);
+            atree.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Bottom | AnchorStyles.Right;
+            apan.Controls.Add(atree);
+            atree.DrawNode += ADrawNode;
+            atree.NodeMouseClick += delegate(object s, TreeNodeMouseClickEventArgs e) {
+                if (e.Node.Level == 0 && e.Button == MouseButtons.Left) { if (e.Node.IsExpanded) e.Node.Collapse(); else e.Node.Expand(); }
+            };
+            atree.ItemDrag += delegate(object s, ItemDragEventArgs e) {
+                TreeNode n = e.Item as TreeNode;
+                if (n != null && n.Tag is PAction) atree.DoDragDrop(n.Tag, DragDropEffects.Copy);
+            };
+            atree.NodeMouseDoubleClick += delegate(object s, TreeNodeMouseClickEventArgs e) {
+                PAction a = e.Node.Tag as PAction;
+                if (a == null) return;
+                if (PSelIdx >= 0 && PSelKind == a.Kind && PSelIdx < (a.Kind == 0 ? 16 : 8)) PApply(PSelKind, PSelIdx, a);
+                else status.Text = "Select a " + (a.Kind == 0 ? "pad" : "knob") + " first, or drag it onto one.";
+            };
+            atree.AfterSelect += delegate(object s, TreeViewEventArgs e) {
+                PAction a = e.Node.Tag as PAction;
+                if (a != null) status.Text = a.Name + ": drag it onto a " + (a.Kind == 0 ? "pad" : "knob") + ".";
+            };
+            asearch.Text = Environment.GetEnvironmentVariable("SMK_DECK_ASEARCH") ?? "";   // (--editor-shot)
+            FillPatchActions();
+        }
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, string l);
+        void FillPatchActions()
+        {
+            string q = asearch.Text.Trim().ToUpperInvariant();
+            List<string> open = new List<string>();
+            foreach (TreeNode n in atree.Nodes) if (n.IsExpanded) open.Add(n.Text);
+            bool first = atree.Nodes.Count == 0;
+            atree.BeginUpdate();
+            atree.Nodes.Clear();
+            for (int gi = 0; gi < PGROUPS.GetLength(0); gi++) {
+                TreeNode g = new TreeNode(PGROUPS[gi, 0]);
+                g.Tag = gi;
+                for (int k = 0; k < 2; k++)
+                    for (int t = 1; t <= (k == 0 ? PP.PK_LAST : PP.KT_LAST); t++) {
+                        if (PGroupOf(k, t) != gi) continue;
+                        string name = k == 0 ? PP.PK_NAMES[t] : PP.KT_NAMES[t];
+                        if (q.Length > 0 && name.IndexOf(q, StringComparison.Ordinal) < 0 && PGROUPS[gi, 0].IndexOf(q, StringComparison.Ordinal) < 0) continue;
+                        TreeNode n = g.Nodes.Add(name);
+                        n.Tag = new PAction(k, t, name);
+                    }
+                if (PGROUPS[gi, 0] == "PROFILES") {                  // (Profiles.cs: the Deck's plugin actions)
+                    List<string[]> pa = new List<string[]>();
+                    foreach (ProfInfo f in SmkProfile.List(DataDir))
+                        pa.Add(new string[] { "OPEN PROFILE: " + f.Name.ToUpperInvariant(), SmkProfile.ActionId(f.Id) });
+                    pa.Add(new string[] { "NEXT PROFILE", "profile.next" });
+                    pa.Add(new string[] { "PREVIOUS PROFILE", "profile.prev" });
+                    for (int k = 0; k < 2; k++)
+                        foreach (string[] x in pa) {
+                            if (q.Length > 0 && x[0].IndexOf(q, StringComparison.Ordinal) < 0 && "PROFILES".IndexOf(q, StringComparison.Ordinal) < 0) continue;
+                            TreeNode n = g.Nodes.Add(x[0]);
+                            n.Tag = new PAction(k, k == 0 ? PP.PK_ACTION : PP.KT_ACTION, x[0]) { Group = gi, Act = x[1] };
+                        }
+                }
+                if (PGROUPS[gi, 0] == "COMPANION") {                 // (Companion.cs: a button there, by HTTP; its settings asked)
+                    string[,] ca = { { "COMPANION BUTTON (PRESS)", "0", "0" }, { "COMPANION BUTTON (HOLD)", "0", "1" },
+                                     { "COMPANION TEXT VARIABLE", "0", "4" }, { "COMPANION ROTATE", "1", "2" },
+                                     { "COMPANION VARIABLE (0-127)", "1", "3" }, { "COMPANION BUTTON (PRESS)", "1", "0" } };
+                    for (int x = 0; x < ca.GetLength(0); x++) {
+                        if (q.Length > 0 && ca[x, 0].IndexOf(q, StringComparison.Ordinal) < 0 && "COMPANION".IndexOf(q, StringComparison.Ordinal) < 0) continue;
+                        int k = ca[x, 1] == "1" ? 1 : 0;
+                        TreeNode n = g.Nodes.Add(ca[x, 0]);
+                        n.Tag = new PAction(k, k == 0 ? PP.PK_ACTION : PP.KT_ACTION, ca[x, 0]) { Group = gi, Act = Companion.APP + ca[x, 2] };
+                    }
+                }
+                if (g.Nodes.Count == 0) continue;
+                atree.Nodes.Add(g);
+                if (q.Length > 0 || (first ? gi <= 1 : open.Contains(g.Text))) g.Expand();
+            }
+            atree.EndUpdate();
+        }
+        void ADrawNode(object sender, DrawTreeNodeEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            Rectangle r = new Rectangle(0, e.Bounds.Y, atree.ClientSize.Width, e.Bounds.Height);
+            if (r.Height <= 0) return;
+            bool sel = (e.State & TreeNodeStates.Selected) != 0;
+            using (SolidBrush bg = new SolidBrush(sel ? Color.FromArgb(52, 52, 58) : atree.BackColor)) g.FillRectangle(bg, r);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (Font ic = new Font("Segoe MDL2 Assets", 10f), chev = new Font("Segoe MDL2 Assets", 7f),
+                        gf = new Font("Segoe UI", 10f, FontStyle.Bold), itf = new Font("Segoe UI", 9.5f), tag = new Font("Segoe UI", 7.5f, FontStyle.Bold)) {
+                TextFormatFlags vc = TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix;
+                if (e.Node.Level == 0) {
+                    int gi = (int)e.Node.Tag;
+                    TextRenderer.DrawText(g, e.Node.IsExpanded ? "\uE70D" : "\uE76C", chev, new Rectangle(r.X + 8, r.Y, 14, r.Height), DIM, vc);
+                    DeckIcons.Draw(g, DeckIcons.GROUP_IDS[gi], new RectangleF(r.X + 27, r.Y + (r.Height - 18) / 2f, 18, 18), Color.FromArgb(225, 225, 228), 1.5f);
+                    TextRenderer.DrawText(g, e.Node.Text, gf, new Rectangle(r.X + 50, r.Y, r.Width - 60, r.Height), TXT, vc);
+                } else {
+                    PAction a = (PAction)e.Node.Tag;
+                    int gi = a.Group >= 0 ? a.Group : PGroupOf(a.Kind, a.T);
+                    Rectangle box = new Rectangle(r.X + 34, r.Y + 3, 20, 20);
+                    using (GraphicsPath bp = PatchGrid.Rounded(box, 5f))
+                    using (SolidBrush kb = new SolidBrush(PatchGrid.KEYC)) g.FillPath(kb, bp);
+                    DeckIcons.Draw(g, (a.Act != null ? DeckIcons.OfAction(DeckPlugin.ID, a.Act) : null) ?? DeckIcons.Of(a.Kind, a.T),
+                                   new RectangleF(box.X + 2, box.Y + 2, 16, 16), Color.White, 1.4f);
+                    TextRenderer.DrawText(g, a.Name, itf, new Rectangle(r.X + 62, r.Y, r.Width - 140, r.Height), TXT, vc);
+                    TextRenderer.DrawText(g, a.Kind == 0 ? "PAD" : "KNOB", tag, new Rectangle(r.Right - 70, r.Y, 60, r.Height), DIM, vc | TextFormatFlags.Right);
+                }
+            }
+        }
+        // an action from the library onto pad / knob i: selected, its action set (the inspector's ACTION does the rest)
+        public void PApply(int kind, int i, PAction a)
+        {
+            int t = a.T;
+            if (a.Act != null && a.Act.StartsWith(Companion.APP)) {  // (a COMPANION item: its settings first)
+                PSelect(kind, i);
+                string co = CompanionPick(kind, a.Act);
+                if (co == null) return;
+                a = new PAction(a.Kind, a.T, a.Name) { Group = a.Group, Act = co };
+            }
+            PSelect(kind, i);
+            if (t >= 0 && t < pact.Items.Count && pact.SelectedIndex != t) pact.SelectedIndex = t;
+            if (a.Act != null) {                                    // (a PROFILES action: the Deck's plugin action set too)
+                string pl = DeckPlugin.ID, ac = a.Act;
+                PSet(delegate(PPad d) { d.Plugin = pl; d.Action = ac; }, delegate(PKnob k) { k.Plugin = pl; k.Action = ac; });
+                PRefillInsp();
+            }
+            pgrid.Invalidate();
+            status.Text = PName(kind, i) + ": " + (kind == 0 ? PP.PK_NAMES[t] : PP.KT_NAMES[t]) + " (set it up on the right)";
+        }
         public static void PatchShot(Helper h, int page, int kind, int idx, int step, string png)   // (--editor-shot 5 ...)
         {
             using (EditorForm f = new EditorForm(h)) {
@@ -1136,6 +1324,11 @@ namespace ArbiMouseHelper
                 if (step >= 0 && f.psteps.Items.Count > step) f.psteps.SelectedIndex = step;
                 f.Show();
                 f.tick.Stop();
+                string lp = Environment.GetEnvironmentVariable("SMK_DECK_PROFILE_LOAD");   // (a profile loaded first: timed)
+                if (!string.IsNullOrEmpty(lp)) {
+                    ProfInfo lpi = SmkProfile.List(f.DataDir).Find(x => x.Name == lp);
+                    if (lpi != null) f.ProfileSwitch(lpi.Id, false);
+                }
                 Application.DoEvents();
                 using (Bitmap b = new Bitmap(f.Width, f.Height)) {
                     f.DrawToBitmap(b, new Rectangle(0, 0, f.Width, f.Height));
@@ -1158,6 +1351,7 @@ namespace ArbiMouseHelper
                 f = form;
                 DoubleBuffered = true;
                 BackColor = BG;
+                AllowDrop = CardStyle != 0;                        // (an action from the library: PatchActions)
                 SetStyle(ControlStyles.Selectable, true);
                 TabStop = true;
             }
@@ -1199,6 +1393,8 @@ namespace ArbiMouseHelper
             }
             protected override void OnMouseMove(MouseEventArgs e)
             {
+                int hk, hi = Hit(e.Location, out hk);
+                if (CardStyle != 0 && (hk != hovKind || hi != hovIdx)) { hovKind = hk; hovIdx = hi; Invalidate(); }
                 if (downIdx < 0 || (e.Button & MouseButtons.Left) == 0) return;
                 int k, i = Hit(e.Location, out k);
                 int over = k == downKind && i != downIdx ? i : -1;
@@ -1213,6 +1409,11 @@ namespace ArbiMouseHelper
                     Invalidate();
                 }
             }
+            protected override void OnMouseLeave(EventArgs e)
+            {
+                if (hovIdx >= 0) { hovKind = hovIdx = -1; Invalidate(); }
+                base.OnMouseLeave(e);
+            }
             protected override void OnMouseUp(MouseEventArgs e)
             {
                 if (e.Button == MouseButtons.Left && dragging && dropIdx >= 0)
@@ -1224,6 +1425,8 @@ namespace ArbiMouseHelper
             }
             static Rectangle Cell(int kind, int i)
             {
+                if (CardStyle != 0)                              // (Stream Deck: the dials row, then 2 rows of 8 keys)
+                    return kind == 1 ? new Rectangle(i * 74 + 4, 20, 66, 82) : new Rectangle((i % 8) * 74 + 4, 124 + (i / 8) * 74, 66, 66);
                 const int w = 70, g = 4;
                 return kind == 1 ? new Rectangle(i * (w + g), 16, w, 104)
                                  : new Rectangle((i % 8) * (w + g), 146 + (i / 8) * 102, w, 98);
@@ -1244,6 +1447,7 @@ namespace ArbiMouseHelper
             }
             protected override void OnPaint(PaintEventArgs e)
             {
+                if (CardStyle != 0) { PaintCards(e.Graphics); return; }
                 Graphics g = e.Graphics;
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.Clear(BG);
@@ -1289,7 +1493,190 @@ namespace ArbiMouseHelper
                         }
                 }
             }
+
+            // ---- the Stream Deck look (SMK_DECK_CARDS=0: the classic tiles): dark rounded keys, the action's icon in the
+            // key's colour, the title under it, a colour bar on the top edge; the knobs as round dials. Selected: a yellow
+            // ring; under the mouse: a lighter edge; used on the SMK: a white flash. (SMK_DECK_HOVER / SMK_DECK_FLASH =
+            // "kind,index": --editor-shot)
+            public static readonly int CardStyle = Style();
+            static int Style()
+            {
+                string v = (Environment.GetEnvironmentVariable("SMK_DECK_CARDS") ?? "1").Trim().ToUpperInvariant();
+                return v == "0" || v == "CLASSIC" ? 0 : 1;
+            }
+            int hovKind = -1, hovIdx = -1, flashKind = -1, flashIdx = -1;
+            Timer flashT;
+            static void EnvPick(string name, ref int k, ref int i)
+            {
+                string v = Environment.GetEnvironmentVariable(name);
+                int a, c;
+                if (v == null) return;
+                string[] p = v.Split(',');
+                if (p.Length == 2 && int.TryParse(p[0], out a) && int.TryParse(p[1], out c)) { k = a; i = c; }
+            }
+            public void Flash(int kind, int i)                        // a pad / knob used on the SMK: lit for 250 ms
+            {
+                if (CardStyle == 0) return;
+                flashKind = kind;
+                flashIdx = i;
+                if (flashT == null) {
+                    flashT = new Timer();
+                    flashT.Interval = 250;
+                    flashT.Tick += delegate { flashT.Stop(); flashKind = flashIdx = -1; Invalidate(); };
+                }
+                flashT.Stop();
+                flashT.Start();
+                Invalidate();
+            }
+            public static GraphicsPath Rounded(RectangleF r, float rad)
+            {
+                GraphicsPath p = new GraphicsPath();
+                float d = Math.Min(rad * 2, Math.Min(r.Width, r.Height));
+                p.AddArc(r.X, r.Y, d, d, 180, 90);
+                p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+                p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+                p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+                p.CloseFigure();
+                return p;
+            }
+            public static readonly Color KEYC = Color.FromArgb(43, 43, 43), KEYEDGE = Color.FromArgb(64, 64, 66), YEL = Color.FromArgb(255, 210, 0);
+            // the action's kind as a line-art glyph (Segoe MDL2 Assets)
+            public static string Glyph(int kind, int t)
+            {
+                if (kind == 0)
+                    switch (t) {
+                    case PP.PK_CC: case PP.PK_NOTE: case PP.PK_SYSEX: return "";
+                    case PP.PK_MOVE: case PP.PK_CLICK: case PP.PK_RIGHT: case PP.PK_MIDDLE: case PP.PK_DRAG: return "";
+                    case PP.PK_KEY: return "";
+                    case PP.PK_TEXT: return "";
+                    case PP.PK_APP: return "";
+                    case PP.PK_MULTI: return "";
+                    case PP.PK_ACTION: return "";
+                    }
+                else
+                    switch (t) {
+                    case PP.KT_CC: case PP.KT_CWMIDI: return "";
+                    case PP.KT_CWKEY: return "";
+                    case PP.KT_ACTION: return "";
+                    case 0: return "";
+                    default: return "";
+                    }
+                return "";
+            }
+            void Label(Graphics g, string t, RectangleF r, Color c, float size)
+            {
+                Font f = new Font("Segoe UI", size, FontStyle.Bold);
+                while (size > 7f && g.MeasureString(t, f).Width > r.Width) { f.Dispose(); size -= 0.5f; f = new Font("Segoe UI", size, FontStyle.Bold); }
+                using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center,
+                                                            Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
+                using (SolidBrush b = new SolidBrush(c)) g.DrawString(t, f, b, r, sf);
+                f.Dispose();
+            }
+            void PaintCards(Graphics g)
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                g.Clear(BG);
+                int hk = hovKind, hi = hovIdx, fk = flashKind, fi = flashIdx;
+                EnvPick("SMK_DECK_HOVER", ref hk, ref hi);
+                EnvPick("SMK_DECK_FLASH", ref fk, ref fi);
+                PatchBook b = f.PW();
+                using (Font lab = new Font("Segoe UI", 7.5f, FontStyle.Bold), icon = new Font("Segoe MDL2 Assets", 19f),
+                            kicon = new Font("Segoe MDL2 Assets", 8f)) {
+                    TextRenderer.DrawText(g, "KNOBS", lab, new Point(0, 0), DIM);
+                    TextRenderer.DrawText(g, "PADS", lab, new Point(0, 108), DIM);
+                    for (int k = 0; k < 2; k++)
+                        for (int i = 0; i < (k == 0 ? 16 : 8); i++) {
+                            string title;
+                            int col, t;
+                            if (k == 0) { PPad d = b.Pad[f.PPage, i]; title = d.Title; col = d.Col; t = d.T; }
+                            else { PKnob q = b.Knob[f.PPage, i]; title = q.Title; col = q.Col; t = q.T; }
+                            if (title.Length == 0 && t != 0) title = k == 0 ? PP.PK_NAMES[Math.Min(t, PP.PK_LAST)] : PP.KT_NAMES[Math.Min(t, PP.KT_LAST)];
+                            Color c = col > 0 ? PAD_RGB[col - 1] : k == 0 ? PAD_RGB[i] : PAD_RGB[f.PPage & 15];
+                            bool sel = f.PSelKind == k && f.PSelIdx == i, hov = hk == k && hi == i,
+                                 lit = (fk == k && fi == i) || (downKind == k && downIdx == i && !dragging), used = t != 0;
+                            Rectangle cell = Cell(k, i);
+                            if (k == 0) {                                 // a key
+                                RectangleF r = new RectangleF(cell.X + 0.5f, cell.Y + 0.5f, cell.Width - 1, cell.Height - 1);
+                                using (GraphicsPath path = Rounded(r, 10f)) {
+                                    using (SolidBrush br = new SolidBrush(sel ? Color.FromArgb(58, 54, 30) : hov ? Color.FromArgb(52, 52, 54) : KEYC)) g.FillPath(br, path);
+                                    if (used) {                           // the colour bar on the top edge
+                                        Region old = g.Clip;
+                                        g.SetClip(path, CombineMode.Intersect);
+                                        using (SolidBrush cb = new SolidBrush(c)) g.FillRectangle(cb, r.X, r.Y, r.Width, 4);
+                                        g.Clip = old;
+                                    }
+                                    using (Pen pe = new Pen(sel ? YEL : hov ? Color.FromArgb(120, 120, 126) : KEYEDGE, sel ? 3f : 1f)) g.DrawPath(pe, path);
+                                    if (lit) using (SolidBrush fb = new SolidBrush(Color.FromArgb(120, 255, 255, 255))) g.FillPath(fb, path);
+                                }
+                                if (!used) continue;
+                                PPad pd = b.Pad[f.PPage, i];             // (Stream Deck: the action's white line icon)
+                                DeckIcons.Draw(g, (t == PP.PK_ACTION ? DeckIcons.OfAction(pd.Plugin, pd.Action) : null) ?? DeckIcons.Pad(t),
+                                               new RectangleF(cell.X + cell.Width / 2f - 14, cell.Y + 10, 28, 28), Color.White, 2f);
+                                Label(g, title, new RectangleF(cell.X + 3, cell.Y + 42, cell.Width - 6, 18), sel ? YEL : Color.White, 9.5f);
+                            } else {                                      // a dial
+                                float d = 58f, cx = cell.X + cell.Width / 2f, cy = cell.Y + 30f;
+                                RectangleF rr = new RectangleF(cx - d / 2, cy - d / 2, d, d);
+                                using (SolidBrush br = new SolidBrush(hov ? Color.FromArgb(52, 52, 54) : KEYC)) g.FillEllipse(br, rr);
+                                Bitmap kb = SmkKnob.Get(22, 0, t != PP.KT_CC, used ? SmkKnob.COL[i & 3] : SmkKnob.DIM, hov ? Color.FromArgb(52, 52, 54) : KEYC);
+                                using (GraphicsPath dial = new GraphicsPath()) {
+                                    dial.AddEllipse(cx - kb.Width / 2f + 1, cy - kb.Height / 2f + 1, kb.Width - 2, kb.Height - 2);
+                                    Region old = g.Clip;
+                                    g.SetClip(dial, CombineMode.Intersect);
+                                    g.DrawImage(kb, cx - kb.Width / 2f, cy - kb.Height / 2f, kb.Width, kb.Height);
+                                    g.Clip = old;
+                                }
+                                using (Pen pe = new Pen(sel ? YEL : hov ? Color.FromArgb(120, 120, 126) : KEYEDGE, sel ? 3f : 1f)) g.DrawEllipse(pe, rr);
+                                if (lit) using (SolidBrush fb = new SolidBrush(Color.FromArgb(120, 255, 255, 255))) g.FillEllipse(fb, rr);
+                                if (used) {
+                                    Label(g, title, new RectangleF(cell.X - 2, cell.Y + 62, cell.Width + 4, 18), sel ? YEL : Color.White, 9.5f);
+                                }
+                            }
+                        }
+                    if (dragging && dropIdx >= 0)                         // (where a drag would land)
+                        using (Pen pe = new Pen(Color.White, 2)) {
+                            pe.DashStyle = DashStyle.Dash;
+                            Rectangle dc = Cell(downKind, dropIdx);
+                            if (downKind == 1) g.DrawEllipse(pe, dc.X + 6, dc.Y + 4, dc.Width - 12, 52);
+                            else using (GraphicsPath dp = Rounded(new RectangleF(dc.X + 4, dc.Y + 4, dc.Width - 8, dc.Height - 8), 7f)) g.DrawPath(pe, dp);
+                        }
+                    if (libOver >= 0)                                     // (an action from the library over a key)
+                        using (Pen pe = new Pen(DROPC, 3)) {
+                            Rectangle dc = Cell(libKind, libOver);
+                            if (libKind == 1) g.DrawEllipse(pe, dc.X + 4, dc.Y + 1, dc.Width - 8, 58);
+                            else using (GraphicsPath dp = Rounded(new RectangleF(dc.X, dc.Y, dc.Width, dc.Height), 10f)) g.DrawPath(pe, dp);
+                        }
+                }
+            }
+            // ---- an action from the library (PatchActions) dropped on a key / dial: it gets that action ----
+            static readonly Color DROPC = Color.FromArgb(0, 200, 255);
+            int libKind = -1, libOver = -1;
+            protected override void OnDragOver(DragEventArgs e)
+            {
+                PAction a = e.Data.GetData(typeof(PAction)) as PAction;
+                int k, i = Hit(PointToClient(new Point(e.X, e.Y)), out k);
+                bool ok = a != null && i >= 0 && k == a.Kind;
+                e.Effect = ok ? DragDropEffects.Copy : DragDropEffects.None;
+                if ((ok ? i : -1) != libOver) { libOver = ok ? i : -1; libKind = k; Invalidate(); }
+            }
+            protected override void OnDragLeave(EventArgs e) { libOver = -1; Invalidate(); base.OnDragLeave(e); }
+            protected override void OnDragDrop(DragEventArgs e)
+            {
+                PAction a = e.Data.GetData(typeof(PAction)) as PAction;
+                int k, i = Hit(PointToClient(new Point(e.X, e.Y)), out k);
+                libOver = -1;
+                if (a != null && i >= 0 && k == a.Kind) f.PApply(k, i, a);
+                Invalidate();
+            }
         }
+    }
+
+    // a PATCH action in the library (EditorForm.FillPatchActions): its control kind (0 pad, 1 knob), its type (PK_* / KT_*)
+    class PAction
+    {
+        public int Kind, T, Group = -1;                             // (Group: its library group when not by its type)
+        public string Name, Act;                                    // (Act: a com.arbi.deck action, PROFILES)
+        public PAction(int kind, int t, string name) { Kind = kind; T = t; Name = name; }
     }
 
     // a box that takes a shortcut from the PC's keyboard: click it, press the combination (CTRL SHIFT ALT WIN + a key).
