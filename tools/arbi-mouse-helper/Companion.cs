@@ -108,11 +108,42 @@ namespace ArbiMouseHelper
             return "COMPANION " + m.ToUpperInvariant() + ": page " + p[0] + ", row " + p[1] + ", column " + p[2];
         }
 
+        // sent one at a time, in order (a HOLD's down before its up, a knob's detents as turned), on one thread of its own
+        static readonly Queue<string> queue = new Queue<string>();
+        static Thread pump;
+        public const int QUEUE_MAX = 512;                           // (Companion away: the oldest dropped)
         public static void Post(string path)
         {
             string url = "http://" + Host + ":" + Port + path;
-            if (Sync) Do(url);
-            else ThreadPool.QueueUserWorkItem(delegate { Do(url); });
+            if (Sync) { Do(url); return; }
+            lock (queue) {
+                if (queue.Count >= QUEUE_MAX) queue.Dequeue();
+                queue.Enqueue(url);
+                if (pump == null) {
+                    pump = new Thread(Pump) { IsBackground = true, Name = "Companion HTTP" };
+                    pump.Start();
+                }
+                Monitor.Pulse(queue);
+            }
+        }
+        static void Pump()
+        {
+            while (true) {
+                string url;
+                lock (queue) {
+                    while (queue.Count == 0) Monitor.Wait(queue);
+                    url = queue.Dequeue();
+                }
+                Do(url);
+            }
+        }
+        // what an answer means (the log's words)
+        public static string Meaning(string url, string code)
+        {
+            if (code == "204") return "204 (no button at that place in Companion)";
+            if (code == "404" && url.Contains("/api/custom-variable/")) return "404 (no such custom variable: add it in Companion's Variables first)";
+            if (code == "ConnectFailure") return "ConnectFailure (Companion not running, or another host / web port)";
+            return code;
         }
         static void Do(string url)
         {
@@ -131,7 +162,7 @@ namespace ArbiMouseHelper
                 r = e.Message;
             }
             lock (Log) {
-                Log.Add("POST " + url + " -> " + r);
+                Log.Add("POST " + url + " -> " + Meaning(url, r));
                 if (Log.Count > 50) Log.RemoveAt(0);
             }
         }
@@ -276,11 +307,14 @@ namespace ArbiMouseHelper
                     NetworkStream ns = c.GetStream();
                     lock (wl) w = new StreamWriter(ns, new UTF8Encoding(false));
                     Connects++;
+                    fail = 0;                                       // (a good connection: the next wait starts at 1 s again)
                     Session(new StreamReader(ns, Encoding.UTF8));
                 } catch (Exception) {
                 }
                 lock (wl) w = null;
                 try { if (cl != null) cl.Close(); } catch (Exception) { }
+                if (KeyState != null && Connects > 0)                // (no Companion: its buttons' last looks not left on the SMK)
+                    for (int i = 0; i < 24; i++) KeyState(i, Color.Black, "", false);
                 if (!run) break;
                 Wait = Waits[Math.Min(fail++, Waits.Length - 1)];
                 Status = "not connected: trying again in " + Wait / 1000 + " s";
@@ -328,6 +362,8 @@ namespace ArbiMouseHelper
                     if (a.TryGetValue("TEXT", out id)) {
                         try { tx = Encoding.UTF8.GetString(Convert.FromBase64String(id)); } catch (Exception) { }
                     }
+                    string ty;
+                    if (tx.Length == 0 && a.TryGetValue("TYPE", out ty)) tx = PageText(ty, a.TryGetValue("LOCATION", out id) ? id : null);
                     Color cc = Color.Black;
                     if (a.TryGetValue("COLOR", out col)) cc = ColorOf(col);
                     string pr;
@@ -339,6 +375,17 @@ namespace ArbiMouseHelper
                     break;
                 }
             }
+        }
+        // Companion's page buttons come with no text, only their TYPE: their words on the SMK
+        public static string PageText(string type, string location)
+        {
+            if (type == "PAGEUP") return "PAGE UP";
+            if (type == "PAGEDOWN") return "PAGE DOWN";
+            if (type == "PAGENUM") {
+                string pg = location != null && location.IndexOf('/') > 0 ? location.Substring(0, location.IndexOf('/')) : "";
+                return ("PAGE " + pg).Trim();
+            }
+            return "";
         }
         public static Color ColorOf(string s)
         {

@@ -6945,8 +6945,18 @@ namespace ArbiMouseHelper
                               Companion.Spec(3, 0, 0, 0, "a-name-much-too-long-for-it", null) == null && Companion.Spec(3, 0, 0, 0, " ", null) == null &&
                               EditorForm.CompanionActionName("co.hold/2/1/3") == "COMPANION HOLD: page 2, row 1, column 3",
                               "COMPANION A: the settings as the action's id (27 characters at most); the inspector's words");
+                        Companion.Sync = false;                    // the Deck's own way: queued, sent one at a time, in order
+                        lock (got) got.Clear();
+                        for (int qk = 0; qk < 20; qk++) { cho.Run(new V2Trigger { Type = V2.T_PRESS }); cho.Run(new V2Trigger { Type = V2.T_RELEASE }); }
+                        for (int qk = 0; qk < 100; qk++) { lock (got) if (got.Count >= 40) break; System.Threading.Thread.Sleep(50); }
+                        string ord; lock (got) ord = string.Join("|", got.ToArray());
+                        StringBuilder ordWant = new StringBuilder();
+                        for (int qk = 0; qk < 20; qk++) ordWant.Append((qk > 0 ? "|" : "") + "POST /api/location/2/1/3/down HTTP/1.1|POST /api/location/2/1/3/up HTTP/1.1");
+                        Check(ord == ordWant.ToString(), "COMPANION A: requests sent in order (20 quick HOLD taps: each down before its up)");
+                        Check(Companion.Meaning("http://h/api/location/1/0/0/press", "204").Contains("no button") &&
+                              Companion.Meaning("http://h/api/custom-variable/x/value?value=1", "404").Contains("no such custom variable"),
+                              "COMPANION A: the log says what Companion's answer means (204: no button there; 404: no such variable)");
                         hs.Stop();
-                        Companion.Sync = false;
                         Companion.Host = ch0; Companion.Port = cp0;
 
                         // B: a fake Companion Satellite server
@@ -6989,10 +6999,10 @@ namespace ArbiMouseHelper
                             return false;
                         };
                         CompanionSat sat = new CompanionSat("127.0.0.1", sport);
-                        sat.Waits = new int[] { 300 };
-                        int kIdx = -1; Color kCol = Color.Empty; string kTxt = null;
+                        sat.Waits = new int[] { 300, 900 };
+                        int kIdx = -1, kBlank = 0; Color kCol = Color.Empty; string kTxt = null;
                         System.Threading.AutoResetEvent kev = new System.Threading.AutoResetEvent(false);
-                        sat.KeyState = delegate(int ki, Color kc, string kt, bool pr) { if (kt.Length > 0) { kIdx = ki; kCol = kc; kTxt = kt; kev.Set(); } };
+                        sat.KeyState = delegate(int ki, Color kc, string kt, bool pr) { if (kt.Length > 0) { kIdx = ki; kCol = kc; kTxt = kt; kev.Set(); } else kBlank++; };
                         sat.Start();
                         bool added = waitFor("ADD-DEVICE ");
                         string addl; lock (sin) addl = sin.Find(sx => sx.StartsWith("ADD-DEVICE "));
@@ -7004,6 +7014,10 @@ namespace ArbiMouseHelper
                         sw.WriteLine("ADD-DEVICE OK");
                         sw.WriteLine("KEY-STATE DEVICEID=" + CompanionSat.DEV + " CONTROLID=\"1/2\" COLOR=#ff8000 TEXT=" + Convert.ToBase64String(Encoding.UTF8.GetBytes("REC")) + " PRESSED=false");
                         Check(kev.WaitOne(3000) && kIdx == 2 && kCol.R == 255 && kCol.G == 128 && kTxt == "REC", "COMPANION B: KEY-STATE: the pad's text and colour");
+                        sw.WriteLine("KEY-STATE DEVICEID=\"" + CompanionSat.DEV + "\" CONTROLID=\"enc/0\" LOCATION=\"3/0/0\" PRESSED=0 TYPE=\"PAGENUM\" COLOR=\"#000000\" TEXT=\"\"");
+                        bool pn = kev.WaitOne(3000) && kIdx == 16 && kTxt == "PAGE 3";
+                        sw.WriteLine("KEY-STATE DEVICEID=\"" + CompanionSat.DEV + "\" CONTROLID=\"1/0\" LOCATION=\"3/1/0\" PRESSED=0 TYPE=\"PAGEUP\" COLOR=\"#000000\" TEXT=\"\"");
+                        Check(pn && kev.WaitOne(3000) && kIdx == 0 && kTxt == "PAGE UP", "COMPANION B: Companion's page buttons (no text, a TYPE) shown as PAGE UP / PAGE n");
                         sat.Press(9, true); sat.Press(9, false); sat.Rotate(16, 2); sat.Rotate(23, -1); sat.Page(1);
                         sw.WriteLine("PING abc");
                         bool keys = waitFor("CHANGE-PAGE") && waitFor("PONG abc");
@@ -7016,6 +7030,11 @@ namespace ArbiMouseHelper
                         sc.Close();                                // Companion gone: the Deck tries again, and adds the SMK again
                         bool again = waitFor("ADD-DEVICE ");
                         Check(again && accepted >= 2 && sat.Connects >= 2, "COMPANION B: reconnects (with a wait) and adds the SMK again");
+                        Check(kBlank >= 24, "COMPANION B: Companion gone: its buttons' looks cleared from the SMK");
+                        lock (sin) sin.Clear();
+                        sc.Close();                                // gone again: the wait starts at the first again (not the next)
+                        bool again2 = waitFor("ADD-DEVICE ");
+                        Check(again2 && sat.Connects >= 3 && sat.Wait == 300, "COMPANION B: after a good connection the next wait is the first again (" + sat.Wait + " ms)");
                         sat.Stop();
                         ss.Stop();
                     }
