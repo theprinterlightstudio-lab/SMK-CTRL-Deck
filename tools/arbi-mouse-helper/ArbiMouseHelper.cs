@@ -7018,6 +7018,58 @@ namespace ArbiMouseHelper
                         bool pn = kev.WaitOne(3000) && kIdx == 16 && kTxt == "PAGE 3";
                         sw.WriteLine("KEY-STATE DEVICEID=\"" + CompanionSat.DEV + "\" CONTROLID=\"1/0\" LOCATION=\"3/1/0\" PRESSED=0 TYPE=\"PAGEUP\" COLOR=\"#000000\" TEXT=\"\"");
                         Check(pn && kev.WaitOne(3000) && kIdx == 0 && kTxt == "PAGE UP", "COMPANION B: Companion's page buttons (no text, a TYPE) shown as PAGE UP / PAGE n");
+                        {   // (C_COMP) an SMK with COMPANION pads / knobs: sat.k<n> on pad n compiled as COMP (no slot);
+                            // CONTROL from the SMK to Companion; each KEY-STATE as a LOOK; the sat actions not registered
+                            Helper ch = new Helper(rp, rf);
+                            List<byte[]> cs = new List<byte[]>();
+                            ch.Sent = delegate(byte[] b4) { lock (cs) if (b4[0] == V2.ENV) cs.Add(b4); };
+                            ch.SatActions();
+                            ch.Handle(Proto.Msg(Proto.HELLO, 1));
+                            ch.Handle(V2.Msg(1, V2.CAPS, 2, 0, 15, 0, 16, 59));
+                            lock (cs) cs.Clear();
+                            ch.Handle(V2.Msg(2, V2.DISCOVER));
+                            int sregs = 0;
+                            lock (cs) foreach (byte[] rg in cs) if (rg[3] == V2.REGISTER && Encoding.ASCII.GetString(rg, 5, rg[4]).Contains("sat.")) sregs++;
+                            PatchBook cb = new PatchBook(null);
+                            for (int ci = 0; ci < 16; ci++) { PPad cd2 = cb.Pad[2, ci]; cd2.T = PP.PK_ACTION; cd2.Plugin = DeckPlugin.ID; cd2.Action = "sat.k" + ci; }
+                            for (int ci = 0; ci < 8; ci++) { PKnob ck2 = cb.Knob[2, ci]; ck2.T = PP.KT_ACTION; ck2.Plugin = DeckPlugin.ID; ck2.Action = "sat.e" + ci; }
+                            PPad cx = cb.Pad[0, 0]; cx.T = PP.PK_ACTION; cx.Plugin = DeckPlugin.ID; cx.Action = "volume";
+                            PatchBook.Compiled cc1 = cb.Compile(true, true), cc0 = cb.Compile(true, false);
+                            Check(ch.V2Comp && sregs == 2 && cc1.Pads[2][0] == PP.PK_COMP && cc1.Pads[2][12 * 15] == PP.PK_COMP && cc1.Knobs[2][7 * 7] == PP.KT_COMP &&
+                                  cc1.Acts[0, 1] == "volume" && cc1.Acts[1, 0] == null && cc1.Error == null && cc0.Error != null,
+                                  "COMPANION page: 16 pads + 8 knobs as COMPANION controls, no plugin slot or handle (only sat.pgup / pgdn registered: " + sregs + ")");
+                            ch.Sat = sat;
+                            lock (sin) sin.Clear();
+                            ch.Handle(V2.Msg(3, V2.CONTROL, V2.T_PRESS, 90, 0, 5, 2, 9));
+                            ch.Handle(V2.Msg(4, V2.CONTROL, V2.T_RELEASE, 0, 0, 5, 2, 9));
+                            ch.Handle(V2.Msg(5, V2.CONTROL, V2.T_TURN, 0xFF, 0xFF, 6, 2, 7));
+                            ch.Handle(V2.Msg(6, V2.CONTROL, V2.T_PRESS, 1, 0, 7, 2, 0));
+                            bool cok = waitFor("CHANGE-PAGE");
+                            string call; lock (sin) call = string.Join("|", sin.ToArray());
+                            Check(cok && call == "KEY-PRESS DEVICEID=" + CompanionSat.DEV + " CONTROLID=\"2/1\" PRESSED=true|KEY-PRESS DEVICEID=" + CompanionSat.DEV + " CONTROLID=\"2/1\" PRESSED=false|" +
+                                  "KEY-ROTATE DEVICEID=" + CompanionSat.DEV + " CONTROLID=\"enc/7\" DIRECTION=-1|CHANGE-PAGE DEVICEID=" + CompanionSat.DEV + " DIRECTION=1",
+                                  "COMPANION page: the SMK's CONTROL (pad down / up, a detent, >) to Companion [" + call + "]");
+                            lock (cs) cs.Clear();
+                            System.Reflection.MethodInfo sk = typeof(Helper).GetMethod("SatKey", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                            sk.Invoke(ch, new object[] { 3, Color.FromArgb(255, 128, 0), "Rec\\nArm now please", false });
+                            byte[] lk = null;
+                            lock (cs) lk = cs.Find(lx => lx[3] == V2.LOOK);
+                            Check(lk != null && lk[5] == 3 && lk[6] == 255 && lk[7] == 128 && lk[8] == 0 && lk[9] == 0 &&
+                                  Encoding.ASCII.GetString(lk, 10, lk[4] - 5) == "REC ARM NOW",
+                                  "COMPANION page: KEY-STATE as a LOOK (pad 4: orange, \"REC ARM NOW\", 12 characters at most)");
+                            lock (cs) cs.Clear();
+                            ch.Handle(V2.Msg(7, V2.CAPS, 2, 0, 15, 0, 16, 59));
+                            int looks; lock (cs) looks = cs.FindAll(lx => lx[3] == V2.LOOK).Count;
+                            Check(looks >= 1, "COMPANION page: the looks sent again when the SMK's link comes up (" + looks + ")");
+                            ch.Handle(V2.Msg(8, V2.CAPS, 2, 0, 7, 0, 16, 59));
+                            lock (cs) cs.Clear();
+                            sk.Invoke(ch, new object[] { 3, Color.Red, "X", false });
+                            lock (cs) looks = cs.FindAll(lx => lx[3] == V2.LOOK).Count;
+                            Check(!ch.V2Comp && looks == 0 && cb.Compile(true, ch.V2Comp).Pads[2][0] == PP.PK_ACTION,
+                                  "COMPANION page: an SMK without COMPANION controls: plugin actions, no LOOK");
+                            ch.Sat = null;
+                            lock (sin) sin.Clear();
+                        }
                         sat.Press(9, true); sat.Press(9, false); sat.Rotate(16, 2); sat.Rotate(23, -1); sat.Page(1);
                         sw.WriteLine("PING abc");
                         bool keys = waitFor("CHANGE-PAGE") && waitFor("PONG abc");

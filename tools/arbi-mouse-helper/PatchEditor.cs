@@ -556,7 +556,7 @@ namespace ArbiMouseHelper
             else if (!h.PPSeen) s = "The SMK did not answer: flash the stage 2p firmware for the PATCH pages.";
             else s = "SMK: " + (h.PPOnPatch ? "showing PATCH " + (h.PPPage + 1) : "PATCH " + (h.PPPage + 1) + " (not shown now)") +
                      "   ·   slot titles " + (h.PPTitlesOk ? "kept" : "lost: sent again with the next save");
-            PatchBook.Compiled c = PW().Compile();
+            PatchBook.Compiled c = PW().Compile(true, h.V2Comp || !h.Online);   // (COMPANION pads: no plugin slots)
             s += "\nSequences used (key strings, multi-actions): " + c.SeqsUsed + " of 64";
             if (c.Error != null) s += "\n" + c.Error;
             else if (h.LastRun.Length > 0) s += "\nLast app opened from the SMK: " + h.LastRun;

@@ -16,13 +16,16 @@ namespace ArbiMouseHelper
     {
         public const byte ENV = 0x50, VER = 2, MAX = 59;
         public const byte REGISTER = 0x40, UNREGISTER = 0x41, TRIGGER = 0x42, RESULT = 0x43, FEEDBACK = 0x44, UPDATE = 0x45,
-                          DISCOVER = 0x46, CAPS = 0x47;
+                          DISCOVER = 0x46, CAPS = 0x47,
+                          CONTROL = 0x48, LOOK = 0x49;      // (C_COMP) a COMPANION pad / knob used; how one looks
         // results (both ways)
         public const byte SUCCESS = 0, FAILED = 1, BUSY = 2, UNAVAILABLE = 3, INVALID = 4, TIMEOUT = 5, UNSUPPORTED = 6;
         public const byte T_PRESS = 1, T_RELEASE = 2, T_TURN = 3;           // a trigger's type
         public const byte F_VALUE = 0, F_LED = 1, F_TEXT = 2;               // FEEDBACK's what
         public const ushort C_ACTIONS = 1, C_FEEDBACK = 2, C_UPDATE = 4;    // capabilities
-        public const ushort CAPS_DECK = C_ACTIONS | C_FEEDBACK | C_UPDATE;
+        public const ushort C_COMP = 8;                                      // COMPANION pads / knobs: CONTROL up, LOOK down
+        public const ushort CAPS_DECK = C_ACTIONS | C_FEEDBACK | C_UPDATE | C_COMP;
+        public const int LOOK_T = 12;                                        // a LOOK's text: 12 characters
         public const int ID_MAX = 27;                                        // an identity: 1..27 characters 0x21..0x7E
         public static bool IdOk(string s)
         {
@@ -147,6 +150,20 @@ namespace ArbiMouseHelper
         {
             if (V2On && a.Handle >= 0) Send(V2.Msg(seq++, V2.FEEDBACK, (byte)a.Handle, V2.F_LED, (byte)(on ? 1 : 0)));
         }
+        public bool V2Comp { get { return V2On && (V2SmkCaps & V2.C_COMP) != 0; } }   // the SMK has COMPANION pads / knobs
+        // how a COMPANION pad (0..15) / knob (16..23) looks: its colour (the card, the pad's LED), pressed, its text
+        public void V2Look(int i, System.Drawing.Color c, bool pressed, string text)
+        {
+            if (!V2Comp || i < 0 || i >= 24) return;
+            string t = (text ?? "").Replace("\r", "").Replace("\n", " ").Replace("\\n", " ").Trim().ToUpperInvariant();
+            StringBuilder sb = new StringBuilder();
+            foreach (char ch in t) if (ch >= 0x20 && ch <= 0x7E && sb.Length < V2.LOOK_T) sb.Append(ch);
+            byte[] tb = Encoding.ASCII.GetBytes(sb.ToString().TrimEnd());
+            byte[] p = new byte[5 + tb.Length];
+            p[0] = (byte)i; p[1] = c.R; p[2] = c.G; p[3] = c.B; p[4] = (byte)(pressed ? 1 : 0);
+            Array.Copy(tb, 0, p, 5, tb.Length);
+            Send(V2.Msg(seq++, V2.LOOK, p));
+        }
         public void V2Update(V2Action a, byte[] par)
         {
             if (!V2On || a.Handle < 0 || par.Length > 16) return;
@@ -169,6 +186,8 @@ namespace ArbiMouseHelper
         {
             V2Action a = V2Actions[i];
             if (a.Run == null || i > 255) return;
+            if (V2Comp && a.Plugin == DeckPlugin.ID && (a.Action.StartsWith("sat.k") || a.Action.StartsWith("sat.e")))
+                return;                                         // (COMPANION pads / knobs: no handle used; the SMK has 16)
             byte[] p = Encoding.ASCII.GetBytes("\0" + a.Plugin + "\0" + a.Action + "\0");
             p[0] = (byte)i;
             Send(V2.Msg(seq++, V2.REGISTER, p));
@@ -186,6 +205,11 @@ namespace ArbiMouseHelper
                 V2SmkCaps = (ushort)(p[2] | p[3] << 8);
                 V2Slots = n >= 5 ? p[4] : 0;
                 if (pushed) PushPatch(false);                   // (the PATCH pages pushed without V2: their actions now)
+                SatLooks();                                     // (COMPANION pads: Companion's looks again)
+                break;
+            case V2.CONTROL:                                    // type, value (s16), kind (5 pad, 6 knob, 7 < >), page, index
+                if (n < 6 || !V2On) { V2Bad++; return; }
+                SatControl(p[0], (short)(p[1] | p[2] << 8), p[3], p[5]);
                 break;
             case V2.DISCOVER:                                   // the SMK: register your actions (again)
                 if (!V2On) { V2Bad++; return; }

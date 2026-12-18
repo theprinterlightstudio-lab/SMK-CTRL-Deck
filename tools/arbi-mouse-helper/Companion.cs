@@ -13,6 +13,9 @@
 //     pad's card and LED through the V2 feedback of the page's actions sat.k0..sat.k15 / sat.e0..sat.e7 (made by "Make
 //     this a Companion page"); KEY-PRESS / KEY-ROTATE back; sat.pgup / sat.pgdn: CHANGE-PAGE. PING every 2 s; reconnects
 //     with a growing wait (1 2 4 8 16 30 s).
+//     An SMK with COMPANION pads / knobs (V2 C_COMP): sat.k<n> on pad n / sat.e<n> on knob n compiled as those (no plugin
+//     action slot); the SMK sends CONTROL (a pad down / up, a detent, < > on the page: Companion's pages), the Deck sends
+//     each button's LOOK (its text, its colour on the card and the pad's LED).
 // Settings: companion.ini in the Deck's folder (host, port, satellite, satport). Built with ArbiMouseHelper.cs.
 using System;
 using System.Collections.Generic;
@@ -486,6 +489,22 @@ namespace ArbiMouseHelper
             else if (t.Type != V2.T_PRESS) return V2.SUCCESS;
             return s.Page(dir) ? V2.SUCCESS : V2.UNAVAILABLE;
         }
+        // (C_COMP) every button's look again (the SMK's link came up: it has none)
+        void SatLooks()
+        {
+            if (!V2Comp || Sat == null) return;
+            for (int i = 0; i < 24; i++) if (SatText[i] != null) V2Look(i, SatColor[i], SatPressed[i], SatText[i]);
+        }
+        // (C_COMP) a COMPANION pad / knob used on the SMK: to Companion (kind 5 a pad, 6 a knob, 7 < >: its pages)
+        void SatControl(byte type, short value, byte kind, byte idx)
+        {
+            CompanionSat s = Sat;
+            if (s == null) return;
+            if (kind == 5 && idx < 16 && (type == V2.T_PRESS || type == V2.T_RELEASE)) s.Press(idx, type == V2.T_PRESS);
+            else if (kind == 6 && idx < 8 && type == V2.T_TURN) s.Rotate(16 + idx, value);
+            else if (kind == 7 && type == V2.T_PRESS && value != 0) s.Page(value > 0 ? 1 : -1);
+            else V2Bad++;
+        }
         public void SatStart()
         {
             SatStop();
@@ -503,10 +522,13 @@ namespace ArbiMouseHelper
         }
         // a Companion button's look: its text on the SMK card (V2 text feedback), its LED on unless black. (The SMK's
         // pad LEDs take a colour only from the PATCH page itself: a live colour needs a new V2 feedback, F_RGB)
+        readonly bool[] SatPressed = new bool[24];
         void SatKey(int i, Color c, string text, bool pressed)
         {
             SatColor[i] = c;
             SatText[i] = text;
+            SatPressed[i] = pressed;
+            lock (this) V2Look(i, c, pressed, text);
             string id = i < 16 ? "sat.k" + i : "sat.e" + (i - 16);
             lock (this) {
                 V2Action a = V2Actions.Find(x => x.Plugin == DeckPlugin.ID && x.Action == id && x.Run != null);
@@ -706,11 +728,11 @@ namespace ArbiMouseHelper
             PatchBook b = PW();
             for (int i = 0; i < 16; i++) {
                 PPad d = b.Pad[PPage, i];
-                d.T = PP.PK_ACTION; d.Plugin = DeckPlugin.ID; d.Action = "sat.k" + i; d.Title = "COMP " + (i + 1);
+                d.T = PP.PK_ACTION; d.Plugin = DeckPlugin.ID; d.Action = "sat.k" + i; d.Title = "";   // (no title: Companion's text)
             }
             for (int i = 0; i < PP.KNOBS_N; i++) {
                 PKnob k = b.Knob[PPage, i];
-                k.T = PP.KT_ACTION; k.Plugin = DeckPlugin.ID; k.Action = "sat.e" + i; k.Title = "ENC " + (i + 1);
+                k.T = PP.KT_ACTION; k.Plugin = DeckPlugin.ID; k.Action = "sat.e" + i; k.Title = "";
             }
             b.PageName[PPage] = "COMPANION";
             if (!Companion.SatOn) {

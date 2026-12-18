@@ -24,6 +24,11 @@
  *   ACTION_UPDATE       PC -> SMK  req, handle, n (0..16), n parameter bytes   -> RESULT req code handle
  *   ACTION_DISCOVER     SMK -> PC  (none): register your actions (again)
  *   CAPABILITY_SYNC     both       major, minor, caps (u16 LE, AM_V2C_*), slots, max payload
+ *   CONTROL             SMK -> PC  type (AM_V2T_*), value (s16 LE), control kind (5 a pad, 6 a knob, 7 < > on its
+ *                                  page: value -1 / +1), page, index: a COMPANION pad / knob used (no handle, no result)
+ *   LOOK                PC -> SMK  control (0..15 a pad, 16..23 a knob), r g b, flags (bit 0 pressed), text (up to
+ *                                  AM_V2_CT - 1 characters): how a COMPANION pad / knob looks (the Satellite's KEY-STATE)
+ * (CONTROL / LOOK: AM_V2C_COMP, the COMPANION pads and knobs, am_patch.c: no plugin action slot used)
  * A trigger without its result within AM_V2_TMO_MS: TIMEOUT (the entry's last result). */
 #define AM_V2_VER 2u
 #define AM_V2_MAX 59u                                   /* payload bytes in one report (64 - 5) */
@@ -31,14 +36,17 @@
 #define AM_V2_ID 28u                                    /* an identity: 27 characters + NUL */
 #define AM_V2_TMO_MS 1000u
 enum { AM_V2_REGISTER = 0x40, AM_V2_UNREGISTER = 0x41, AM_V2_TRIGGER = 0x42, AM_V2_RESULT = 0x43, AM_V2_FEEDBACK = 0x44,
-       AM_V2_UPDATE = 0x45, AM_V2_DISCOVER = 0x46, AM_V2_CAPS = 0x47 };
+       AM_V2_UPDATE = 0x45, AM_V2_DISCOVER = 0x46, AM_V2_CAPS = 0x47, AM_V2_CONTROL = 0x48, AM_V2_LOOK = 0x49 };
 enum { AM_V2R_SUCCESS, AM_V2R_FAILED, AM_V2R_BUSY, AM_V2R_UNAVAILABLE, AM_V2R_INVALID, AM_V2R_TIMEOUT, AM_V2R_UNSUPPORTED,
        AM_V2R_NONE = 0xFF };
 enum { AM_V2S_EMPTY, AM_V2S_AVAILABLE, AM_V2S_ACTIVE, AM_V2S_UNAVAIL };   /* ACTIVE: a trigger waits for its result */
 enum { AM_V2T_PRESS = 1, AM_V2T_RELEASE = 2, AM_V2T_TURN = 3 };
 enum { AM_V2F_VALUE, AM_V2F_LED, AM_V2F_TEXT };
-enum { AM_V2C_ACTIONS = 1, AM_V2C_FEEDBACK = 2, AM_V2C_UPDATE = 4 };
-#define AM_V2_CAPS_SMK (AM_V2C_ACTIONS | AM_V2C_FEEDBACK | AM_V2C_UPDATE)
+enum { AM_V2C_ACTIONS = 1, AM_V2C_FEEDBACK = 2, AM_V2C_UPDATE = 4, AM_V2C_COMP = 8 };
+#define AM_V2_CAPS_SMK (AM_V2C_ACTIONS | AM_V2C_FEEDBACK | AM_V2C_UPDATE | AM_V2C_COMP)
+#define AM_V2_CN 24u                                    /* COMPANION looks: the 16 pads, the 8 knobs */
+#define AM_V2_CT 13u                                    /* a look's text: 12 characters + NUL */
+typedef struct { uint8_t rgb[3], on; char text[AM_V2_CT]; } am_v2_look_t;
 
 typedef struct {
     char pid[AM_V2_ID], aid[AM_V2_ID];                  /* the stable identity */
@@ -61,6 +69,7 @@ static struct {
     uint8_t said, said_code;                            /* a trigger's result to show (not SUCCESS: TIMEOUT ..) */
     uint8_t fb_new;                                     /* FEEDBACK came: the cards, the LEDs drawn again */
     am_v2_act_t a[AM_V2_N];
+    am_v2_look_t look[AM_V2_CN];                        /* (LOOK) the COMPANION pads' and knobs' looks; link gone: none */
 } am_v2;
 
 static int am_v2_send(uint32_t cmd, const uint8_t *p, uint32_t n)   /* 0: the ring full */
@@ -215,6 +224,21 @@ static void am_v2_in(const uint8_t *m)
             am_v2.bad++;
         }
         break;
+    case AM_V2_LOOK:
+        if (n < 5u || p[0] >= AM_V2_CN) {
+            am_v2.bad++;
+        } else {
+            am_v2_look_t *l = &am_v2.look[p[0]];
+            l->rgb[0] = p[1];
+            l->rgb[1] = p[2];
+            l->rgb[2] = p[3];
+            l->on = (uint8_t)(p[4] & 1u);
+            for (i = 0; i + 5u < n && i + 1u < AM_V2_CT && p[5 + i] >= 0x20u && p[5 + i] <= 0x7Eu; i++)
+                l->text[i] = (char)p[5 + i];
+            l->text[i] = 0;
+            am_v2.fb_new = 1;
+        }
+        break;
     case AM_V2_UPDATE:
         if (n < 3u) {
             am_v2.bad++;
@@ -269,6 +293,21 @@ static int am_v2_trigger(uint32_t h, uint32_t type, int32_t value, uint32_t kind
     a->trig++;
     return 1;
 }
+/* a COMPANION pad / knob used, or < > on its page: CONTROL (1: sent; 0: no V2 helper, ring full) */
+static int am_v2_control(uint32_t type, int32_t value, uint32_t kind, uint32_t page, uint32_t idx)
+{
+    uint8_t p[6];
+    if (!am_v2.on || !(am_v2.hcaps & AM_V2C_COMP))
+        return 0;
+    value = value > 32767 ? 32767 : value < -32768 ? -32768 : value;
+    p[0] = (uint8_t)type;
+    p[1] = (uint8_t)value;
+    p[2] = (uint8_t)((uint32_t)value >> 8);
+    p[3] = (uint8_t)kind;
+    p[4] = (uint8_t)page;
+    p[5] = (uint8_t)idx;
+    return am_v2_send(AM_V2_CONTROL, p, 6);
+}
 static void am_v2_poll(void)
 {
     uint32_t i;
@@ -294,4 +333,6 @@ static void am_v2_link_lost(void)                       /* the helper gone: no V
     am_v2.want_caps = am_v2.want_disc = 0;
     for (i = 0; i < AM_V2_N; i++)
         am_v2_unavail(i);
+    memset(am_v2.look, 0, sizeof am_v2.look);           /* (no Companion: its looks not left on the SMK) */
+    am_v2.fb_new = 1;
 }

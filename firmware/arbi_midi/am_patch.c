@@ -49,7 +49,9 @@ enum { AM_PPR_PAGES = 1, AM_PPR_POOL = 2 };
 /* a pad: t (AM_PK_*), cp (channel 0..3, port 4..5 AM_PT_*, 6 TOGGLE, 7 AT ITS POINT), a b c, col (0 the pad's
  * colour, 1..16 pad n's), x y (0..32767, little-endian), 2 spare */
 enum { AM_PK_NONE, AM_PK_CC, AM_PK_NOTE, AM_PK_MOVE, AM_PK_CLICK, AM_PK_RIGHT, AM_PK_MIDDLE, AM_PK_KEY, AM_PK_TEXT,
-       AM_PK_APP, AM_PK_MULTI, AM_PK_DRAG, AM_PK_SYSEX, AM_PK_ACTION, AM_PK_N };   /* DRAG: a click and drag from a point to
+       AM_PK_APP, AM_PK_MULTI, AM_PK_DRAG, AM_PK_SYSEX, AM_PK_ACTION, AM_PK_COMP, AM_PK_N };   /* COMP: a COMPANION pad (the
+                                                         * helper's Companion Satellite: CONTROL up, LOOK down, am_v2.c;
+                                                         * no plugin action slot) */   /* DRAG: a click and drag from a point to
                                                          * another, its sequence (a) as the helper writes it (BTNDN ..
                                                          * BTNUP); SYSEX: a SysEx message, its sequence of SX steps;
                                                          * ACTION: a helper plugin's action, slot a (am_v2.c) */
@@ -62,7 +64,7 @@ typedef struct { uint8_t t, cp, a, b, c, col, x[2], y[2], res[2]; } am_ppad_t;
 #define AM_KV_ENC 0x40u
 #define AM_KV_ARROWS 0x80u
 enum { AM_KT_NONE, AM_KT_CC, AM_KT_MOUSE, AM_KT_CWMIDI, AM_KT_CWKEY, AM_KT_MDRAG, AM_KT_CDRAG, AM_KT_CSNAP, AM_KT_ACTION,
-       AM_KT_N };                                      /* ACTION: a helper plugin's action, slot a: each detent a TURN */
+       AM_KT_COMP, AM_KT_N };                          /* COMP: a COMPANION knob (its detents up as CONTROL TURN) */                                      /* ACTION: a helper plugin's action, slot a: each detent a TURN */
 /* the drags: a the axis (0 L R, 1 UP DN), b the speed 1..16, c (CDRAG, CSNAP) the spot (the helper's list; 0xFF not
  * set), d the button (1 LEFT, 2 RIGHT, 4 MIDDLE). MDRAG: the button down where the pointer is, each detent moves it
  * (the relative mouse); CDRAG: the pointer to the spot first (the helper says where), then the same (absolute);
@@ -681,6 +683,33 @@ static int am_pp_act_led(uint32_t s)                   /* the plugin's FEEDBACK 
     h = apt.act[s][0][0] ? am_v2_find(apt.act[s][0], apt.act[s][1]) : AM_V2_N;
     return h < AM_V2_N && am_v2.a[h].led && am_v2.a[h].state != AM_V2S_UNAVAIL;
 }
+/* COMPANION pads / knobs (AM_PK_COMP, AM_KT_COMP): the helper's Companion Satellite page. Used: CONTROL with the
+ * control (am_v2_control); how each looks (its text, its colour) from the helper's LOOK, am_v2.look[0..23] */
+static int am_pp_comp_page(uint32_t pg)                 /* a page with a COMPANION pad or knob: < > its pages */
+{
+    uint32_t i;
+    pg %= AM_PP_PAGES;
+    for (i = 0; i < AM_PP_PADS; i++)
+        if (apt.pg[pg].pad[i].t == AM_PK_COMP)
+            return 1;
+    for (i = 0; i < AM_PP_KNOBS; i++)
+        if (apt.pg[pg].knob[i].t == AM_KT_COMP)
+            return 1;
+    return 0;
+}
+static void am_pp_comp(uint32_t type, int32_t v, uint32_t kind, uint32_t pg, uint32_t idx)
+{
+    if (am_v2_control(type, v, kind, pg, idx) || type == AM_V2T_RELEASE)
+        return;
+    am_say(!amm.linked ? "NO HELPER" : !am_v2.on ? "HELPER NOT V2" : "NO COMPANION LINK", 0);
+}
+static void am_pp_comp_name(const am_ppad_t *p, char *b, uint32_t n)   /* (p: a pad of the page shown) */
+{
+    uintptr_t o = (uintptr_t)(const void *)p - (uintptr_t)(const void *)apt.pg[apt.page].pad;
+    uint32_t i = o % sizeof *p == 0u && o / sizeof *p < AM_PP_PADS ? (uint32_t)(o / sizeof *p) : AM_PP_PADS;   /* (the pedal: none) */
+    const char *t = i < AM_PP_PADS ? am_v2.look[i].text : "";
+    str_cpy(b, t[0] ? t : "COMPANION", n);
+}
 /* an ACTION pad / knob used: its slot's plugin action triggered (am_v2.c); why not, in the footer */
 static void am_pp_act(uint32_t s, uint32_t type, int32_t v, uint32_t kind, uint32_t pg, uint32_t idx)
 {
@@ -706,10 +735,12 @@ static void am_pp_act(uint32_t s, uint32_t type, int32_t v, uint32_t kind, uint3
 static void am_pp_pad_does(const am_ppad_t *p, char *b, uint32_t n)
 {
     static const char *const K[AM_PK_N] = {"-", "CC", "NOTE", "MOVE", "CLICK", "RIGHT", "MIDDLE", "", "TEXT", "APP",
-                                          "MULTI", "DRAG", "SYSEX", ""};
+                                          "MULTI", "DRAG", "SYSEX", "", "COMPANION"};
     str_cpy(b, K[p->t % AM_PK_N], n);
     if (p->t == AM_PK_ACTION)
         am_pp_act_name(p->a, b, n);
+    if (p->t == AM_PK_COMP)
+        am_pp_comp_name(p, b, n);
     if (p->t == AM_PK_CC || p->t == AM_PK_NOTE) {
         str_cpy(b + str_len(b), " ", n - str_len(b));
         fmt_int(b + str_len(b), p->a);
@@ -851,6 +882,9 @@ static void am_pp_do(const am_ppad_t *q, uint32_t pg, uint32_t p, uint32_t vel)
         break;
     case AM_PK_ACTION:
         am_pp_act(q->a, vel ? AM_V2T_PRESS : AM_V2T_RELEASE, (int32_t)vel, 5, pg, p);
+        break;
+    case AM_PK_COMP:
+        am_pp_comp(vel ? AM_V2T_PRESS : AM_V2T_RELEASE, (int32_t)vel, 5, pg, p);
         break;
     case AM_PK_MOVE:
         if (vel && (q->cp & AM_PC_WIN))
@@ -1015,6 +1049,9 @@ static void am_pp_knob(uint32_t i, int32_t d)
     case AM_KT_ACTION:
         am_pp_act(k->a, AM_V2T_TURN, d, 6, apt.page, i & 7u);
         break;
+    case AM_KT_COMP:
+        am_pp_comp(AM_V2T_TURN, d, 6, apt.page, i & 7u);
+        break;
     case AM_KT_MOUSE: {
         int32_t m = d * (int32_t)k->b;
         m = m > 127 ? 127 : m < -127 ? -127 : m;
@@ -1133,8 +1170,10 @@ static int am_pp_event(const am_ev_t *e)
     if (e->kind == AM_EV_BTN) {
         switch (e->id) {
         case AM_B_LEFT:
-        case AM_B_RIGHT:
-            if (e->val)
+        case AM_B_RIGHT:                                /* (a COMPANION page: Companion's pages; PATCH + < >: ours) */
+            if (e->val && am_pp_comp_page(apt.page))
+                am_pp_comp(AM_V2T_PRESS, e->id == AM_B_RIGHT ? 1 : -1, 7, apt.page, 0);
+            else if (e->val)
                 am_pp_step_page(e->id == AM_B_RIGHT ? 1 : -1, 0);
             return 1;
         case AM_B_KNOB_BANK:
@@ -1503,6 +1542,9 @@ static void am_pp_cards(am_card_t *out)
         case AM_KT_ACTION:
             am_pp_act_name(k->a, v, sizeof v);
             break;
+        case AM_KT_COMP:
+            str_cpy(v, am_v2.look[AM_PP_PADS + i].text[0] ? am_v2.look[AM_PP_PADS + i].text : "COMPANION", sizeof v);
+            break;
         default:
             str_cpy(v, "-", sizeof v);
             break;
@@ -1557,7 +1599,7 @@ static const char *am_pp_strip(void)
         return "PATCH + PAD: PAGE   + < >: PREV NEXT";
     if (apt.last_ms)
         return apt.last;
-    return "PADS: ACTIONS   K1-K8   < > PAGES";
+    return am_pp_comp_page(apt.page) ? "COMPANION   < > ITS PAGES" : "PADS: ACTIONS   K1-K8   < > PAGES";
 }
 static const char *am_pp_foot(void)                     /* (the pads fill the strip's room: its lines are here) */
 {
@@ -1565,6 +1607,9 @@ static const char *am_pp_foot(void)                     /* (the pads fill the st
         return am_pp_strip();                           /* PATCH held: the map's help */
     if (apt.last_ms)
         return apt.last;                                /* the last pad fired, 3 s */
+    if (am_pp_comp_page(apt.page))
+        return !amm.linked ? "NO HELPER (APPS)  PATCH: NEXT" : am_v2.on && (am_v2.hcaps & AM_V2C_COMP) ?
+               "< > COMPANION PAGES  PATCH: NEXT" : "NO COMPANION LINK  PATCH: NEXT";
     return amm.linked ? "PATCH: NEXT  KNOB/FADER BANK: BACK" : "NO HELPER (APPS)  PATCH: NEXT";
 }
 static void am_pp_pad_led(uint32_t p, uint8_t *rgb)     /* a pad's LED on the PATCH pages (or the map, PATCH held) */
@@ -1584,6 +1629,14 @@ static void am_pp_pad_led(uint32_t p, uint8_t *rgb)     /* a pad's LED on the PA
     }
     if (!apt.pg[apt.page].pad[p].t)
         return;
+    if (apt.pg[apt.page].pad[p].t == AM_PK_COMP) {     /* COMPANION: its button's colour (pressed: white) */
+        const am_v2_look_t *l = &am_v2.look[p];
+        int pr = ((apt.held >> p) & 1u) || l->on;
+        rgb[0] = pr ? 240u : l->rgb[0];
+        rgb[1] = pr ? 240u : l->rgb[1];
+        rgb[2] = pr ? 240u : l->rgb[2];
+        return;
+    }
     if ((apt.held >> p) & 1u || ((apt.latch[apt.page] >> p) & 1u) ||
         (apt.pg[apt.page].pad[p].t == AM_PK_ACTION && am_pp_act_led(apt.pg[apt.page].pad[p].a))) {
         rgb[0] = rgb[1] = rgb[2] = 240;

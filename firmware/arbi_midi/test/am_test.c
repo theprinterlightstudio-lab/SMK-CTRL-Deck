@@ -6101,6 +6101,103 @@ int main(int argc, char **argv)
             dump("patch_action_pad");
             am_pp_pad_led(6, rgb);                      /* (ping: no LED feedback) */
             CHECK(rgb[0] != 240 || rgb[1] != 240);
+            /* COMPANION pads / knobs: no plugin slot; used: CONTROL up with the control (no Companion link: said);
+             * LOOK down: the card's text, the pad's colour (pressed: white), a knob's text; < > on its page: CONTROL
+             * kind 7 (Companion's pages), not ours; the link gone: the looks gone */
+            {
+                static const char *const LT[16] = {"PLAY", "STOP", "REC", "LOOP", "MUTE 1", "MUTE 2", "SOLO 1",
+                                                   "SOLO 2", "SCENE A", "SCENE B", "CAM 1", "CAM 2", "GO LIVE",
+                                                   "OBS REC", "MARKER", "PAGE 2"};
+                static const uint8_t LC[16][3] = {{0, 200, 60}, {200, 0, 0}, {255, 40, 40}, {255, 160, 0},
+                                                  {60, 60, 255}, {60, 60, 255}, {255, 220, 0}, {255, 220, 0},
+                                                  {0, 180, 200}, {0, 180, 200}, {160, 0, 200}, {160, 0, 200},
+                                                  {255, 0, 120}, {200, 0, 0}, {120, 120, 120}, {0, 0, 0}};
+                am_ppage_t keep = apt.pg[0];
+                am_ppshow_t sv;
+                am_card_t kc[8];
+                uint32_t bad0, j;
+                apt.pg[0].pad[8].t = AM_PK_COMP;
+                apt.pg[0].knob[5].t = AM_KT_COMP;
+                CHECK(am_pp_pad_ok(&apt.pg[0].pad[8]) && am_pp_knob_ok(&apt.pg[0].knob[5]) && am_pp_comp_page(0) &&
+                      !am_pp_comp_page(1));
+                am_v2.hcaps &= (uint16_t)~AM_V2C_COMP;
+                am_vq_r = am_vq_w;
+                ev(AM_EV_PAD, 8, 100); ev(AM_EV_PAD, 8, 0);
+                CHECK(VQN() == 0 && strcmp(am.msg, "NO COMPANION LINK") == 0);
+                am_v2.hcaps |= AM_V2C_COMP;
+                ev(AM_EV_PAD, 8, 90); ev(AM_EV_PAD, 8, 0);
+                ev(AM_EV_ENC, 5, 1);                    /* (no time passed: the BT test after) */
+                CHECK(VQN() == 3 && V2UP(0) && VQ(0)[3] == AM_V2_CONTROL && VQ(0)[4] == 6 &&
+                      VQ(0)[5] == AM_V2T_PRESS && VQ(0)[6] == 90 && VQ(0)[7] == 0 && VQ(0)[8] == 5 && VQ(0)[9] == 0 &&
+                      VQ(0)[10] == 8 && VQ(1)[5] == AM_V2T_RELEASE && VQ(1)[6] == 0 &&
+                      VQ(2)[5] == AM_V2T_TURN && VQ(2)[6] >= 1 && VQ(2)[6] < 0x80 && VQ(2)[7] == 0 && VQ(2)[8] == 6 &&
+                      VQ(2)[10] == 5);
+                am_vq_r = am_vq_w;
+                ev(AM_EV_BTN, AM_B_RIGHT, 1); ev(AM_EV_BTN, AM_B_RIGHT, 0);
+                ev(AM_EV_BTN, AM_B_LEFT, 1); ev(AM_EV_BTN, AM_B_LEFT, 0);
+                CHECK(VQN() == 2 && VQ(0)[3] == AM_V2_CONTROL && VQ(0)[6] == 1 && VQ(0)[7] == 0 && VQ(0)[8] == 7 &&
+                      VQ(1)[6] == 0xFF && VQ(1)[7] == 0xFF && VQ(1)[8] == 7 && apt.page == 0);
+                pl[0] = 8; pl[1] = 200; pl[2] = 10; pl[3] = 20; pl[4] = 0; memcpy(pl + 5, "REC ARM", 7);
+                V2IN(AM_V2_LOOK, pl, 12);
+                am_pp_pad_led(8, rgb);
+                am_pp_view(8, &sv);
+                CHECK(rgb[0] == 200 && rgb[1] == 10 && rgb[2] == 20 && strcmp(sv.n, "REC ARM") == 0);
+                pl[0] = 21; pl[1] = pl[2] = pl[3] = 0; pl[4] = 0; memcpy(pl + 5, "PAN 1 WITH A LONG NAME", 22);
+                V2IN(AM_V2_LOOK, pl, 27);
+                am_pp_cards(kc);
+                CHECK(strcmp(kc[5].val, "PAN 1 WITH A") == 0 || strncmp(kc[5].val, "PAN 1 WITH A", sizeof kc[5].val - 1) == 0);
+                pl[0] = 8; pl[4] = 1; memcpy(pl + 5, "REC ARM", 7);
+                V2IN(AM_V2_LOOK, pl, 12);
+                am_pp_pad_led(8, rgb);
+                CHECK(rgb[0] == 240 && rgb[1] == 240 && rgb[2] == 240);
+                bad0 = am_v2.bad;
+                pl[0] = AM_V2_CN;
+                V2IN(AM_V2_LOOK, pl, 12);
+                V2IN(AM_V2_LOOK, pl, 4);
+                CHECK(am_v2.bad == bad0 + 2u);
+                /* the whole page (the screen's picture): 16 pads, 8 knobs, Companion's texts and colours */
+                for (j = 0; j < 16u; j++) {
+                    apt.pg[0].pad[j].t = AM_PK_COMP;
+                    pl[0] = (uint8_t)j; pl[1] = LC[j][0]; pl[2] = LC[j][1]; pl[3] = LC[j][2]; pl[4] = 0;
+                    memcpy(pl + 5, LT[j], strlen(LT[j]));
+                    V2IN(AM_V2_LOOK, pl, 5u + (uint32_t)strlen(LT[j]));
+                }
+                for (j = 0; j < 8u; j++) {
+                    static const char *const KT[8] = {"VOL 1", "VOL 2", "VOL 3", "VOL 4", "PAN 1", "PAN 2", "FADE", "ZOOM"};
+                    apt.pg[0].knob[j].t = AM_KT_COMP;
+                    pl[0] = (uint8_t)(16u + j); pl[1] = pl[2] = pl[3] = pl[4] = 0;
+                    memcpy(pl + 5, KT[j], strlen(KT[j]));
+                    V2IN(AM_V2_LOOK, pl, 5u + (uint32_t)strlen(KT[j]));
+                }
+                char stk[AM_PP_SLOTS][AM_PP_TN];
+                memcpy(stk, apt.st, sizeof stk);
+                memset(apt.st, 0, sizeof stk);
+                apt.lastp = 0;
+                am_pers_poll();
+                am.dirty = AM_D_ALL;
+                redraw();
+                dump("patch_companion");
+                am_pp_pad_led(15, rgb);
+                apt.last_ms = 0;
+                CHECK(rgb[0] == 0 && rgb[1] == 0 && rgb[2] == 0 && strcmp(am_pp_strip(), "COMPANION   < > ITS PAGES") == 0);
+                {
+                    uint8_t on = am_v2.on;
+                    uint16_t hc = am_v2.hcaps;
+                    am_v2_act_t ka[AM_V2_N];
+                    memcpy(ka, am_v2.a, sizeof ka);
+                    am_v2_link_lost();
+                    am_pp_pad_led(0, rgb);
+                    am_pp_view(0, &sv);
+                    CHECK(!am_v2.look[0].text[0] && rgb[0] == 0 && rgb[1] == 0 && strcmp(sv.n, "COMPANION") == 0);
+                    am_v2.on = on;
+                    am_v2.hcaps = hc;
+                    memcpy(am_v2.a, ka, sizeof ka);
+                }
+                apt.pg[0] = keep;
+                memcpy(apt.st, stk, sizeof stk);
+                memset(am_v2.look, 0, sizeof am_v2.look);
+                am_vq_r = am_vq_w;
+            }
             /* INFO_UP: the slots' CRC at [8..11]; the slots kept with the titles */
             am_vq_r = am_vq_w;
             apt.up_info = 1;

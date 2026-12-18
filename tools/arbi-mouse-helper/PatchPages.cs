@@ -30,6 +30,8 @@ namespace ArbiMouseHelper
         public const int PK_NONE = 0, PK_CC = 1, PK_NOTE = 2, PK_MOVE = 3, PK_CLICK = 4, PK_RIGHT = 5, PK_MIDDLE = 6,
                          PK_KEY = 7, PK_TEXT = 8, PK_APP = 9, PK_MULTI = 10, PK_DRAG = 11, PK_SYSEX = 12, PK_ACTION = 13,
                          PK_LAST = 13;                         // (ACTION: a V2 plugin action, V2Link.cs)
+        public const int PK_COMP = 14, KT_COMP = 9;                // (C_COMP) a COMPANION pad / knob: compiled from the
+                                                                   // Satellite action sat.k<n> on pad n (sat.e<n>, knob n)
         public static readonly string[] PK_NAMES = { "NONE", "MIDI CC", "MIDI NOTE", "MOUSE MOVE", "CLICK", "RIGHT CLICK",
                                                      "MIDDLE CLICK", "SHORTCUT", "KEY STRING", "OPEN APP", "MULTI-ACTION",
                                                      "CLICK + DRAG", "SYSEX", "PLUGIN ACTION" };
@@ -688,8 +690,11 @@ namespace ArbiMouseHelper
             }
             return first;
         }
-        // actions false: the PLUGIN ACTION pads / knobs left out (an SMK without V2 would refuse their page)
-        public Compiled Compile(bool actions = true)
+        // actions false: the PLUGIN ACTION pads / knobs left out (an SMK without V2 would refuse their page); comp: the
+        // SMK has COMPANION pads / knobs: the Satellite's sat.k<n> on pad n, sat.e<n> on knob n one (no plugin slot)
+        public static bool SatPad(PPad d, int i) { return i < PP.PADS_N && d.T == PP.PK_ACTION && d.Plugin == DeckPlugin.ID && d.Action == "sat.k" + i; }
+        public static bool SatKnob(PKnob k, int i) { return k.T == PP.KT_ACTION && k.Plugin == DeckPlugin.ID && k.Action == "sat.e" + i; }
+        public Compiled Compile(bool actions = true, bool comp = false)
         {
             Compiled c = new Compiled();
             for (int p = 0; p < PP.PAGES; p++) {
@@ -732,6 +737,7 @@ namespace ArbiMouseHelper
                         break;
                     }
                     case PP.PK_ACTION: {
+                        if (comp && SatPad(d, i)) { o[0] = PP.PK_COMP; break; }
                         int s = ActOf(c, actions, d.Plugin, d.Action, where);
                         if (s < 0) o[0] = 0; else o[2] = (byte)s;
                         break;
@@ -765,6 +771,8 @@ namespace ArbiMouseHelper
                         o[4] = (byte)Clamp(k.C, 0, 127); o[5] = (byte)Clamp(k.D, 0, 127);
                     } else if (k.T == PP.KT_CWKEY) {
                         o[2] = (byte)k.A; o[3] = (byte)k.B; o[4] = (byte)k.C; o[5] = (byte)k.D;
+                    } else if (k.T == PP.KT_ACTION && comp && SatKnob(k, i)) {
+                        o[0] = PP.KT_COMP;
                     } else if (k.T == PP.KT_ACTION) {
                         int s = ActOf(c, actions, k.Plugin, k.Action, "page " + (p + 1) + " knob " + (i + 1));
                         if (s < 0) o[0] = 0; else o[2] = (byte)s;
@@ -951,7 +959,7 @@ namespace ArbiMouseHelper
         {
             lock (this) {
                 if (!Online) return -1;
-                PatchBook.Compiled c = PB.Compile(V2On);           // (no V2 on the SMK: no PLUGIN ACTION pads, knobs)
+                PatchBook.Compiled c = PB.Compile(V2On, V2Comp);   // (no V2 on the SMK: no PLUGIN ACTION pads, knobs)
                 stepApps = c.StepApps;
                 stepSpots = c.Spots;
                 int n = 0;
