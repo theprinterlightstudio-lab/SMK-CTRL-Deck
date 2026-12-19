@@ -99,7 +99,16 @@ typedef struct { uint8_t t, a, b, c, d, e, res; } am_pbend_t;
  *  d 0 snapped back (300 ms at the centre: the button up, the pointer where it started), 1 not (up at the centre)) */
 
 #define AM_PP_BSNAP_MS 300u
-#define AM_PP_BDEAD 256                                 /* (of 8192) the centre's dead zone */
+/* (of 8192) the centre's dead zone, with hysteresis: off the centre past AM_PP_BON, back at it inside AM_PP_BOFF.
+ * The wheel's rest is learnt (AM_PP_BLEARN_MS still within AM_PP_BLEARN of the centre: that is the centre on the
+ * PATCH pages), so a wheel that rests a little off the calibrated centre does not keep a drag / wheel / jog going.
+ * (Only here: the calibration (GLOBAL, CALIBRATE) and the pitch bend sent are left as they are.) */
+#define AM_PP_BON 490                                   /* (6 %) */
+#define AM_PP_BOFF 328                                  /* (4 %) */
+#define AM_PP_BDEAD AM_PP_BOFF
+#define AM_PP_BLEARN 820                                /* (10 %) */
+#define AM_PP_BLEARN_MS 1000u
+#define AM_PP_BSTILL 48                                 /* a change past this: the wheel moved (not still) */
 /* a step of a sequence (a key string, a multi-action) */
 enum { AM_SO_END, AM_SO_KEY, AM_SO_DOWN, AM_SO_UP, AM_SO_CHAR, AM_SO_DELAY, AM_SO_CC, AM_SO_NOTE, AM_SO_CLICK,
        AM_SO_MOVEX, AM_SO_MOVEY, AM_SO_WHEEL, AM_SO_APP, AM_SO_NEXT, AM_SO_BTNDN, AM_SO_BTNUP, AM_SO_SX, AM_SO_SPOT,
@@ -178,6 +187,8 @@ static struct {
         int16_t bsent;                                  /* DRAG: the bend sent last */
         uint32_t bsent_ms, bcen_ms;                     /* .. when; back at the centre since (fm1_ms | 1) */
         uint32_t bacc, b_ms;                            /* WHEEL / JOG: the rate's sum (1/65536 of a step); last poll */
+        int16_t braw, brest, bofs;                      /* the wheel as read; where it was still since brest_ms; its rest */
+        uint32_t brest_ms;
     } fx;
     char st[AM_PP_PAGES * AM_PP_SLOTS][AM_PP_TN];
     char act[AM_PP_ACTS][2][AM_V2_ID];                  /* the plugin action slots (kept with the titles) */
@@ -1326,7 +1337,17 @@ static int am_pp_bend(int32_t v)
 {
     uint32_t set;
     const am_pbend_t *b = am_pp_bslot(apt.page, &set);
-    int on = v > AM_PP_BDEAD || v < -AM_PP_BDEAD;
+    int32_t e, ae, dv = v - apt.fx.brest;
+    int on;
+    apt.fx.braw = (int16_t)v;                           /* (the rest learnt: am_pp_fpoll) */
+    if (dv > AM_PP_BSTILL || dv < -AM_PP_BSTILL) {
+        apt.fx.brest = (int16_t)v;
+        apt.fx.brest_ms = fm1_ms;
+    }
+    e = v - apt.fx.bofs;                                /* the bend from the wheel's rest */
+    e = e < -8192 ? -8192 : e > 8191 ? 8191 : e;
+    ae = e < 0 ? -e : e;
+    on = apt.fx.bon ? ae > AM_PP_BOFF : ae > AM_PP_BON;
     if (!b || am.learn)
         return 0;
     if (on && !apt.fx.bon) {
@@ -1340,7 +1361,7 @@ static int am_pp_bend(int32_t v)
     else if (apt.fx.bon)
         apt.fx.bcen_ms = fm1_ms | 1u;
     apt.fx.bon = (uint8_t)on;
-    apt.fx.b = (int16_t)v;
+    apt.fx.b = (int16_t)e;
     apt.fx.bset = (uint8_t)set;
     am.bend = (int16_t)v;                               /* (the strip's wheel bar) */
     am.wlast = 0;
@@ -1409,7 +1430,20 @@ static void am_pp_fpoll(void)
     }
     if (am.page != AM_PG_PATCH && (apt.fx.bon || apt.fx.bsent_on || apt.fx.bcen_ms))
         am_pp_bend_end();
+    /* the wheel still for AM_PP_BLEARN_MS near the centre: that is its rest (the centre from now on); off the centre
+     * because of a rest that moved: back at it */
+    if (apt.fx.brest_ms && fm1_ms - apt.fx.brest_ms >= AM_PP_BLEARN_MS && apt.fx.braw != apt.fx.bofs &&
+        apt.fx.braw > -AM_PP_BLEARN && apt.fx.braw < AM_PP_BLEARN) {
+        apt.fx.bofs = apt.fx.braw;
+        apt.fx.brest_ms = 0;
+        if (apt.fx.bon) {
+            apt.fx.bon = 0;
+            apt.fx.b = 0;
+            apt.fx.bcen_ms = fm1_ms | 1u;
+        }
+    }
     b = apt.bend[apt.fx.bset % AM_PP_FSETS].t ? &apt.bend[apt.fx.bset % AM_PP_FSETS] : 0;
+
     if (apt.fx.bcen_ms && fm1_ms - apt.fx.bcen_ms >= AM_PP_BSNAP_MS)
         apt.fx.bcen_ms = 0;
     if (b && b->t == AM_BT_DRAG && amm.linked) {        /* DRAG: the bend to the helper (it drags, it snaps back) */

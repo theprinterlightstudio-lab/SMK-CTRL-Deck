@@ -5537,6 +5537,33 @@ int main(int argc, char **argv)
 #undef LASTB
 
             ev(AM_EV_BEND, 0, 0);
+            /* the wheel resting off the centre (600 of 8192: past the 6 % dead zone): moving at first; still for 1 s:
+             * learnt as the rest, back at the centre (DRAG: 0 sent); from it 6 % to start, 4 % to stop (hysteresis) */
+            am_page_to(AM_PG_PATCH);
+            am_pp_goto(0);
+            RUNL(1100);                                 /* (the rest 0 learnt from the last move) */
+            apt.fx.bofs = 0;
+            ev(AM_EV_BEND, 0, 600);
+            CHECK(apt.fx.bon && apt.fx.b == 600);
+            RUNL(500);
+            CHECK(apt.fx.bon);
+            RUNL(700);
+            CHECK(!apt.fx.bon && apt.fx.bofs == 600 && apt.fx.b == 0);
+            ev(AM_EV_BEND, 0, 600 + 400);               /* (5 %: inside 6 %, still at the centre) */
+            CHECK(!apt.fx.bon);
+            ev(AM_EV_BEND, 0, 600 + 600);
+            CHECK(apt.fx.bon && apt.fx.b == 600);
+            ev(AM_EV_BEND, 0, 600 + 350);               /* (4.3 %: still off the centre) */
+            CHECK(apt.fx.bon);
+            ev(AM_EV_BEND, 0, 600 + 300);
+            CHECK(!apt.fx.bon);
+            ev(AM_EV_BEND, 0, 3000);                    /* (bent and held there: not learnt, past 10 %) */
+            RUNL(1500);
+            CHECK(apt.fx.bon && apt.fx.bofs == 600);
+            ev(AM_EV_BEND, 0, 0);
+            RUNL(1100);
+            CHECK(!apt.fx.bon && apt.fx.bofs == 0);
+
             am_page_to(AM_PG_PATCH);
             am_pp_goto(0);
             /* kept: the POOL record after 1 s, read back */
