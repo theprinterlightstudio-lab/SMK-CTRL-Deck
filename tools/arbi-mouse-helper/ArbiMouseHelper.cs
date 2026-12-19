@@ -6784,7 +6784,15 @@ namespace ArbiMouseHelper
                                   "BEND: DRAG: the page left (now): up and back at once");
                             rh.Handle(Proto.Msg(PP.BEND_UP, 1, 2, 0x00, 0x10, 0));   // (page 3's bend is a JOG: the SMK's)
                             Check(bp.Take() == "" && !rh.BendDragging, "BEND: not a DRAG: nothing");
+                            {   // the rate: 1 px steps just past the dead zone, rising smoothly with the bend, the speed only at the top
+                                double r0 = Helper.BendRate(500, 5), r1 = Helper.BendRate(2000, 5), r2 = Helper.BendRate(5000, 5),
+                                       r3 = Helper.BendRate(8192, 5), s16 = Helper.BendRate(500, 16);
+                                Check(r0 < 0.25 && r0 >= 0.2 && r1 > r0 && r2 > r1 && r3 > r2 && Math.Abs(r3 - 5 / 8.0 * 11.5) < 0.01 && s16 < 0.3,
+                                      "BEND: DRAG speed: 0.2 px a tick past the dead zone (1 px steps), up to speed / 8 x 11.5 (" +
+                                      r0.ToString("0.00") + " " + r1.ToString("0.00") + " " + r2.ToString("0.00") + " " + r3.ToString("0.00") + ")");
+                            }
                             // DRAG left / right, not snapped back: bent up: right; at the centre: up at once, the pointer left there
+
                             fr.Bend[PP.ALL].Axis = 1; fr.Bend[PP.ALL].NoSnap = true; fr.Bend[PP.ALL].Btn = 1;
                             bp.X = 500; bp.Y = 400;
                             rh.Handle(Proto.Msg(PP.BEND_UP, 1, PP.ALL, 0x00, 0x20, 0));

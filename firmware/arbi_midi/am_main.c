@@ -17,6 +17,7 @@ void fm1_timer5_irq(void)
     uint32_t t0 = fm1_ticks();
     fm1_timer5_ack();
     fm1_input_tick();
+    am_enc_irq();                                       /* (a new frame: the knobs, am_enc.c) */
     {   /* milliseconds from the 24 MHz TIMER4 */
         static uint32_t last, acc;
         acc += t0 - last;
@@ -158,7 +159,7 @@ static void am_inputs(void)
             am_ev(AM_EV_BTN, i, 0);
     }
     for (i = 0; i < 8u; i++) {
-        int32_t s = fm1_enc_take(i);
+        int32_t s = am_enc_take(i);
         if (s)
             am_ev(AM_EV_ENC, i, s);
     }
@@ -313,7 +314,9 @@ static void am_main(void)
     if (flash_ok)
         am_pp_load();                                   /* the PATCH pages (stage 2p), else nothing set */
     am_pers_init();
+    am_enc_init();
     usb_start();
+
     fm1_timer5_start(isr_timer5, 4);
     fm1_guard_lock_top();
     fm1_irq_enable_all();

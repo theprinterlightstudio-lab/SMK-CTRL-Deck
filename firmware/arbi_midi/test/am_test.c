@@ -159,6 +159,67 @@ static int am_fl_prog(uint32_t off, const void *src, uint32_t n)
 #include "am_patch.c"
 #include "am_ableton.c"
 #include "am_ui.c"
+#define AM_HOST_TEST
+#ifndef FM1_NENC
+#define FM1_NENC 8
+#endif
+static uint32_t fm1__lock(void) { return 0; }
+static void fm1__unlock(uint32_t v) { (void)v; }
+#include "am_enc.c"
+/* the knob decoder: a knob turned n detents (dir +1 clockwise), detent_us apart, each quarter uneven (+-30 %),
+ * read every 1.6 ms frame from a random phase; hal 1: the HAL's decoder (hal/smk_input.h smk__encoders, copied
+ * here as the reference: 2 frames to hold, 4 good transitions) instead of am_enc.c's. Returns the detents read. */
+static uint32_t enc_rng = 12345u;
+static uint32_t enc_rand(void) { enc_rng = enc_rng * 1103515245u + 12345u; return enc_rng >> 8; }
+static int32_t enc_sim(int hal, int32_t dir, uint32_t n, uint32_t detent_us, int bounce)
+{
+    static const uint8_t CW[4] = {0, 2, 3, 1};          /* clockwise: B leads (the HAL's +) */
+    uint32_t t[4 * 64 + 1], i, k = 0, f, tend, last = 0xFF, hist = 0;
+    int32_t cnt = 0, steps = 0, s0;
+    uint64_t acc = 30000;
+    for (i = 0; i < 4u * n; i++) {
+        acc += detent_us / 4u * (70u + enc_rand() % 61u) / 100u;
+        t[i] = (uint32_t)acc;
+    }
+    tend = (uint32_t)acc + 60000u;
+    am_enc_init();
+    s0 = am_enc_take(2);
+    for (f = enc_rand() % 1600u; f < tend; f += 1600u) {
+        uint32_t q, cur;
+        while (k < 4u * n && t[k] <= f)
+            k++;
+        q = dir > 0 ? k & 3u : (4u - (k & 3u)) & 3u;
+        if (bounce && (k & 3u) && enc_rand() % 100u < 5u)
+            q = (q + (dir > 0 ? 3u : 1u)) & 3u;         /* (contact bounce: back a state for a frame) */
+        cur = CW[q];
+        if (!hal) {
+            am_enc_feed(2, cur);
+            continue;
+        }
+        if (last == 0xFFu) {                            /* (smk__encoders, as it is) */
+            last = cur;
+            hist = cur * 0x15u;
+            continue;
+        }
+        if (cur != last) {
+            last = cur;
+            continue;
+        }
+        if (cur == (hist & 3u))
+            continue;
+        hist = ((hist << 2) | cur) & 0x3Fu;
+        if (hist == 0x07u || hist == 0x1Eu || hist == 0x21u || hist == 0x38u)
+            cnt--;
+        else if (hist == 0x0Bu || hist == 0x12u || hist == 0x2Du || hist == 0x34u)
+            cnt++;
+        if (cnt >= 4 || cnt <= -4) {
+            steps += cnt / 4;
+            cnt -= cnt / 4 * 4;
+        }
+    }
+    return hal ? steps : am_enc_take(2) + s0;
+}
+
 /* the Deck's side of SMK SCREEN, as TIMER5 + the PC would: the report ring's SCREEN_UP pieces taken, put back
  * together, the RECTs decoded (FM Buddy's Big Screen v2) into scr_fb; the other reports dropped */
 static uint16_t scr_fb[240 * 240];
@@ -345,7 +406,34 @@ int main(int argc, char **argv)
     ux.style = ST_BANNER;
     palette_set(0);
 
+    /* ===== 0. the knob decoder (am_enc.c): every detent read, slow to very fast (the HAL's lost them past ~75 a
+     * second: a fast turn read as few detents, so fast mouse moves went slow) ===== */
+    {
+        static const uint32_t US[] = {100000, 40000, 20000, 15000, 12000, 10000, 8000, 6000, 5000};
+        int32_t lost_hal = 0;
+        uint32_t i;
+        for (i = 0; i < sizeof US / sizeof US[0]; i++) {
+            int32_t cw = enc_sim(0, 1, 40, US[i], 0), ccw = enc_sim(0, -1, 40, US[i], 0), b = enc_sim(0, 1, 40, US[i], 1);
+            int32_t hal = enc_sim(1, 1, 40, US[i], 0);
+            printf("knob decoder: %3u ms a detent: %d / %d / bounce %d of 40 (HAL: %d)\n", US[i] / 1000u, cw, ccw, b,
+                   hal < 0 ? -hal : hal);
+            CHECK(cw >= (US[i] < 6000u ? 39 : 40) && cw <= 40 && ccw <= -39 && ccw >= -40 && b >= 36 && b <= 40);   /* (5 ms, quarters +-30 %: one may go) */
+            if (US[i] <= 10000u)
+                lost_hal += 40 - (hal < 0 ? -hal : hal);
+        }
+        CHECK(lost_hal > 100);                          /* (the HAL's: most lost at 10 ms and faster) */
+        am_enc_init();                                  /* bounce at rest, a state skipped */
+        am_enc_feed(2, 0);
+        am_enc_feed(2, 2); am_enc_feed(2, 0); am_enc_feed(2, 2); am_enc_feed(2, 0);
+        CHECK(am_enc_take(2) == 0);
+        am_enc_feed(2, 2); am_enc_feed(2, 1); am_enc_feed(2, 0);   /* (0 2 [3] 1 0: 3 skipped) */
+        CHECK(am_enc_take(2) == 1);
+        am_enc_feed(2, 1); am_enc_feed(2, 2); am_enc_feed(2, 0);   /* (anticlockwise, 3 skipped) */
+        CHECK(am_enc_take(2) == -1);
+    }
+
     /* ===== 1. blank flash: the defaults ===== */
+
     boot();
     CHECK(am_st.slot == -1 && am.kbank == 0 && am.fbank == 0 && am.prog == 0 && am.page == AM_PG_KNOBS);
     CHECK(am.kcc[0][0] == 20 && am.kcc[0][7] == 27 && am.kcc[1][0] == 28 && am.kcc[2][0] == 36 && am.kcc[3][7] == 51);
@@ -1174,8 +1262,12 @@ int main(int argc, char **argv)
             fm1_ms += DT[i]; ev(AM_EV_ENC, 2, 1);
             CHECK(amm.band[2] == i && (int8_t)HQ(HQN() - 1u)[2] == PX[i] && HQN() == h + 1u + (i == 0));
         }
+        fm1_ms &= ~1u; ev(AM_EV_ENC, 2, 1);             /* two reads in one (even) ms: the fastest, not very slow */
+        ev(AM_EV_ENC, 2, 1);
+        CHECK(amm.band[2] == 4 && (int8_t)HQ(HQN() - 1u)[2] == 16);
         frame();
         dump("mouse_page");                             /* (LEFT down: K1 K2 framed) */
+
         fm1_ms += 10; ev(AM_EV_ENC, 2, -1);             /* the other way: very slow again */
         CHECK(amm.band[2] == 0 && (int8_t)HQ(HQN() - 1u)[2] == -1);
         amm.curve = AM_MC_FINE;
@@ -4983,8 +5075,15 @@ int main(int argc, char **argv)
         CHECK(nsent == 6 && CBL(0) == AM_CBL_MIDI && CBL(1) == AM_CBL_KEYS && PD1(0) == 30 && PD2(0) == 1 && PD2(5) == 3 &&
               apt.kv[0][0] == 3);
         am_hq_r = am_hq_w;
-        turn(1, 2, 100);
-        CHECK(HQN() == 2 && HQ(0)[0] == 1 && (int8_t)HQ(0)[2] == 4 && HQ(0)[3] == 0 && (int8_t)HQ(1)[2] == 4);
+        amm.curve = AM_MC_NORMAL;
+        turn(1, 2, 200);                                /* (slow: 1 px a detent; fast: NORMAL's 16 x speed 4 / 8) */
+        CHECK(HQN() == 2 && HQ(0)[0] == 1 && (int8_t)HQ(0)[2] == 1 && HQ(0)[3] == 0 && (int8_t)HQ(1)[2] == 1);
+        am_hq_r = am_hq_w;
+        turn(1, 2, 10);
+        CHECK(HQN() == 2 && (int8_t)HQ(0)[2] == 8 && (int8_t)HQ(1)[2] == 8);
+        am_hq_r = am_hq_w;
+        turn(1, -1, 10);                                /* (the other way: slow again) */
+        CHECK(HQN() == 1 && (int8_t)HQ(0)[2] == -1);
         nsent = 0;
         turn(2, -2, 100);
         CHECK(nsent == 2 && PD1(0) == 41 && PD2(0) == 1);
@@ -5338,7 +5437,7 @@ int main(int argc, char **argv)
             am_hq_r = am_hq_w;
             ev(AM_EV_PAD, 10, 100);
             ev(AM_EV_PAD, 10, 0);
-            run_ms(1000);
+            for (uint32_t t_ = 0; t_ < 1000u; t_ += 5) { fm1_ms += 5; amm.link_ms = fm1_ms; am_pers_poll(); }   /* (slow) */
             CHECK(!apt.run[0].on && strcmp(am.msg, "NO WINDOW ANSWER") == 0 && !apt.abtn);
             /* a CLICK pad tied to a window: its sequence (SPOT, BTNDN); let go: up, the run stopped */
             {
@@ -5364,27 +5463,32 @@ int main(int argc, char **argv)
             apt.pg[0].knob[6] = cd;
             amm.linked = 1;
             am_hq_r = am_hq_w;
-            turn(5, 2, 10);                             /* K6 MOUSE DRAG L R, speed 4: down, +4, +4 */
-            CHECK(HQN() == 3 && HQ(0)[0] == 1 && HQ(0)[1] == 1 && HQ(0)[2] == 0 && HQ(1)[1] == 1 && (int8_t)HQ(1)[2] == 4 &&
-                  (int8_t)HQ(2)[2] == 4 && apt.kd.on);
+            for (uint32_t t_ = 0; t_ < 1000u; t_ += 5) { fm1_ms += 5; amm.link_ms = fm1_ms; am_pers_poll(); }   /* (slow) */
+            amm.curve = AM_MC_NORMAL;
+            turn(5, 2, 10);
+                             /* K6 MOUSE DRAG L R, speed 4: down, +1 (slow), +8 (fast) */
+            CHECK(HQN() == 3 && HQ(0)[0] == 1 && HQ(0)[1] == 1 && HQ(0)[2] == 0 && HQ(1)[1] == 1 && (int8_t)HQ(1)[2] == 1 &&
+                  (int8_t)HQ(2)[2] == 8 && apt.kd.on);
             run_ms(rel + 10u);
             CHECK(HQN() == 4 && HQ(3)[0] == 1 && HQ(3)[1] == 0 && !apt.kd.on);
 #define ABS(i, b, x, y) (HQ(i)[0] == 4 && HQ(i)[1] == (b) && (HQ(i)[2] | HQ(i)[3] << 8) == (x) && (HQ(i)[4] | HQ(i)[5] << 8) == (y))
             am_hq_r = am_hq_w;
             am_vq_r = am_vq_w;
             turn(6, 1, 10);                             /* K7 CLICK DRAG UP DN, speed 2: its spot asked */
+
             CHECK(VQN() == 1 && VQ(0)[0] == AM_VH_PP_SPOT_UP && VQ(0)[2] == 3 && VQ(0)[3] == 0x86 && HQN() == 0 && apt.kd.wait);
             turn(6, 1, 10);                             /* (one more while waiting: kept) */
             am_pp_vh_in(at);
-            CHECK(ABS(0, 0, 1000, 2000) && ABS(1, 1, 1000, 2000) && ABS(2, 1, 1000, 2000 - 68) && !apt.kd.wait);
-            run_ms(rel + 10u);
-            CHECK(HQN() == 4 && ABS(3, 0, 1000, 2000 - 68) && !apt.kd.on);
+            CHECK(ABS(0, 0, 1000, 2000) && ABS(1, 1, 1000, 2000) && ABS(2, 1, 1000, 2000 - 34) && !apt.kd.wait);
+            run_ms(rel + 10u);                          /* (2 detents, slow: 1 px each, 17 a px) */
+            CHECK(HQN() == 4 && ABS(3, 0, 1000, 2000 - 34) && !apt.kd.on);
             apt.pg[0].knob[6].t = AM_KT_CSNAP;          /* CLICK DRAG SNAP: then back on the spot */
             am_hq_r = am_hq_w;
             turn(6, -1, 10);
             am_pp_vh_in(at);
             run_ms(rel + 10u);
-            CHECK(HQN() == 5 && ABS(2, 1, 1000, 2000 + 34) && ABS(3, 0, 1000, 2000 + 34) && ABS(4, 0, 1000, 2000));
+            CHECK(HQN() == 5 && ABS(2, 1, 1000, 2000 + 17) && ABS(3, 0, 1000, 2000 + 17) && ABS(4, 0, 1000, 2000));
+
             /* SEQ REC held + K7: saved (once a hold); a CLICK DRAG with no spot: NOT SET */
             am_vq_r = am_vq_w;
             ev(AM_EV_BTN, AM_B_SEQ_REC, 1);
@@ -5461,7 +5565,8 @@ int main(int argc, char **argv)
             ev(AM_EV_FADER, 2, 64);
             CHECK(nsent == 3 && PST(2) == 0xB0 && PD1(2) == 7 && PD2(2) == 64 && apt.fx.v[AM_PP_ALL][2] == 64);
             redraw();
-            dump("patch_faders_strip");
+            dump("patch_take_fader");                   /* (Mouse Mode's takeover screen: F3, ALL PAGES) */
+            CHECK(apt.fx.tk == 1 && apt.fx.last == 2);
             /* F2 MASTER: the level to the helper (FMOVE_UP set fader value), AM_VOL_SET_MS apart */
             am_vq_r = am_vq_w;
             fm1_ms += 100;
@@ -5480,6 +5585,9 @@ int main(int argc, char **argv)
             ev(AM_EV_FADER, 1, 80);
             RUNL(30);
             CHECK(VQN() == 0 || VQ(0)[0] != AM_VH_PP_FMOVE_UP);
+            redraw();
+            dump("patch_take_pickup");                  /* (not taken over: the mark at 30, the cap at 80) */
+            CHECK(apt.fx.tk == 1 && apt.fx.last == 1);
             ev(AM_EV_FADER, 1, 31);
             ev(AM_EV_FADER, 1, 28);                     /* (crossed 30: taken over) */
             RUNL(30);
@@ -5524,9 +5632,15 @@ int main(int argc, char **argv)
             ev(AM_EV_BEND, 0, 4000);
             RUNL(20);
             CHECK(LASTB(2) == AM_PP_ALL && (int16_t)(LASTB(3) | LASTB(4) << 8) == 4000 && apt.fx.bsent_on);
+            redraw();
+            dump("patch_take_bend");                    /* (DRAG SNAP, +48 %, from the centre) */
+            CHECK(apt.fx.tk == 2);
             am_vq_r = am_vq_w;
             ev(AM_EV_BEND, 0, 0);
             RUNL(20);
+            redraw();
+            dump("patch_take_snap");                    /* (back at the centre: SNAPPING BACK) */
+            CHECK(apt.fx.tk == 2 && apt.fx.bcen_ms);
             CHECK(LASTB(3) == 0 && LASTB(4) == 0 && LASTB(5) == 0 && !apt.fx.bsent_on);
             ev(AM_EV_BEND, 0, -3000);
             RUNL(20);
@@ -5537,7 +5651,7 @@ int main(int argc, char **argv)
 #undef LASTB
 
             ev(AM_EV_BEND, 0, 0);
-            /* the wheel resting off the centre (600 of 8192: past the 6 % dead zone): moving at first; still for 1 s:
+            /* the wheel resting off the centre (600 of 8192: past the 6 % dead zone): moving at first; still for 1/4 s:
              * learnt as the rest, back at the centre (DRAG: 0 sent); from it 6 % to start, 4 % to stop (hysteresis) */
             am_page_to(AM_PG_PATCH);
             am_pp_goto(0);
@@ -5545,9 +5659,9 @@ int main(int argc, char **argv)
             apt.fx.bofs = 0;
             ev(AM_EV_BEND, 0, 600);
             CHECK(apt.fx.bon && apt.fx.b == 600);
-            RUNL(500);
+            RUNL(150);
             CHECK(apt.fx.bon);
-            RUNL(700);
+            RUNL(200);
             CHECK(!apt.fx.bon && apt.fx.bofs == 600 && apt.fx.b == 0);
             ev(AM_EV_BEND, 0, 600 + 400);               /* (5 %: inside 6 %, still at the centre) */
             CHECK(!apt.fx.bon);
@@ -5561,8 +5675,25 @@ int main(int argc, char **argv)
             RUNL(1500);
             CHECK(apt.fx.bon && apt.fx.bofs == 600);
             ev(AM_EV_BEND, 0, 0);
-            RUNL(1100);
+            RUNL(300);
             CHECK(!apt.fx.bon && apt.fx.bofs == 0);
+            RUNL(1400);                                 /* (the takeover screen gone: the page again) */
+            CHECK(!apt.fx.tk);
+            /* the pedal with an action on this page: its takeover, DOWN while held, UP for 1 s */
+            am_pp_ped(apt.page)->t = AM_PK_CC;
+            ev(AM_EV_PEDAL, 0, 1);
+            CHECK(apt.fx.tk == 3 && apt.fx.ped_on && !apt.fx.tk_ms);
+            redraw();
+            dump("patch_take_pedal");
+            RUNL(1500);
+            CHECK(apt.fx.tk == 3);
+            ev(AM_EV_PEDAL, 0, 0);
+            CHECK(apt.fx.tk == 3 && !apt.fx.ped_on);
+            RUNL(1100);
+            CHECK(!apt.fx.tk);
+            am_pp_ped(apt.page)->t = 0;
+
+
 
             am_page_to(AM_PG_PATCH);
             am_pp_goto(0);
@@ -7281,7 +7412,9 @@ int main(int argc, char **argv)
         }
         {                                               /* BT: lit on the beat while Live plays, Live's word 10x a
                                                          * second and up to 15 ms late */
-            uint32_t ms, t0 = fm1_ms, edges = 0, bad = 0, was = 0;
+            uint32_t ms, t0, edges = 0, bad = 0, was = 0;
+            fm1_ms = (fm1_ms + 999u) / 1000u * 1000u;   /* (a round start: the count does not hang on the time so far) */
+            t0 = fm1_ms;
             ABL_IN(106, 1200 >> 7); ABL_IN(107, 1200 & 127); ABL_IN(74, 127);     /* 120 BPM: 500 ms */
             for (ms = 0; ms < 5000u; ms += 5) {
                 if (ms % 100u == 0)

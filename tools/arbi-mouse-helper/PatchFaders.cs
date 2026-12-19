@@ -294,8 +294,8 @@ namespace ArbiMouseHelper
                     if (bendCen != 0 && Environment.TickCount - bendCen >= 300) BendStop();
                     return;
                 }
-                double x = Math.Max(0.0, Math.Min(1.0, (Math.Abs(bendV) - 256) / (8192.0 - 256)));
-                bendAcc += bendCfg.Speed / 8.0 * (0.5 + 11.5 * x * x);
+                bendAcc += BendRate(bendV, bendCfg.Speed);
+
                 int d = (int)bendAcc;
                 bendAcc -= d;
                 if (d > 0) {
@@ -319,6 +319,14 @@ namespace ArbiMouseHelper
             }
         }
         public bool BendDragging { get { return bendDown; } }
+        // px a 10 ms tick: just past the SMK's dead zone (4 %: 328 of 8192) 0.2 (1 px steps, 20 px a second, whatever the
+        // speed), smoothly (x squared) up to speed / 8 x 11.5 at full bend (speed 8: 1150 px a second)
+        public static double BendRate(int v, int speed)
+        {
+            double x = Math.Max(0.0, Math.Min(1.0, (Math.Abs(v) - 328) / (8192.0 - 328))), top = Math.Max(0.2, speed / 8.0 * 11.5);
+            return 0.2 + (top - 0.2) * x * x;
+        }
+
         public void BendCentreForTests() { lock (bendLock) bendCen = Environment.TickCount - 400; }
     }
 }

@@ -2556,86 +2556,206 @@ static void am_big_text(int32_t x0, int32_t w, int32_t y, int32_t h, const char 
     cv_text_on(x0 + (w - iw * (int32_t)m) / 2 - b[0] * (int32_t)m, y - cy * (int32_t)m, f, s, fg, bg);
     cv_mag = 1;
 }
+/* the takeover screen: Mouse Mode's volume faders, a PATCH page's faders, its pitch bend, its pedal. The whole screen: a
+ * header, a name, a big value, a bar (a level with the mark to reach and the fader's cap; or from the centre; or the
+ * pedal's box), a hint. Drawn again only when what it shows changed (no flicker) */
 typedef struct {
-    uint8_t w, lv, cap, pick, linked, none, dir;
-} am_vshow_t;
-static am_vshow_t am_vshown;
-static uint8_t am_vshown_ok;
-static void am_vol_view(am_vshow_t *s)
+    char head[24], name[20], val[14], hint[32];
+    uint16_t vcol, fcol, ccol, hcol;
+    int16_t fill, mark, cap;                            /* pixels: the fill's width (from the centre: signed), the mark's
+                                                         * and the cap's x (-1 none) */
+    uint8_t bar, down;                                  /* 0 a level, 1 from the centre, 2 the pedal (down) */
+} am_take_t;
+static am_take_t am_tshown;
+static uint8_t am_tshown_ok;
+#define AM_TK_X0 20
+#define AM_TK_BW 200
+static void am_vol_view(am_take_t *s)
 {
-    uint32_t w = amm.vshow == 2u ? 1u : 0u, f = w ? 2u : 3u;
+    uint32_t w = amm.vshow == 2u ? 1u : 0u, f = w ? 2u : 3u, lv = amm.vol[w], cap = am.fphys[f];
+    uint32_t pick = (amm.vpick >> w) & 1u, ok = amm.linked && !amm.vnone[w];
     memset(s, 0, sizeof *s);
-    s->w = (uint8_t)w;
-    s->lv = amm.vol[w];
-    s->cap = am.fphys[f];
-    s->pick = (uint8_t)((amm.vpick >> w) & 1u);
-    s->linked = amm.linked;
-    s->none = amm.vnone[w];
-    s->dir = (uint8_t)(amm.ccn > 0 || (amm.cckey && amm.ccn >= 0) ? 1u : 2u);
+    str_cpy(s->head, "MOUSE MODE", sizeof s->head);
+    str_cpy(s->name, w ? "INPUT VOL" : "SYSTEM VOL", sizeof s->name);
+    if (!amm.linked) {
+        str_cpy(s->val, w ? "--" : amm.ccn > 0 || (amm.cckey && amm.ccn >= 0) ? "VOL +" : "VOL -", sizeof s->val);
+        str_cpy(s->hint, w ? "INPUT VOL (NO HELPER)" : "VOL (NO HELPER): VOLUME KEYS", sizeof s->hint);
+    } else if (amm.vnone[w]) {
+        str_cpy(s->val, "--", sizeof s->val);
+        str_cpy(s->hint, w ? "NO INPUT DEVICE" : "NO OUTPUT DEVICE", sizeof s->hint);
+    } else {
+        if (lv <= 100u) {
+            fmt_int(s->val, (int32_t)lv);
+            str_cpy(s->val + str_len(s->val), "%", sizeof s->val - str_len(s->val));
+        } else {
+            str_cpy(s->val, "--", sizeof s->val);
+        }
+        str_cpy(s->hint, pick ? (w ? "FADER 3: WINDOWS INPUT" : "FADER 4: WINDOWS OUTPUT") : "MOVE THE FADER TO THE MARK",
+                sizeof s->hint);
+    }
+    s->vcol = ok ? (pick ? RGB(250, 250, 250) : RGB(170, 170, 170)) : T_MID;
+    s->fill = amm.linked && lv <= 100u && lv * AM_TK_BW / 100u >= 12u ? (int16_t)(lv * AM_TK_BW / 100u) : -1;
+    s->fcol = pick ? BK_COL[w ? 2 : 3] : RGB(110, 110, 110);
+    s->mark = amm.linked && !pick && lv <= 100u ? (int16_t)(AM_TK_X0 + (int32_t)lv * (AM_TK_BW - 3) / 100) : -1;
+    s->cap = cap != 0xFFu ? (int16_t)(AM_TK_X0 + (int32_t)cap * (AM_TK_BW - 10) / 127) : -1;
+    s->ccol = pick || !amm.linked ? RGB(235, 235, 235) : RGB(110, 110, 110);
+    s->hcol = pick && amm.linked ? T_MID : UX_NAME;
 }
-static const am_vshow_t *am_vp;
-static void am_vol_paint(void)
+static void am_take_head(am_take_t *s, const char *what)  /* "PATCH 3  F2" */
 {
-    const am_vshow_t *s = am_vp;
-    const int32_t x0 = 20, bw = 200, y = 150, bh = 26;
-    char n[12];
-    const char *t, *u;
-    uint16_t lvc = s->pick ? RGB(250, 250, 250) : RGB(170, 170, 170);
+    str_cpy(s->head, "PATCH ", sizeof s->head);
+    fmt_int(s->head + str_len(s->head), (int32_t)apt.page + 1);
+    str_cpy(s->head + str_len(s->head), "  ", sizeof s->head - str_len(s->head));
+    str_cpy(s->head + str_len(s->head), what, sizeof s->head - str_len(s->head));
+}
+/* a PATCH page's fader: its name, its value (a level in %, a CC's value, an action's 0..127), soft takeover as Mouse
+ * Mode's (the mark to reach, the cap where the fader stands) */
+static void am_pp_take_fader(am_take_t *s)
+{
+    uint32_t f = apt.fx.last & 3u, set = 0, v, ph = am.fphys[f], pick = (apt.fx.pick >> f) & 1u, vol;
+    const am_pfader_t *q = am_pp_fslot(apt.page, f, &set);
+    char fn[4] = {'F', (char)('1' + f), 0, 0};
+    memset(s, 0, sizeof *s);
+    am_take_head(s, fn);
+    if (!q)
+        return;
+    am_pp_fname(set, f, s->name, sizeof s->name);
+    v = apt.fx.v[set][f];
+    vol = q->t == AM_FT_VOL;
+    if (vol && (!amm.linked || v == 0xFFu)) {
+        str_cpy(s->val, "--", sizeof s->val);
+    } else if (vol) {
+        fmt_int(s->val, (int32_t)((v * 100u + 63u) / 127u));
+        str_cpy(s->val + str_len(s->val), "%", sizeof s->val - str_len(s->val));
+    } else {
+        uint32_t x = v != 0xFFu ? v : ph != 0xFFu ? ph : 0u;
+        fmt_int(s->val, (int32_t)(q->t == AM_FT_CC ? am_pp_fcc(q, x) : x));
+    }
+    if (vol && !amm.linked)
+        str_cpy(s->hint, "NO HELPER: NOTHING SET", sizeof s->hint);
+    else if (vol && v == 0xFFu)
+        str_cpy(s->hint, "NO LEVEL FROM WINDOWS", sizeof s->hint);
+    else if (!pick)
+        str_cpy(s->hint, "MOVE THE FADER TO THE MARK", sizeof s->hint);
+    else {
+        str_cpy(s->hint, "FADER ", sizeof s->hint);
+        fmt_int(s->hint + str_len(s->hint), (int32_t)f + 1);
+        str_cpy(s->hint + str_len(s->hint), set == AM_PP_ALL ? ": ALL PAGES" : ": THIS PAGE", sizeof s->hint - str_len(s->hint));
+    }
+    s->vcol = vol && (!amm.linked || v == 0xFFu) ? T_MID : pick ? RGB(250, 250, 250) : RGB(170, 170, 170);
+    s->fill = v != 0xFFu && v * AM_TK_BW / 127u >= 12u ? (int16_t)(v * AM_TK_BW / 127u) : -1;
+    s->fcol = pick ? BK_COL[f] : RGB(110, 110, 110);
+    s->mark = !pick && v != 0xFFu ? (int16_t)(AM_TK_X0 + (int32_t)v * (AM_TK_BW - 3) / 127) : -1;
+    s->cap = ph != 0xFFu ? (int16_t)(AM_TK_X0 + (int32_t)ph * (AM_TK_BW - 10) / 127) : -1;
+    s->ccol = pick ? RGB(235, 235, 235) : RGB(110, 110, 110);
+    s->hcol = pick ? T_MID : UX_NAME;
+}
+/* the pitch bend: what it does (DRAG SNAP, DRAG, MOVE, WHEEL, JOG), how far it is bent, from the centre */
+static void am_pp_take_bend(am_take_t *s)
+{
+    static const char *const BTN[5] = {"NO BUTTON", "LEFT BUTTON", "RIGHT BUTTON", "", "MIDDLE BUTTON"};
+    uint32_t set;
+    const am_pbend_t *b = am_pp_bslot(apt.page, &set);
+    int32_t e = apt.fx.bon ? apt.fx.b : 0, pc = e * 100 / 8192;
+    memset(s, 0, sizeof *s);
+    am_take_head(s, set == AM_PP_ALL ? "BEND ALL PAGES" : "BEND");
+    s->bar = 1;
+    if (!b)
+        return;
+    str_cpy(s->name, b->t == AM_BT_DRAG ? (!b->b ? "MOVE" : b->d ? "DRAG" : "DRAG SNAP") : b->t == AM_BT_WHEEL ? "WHEEL"
+                     : b->t == AM_BT_JOG ? "JOG" : "PITCH", sizeof s->name);
+    if (pc > 0)
+        str_cpy(s->val, "+", sizeof s->val);
+    fmt_int(s->val + str_len(s->val), pc);
+    str_cpy(s->val + str_len(s->val), "%", sizeof s->val - str_len(s->val));
+    if (b->t == AM_BT_DRAG && !amm.linked)
+        str_cpy(s->hint, "NO HELPER", sizeof s->hint);
+    else if (!apt.fx.bon && apt.fx.bcen_ms && b->t == AM_BT_DRAG && !b->d)
+        str_cpy(s->hint, "SNAPPING BACK", sizeof s->hint);
+    else if (b->t == AM_BT_DRAG) {
+        str_cpy(s->hint, b->c ? "LEFT / RIGHT  " : "UP / DOWN  ", sizeof s->hint);
+        str_cpy(s->hint + str_len(s->hint), BTN[b->b <= 4u ? b->b : 0], sizeof s->hint - str_len(s->hint));
+    } else {
+        str_cpy(s->hint, b->t == AM_BT_WHEEL ? (b->a ? "SCROLLS LEFT / RIGHT" : "SCROLLS UP / DOWN") : "SHORTCUT UP / DOWN",
+                sizeof s->hint);
+    }
+    s->vcol = e ? RGB(250, 250, 250) : RGB(170, 170, 170);
+    s->fill = (int16_t)(e * (AM_TK_BW / 2 - 4) / 8192);
+    s->fcol = BK_COL[3];
+    s->hcol = s->hint[0] == 'S' && s->hint[1] == 'N' ? UX_NAME : T_MID;
+}
+/* the sustain pedal: what it does, DOWN while held, UP after */
+static void am_pp_take_pedal(am_take_t *s)
+{
+    memset(s, 0, sizeof *s);
+    am_take_head(s, "PEDAL");
+    am_pp_pad_does(am_pp_ped(apt.ped_pg), s->name, sizeof s->name);
+    str_cpy(s->val, apt.fx.ped_on ? "DOWN" : "UP", sizeof s->val);
+    str_cpy(s->hint, "SUSTAIN PEDAL", sizeof s->hint);
+    s->vcol = apt.fx.ped_on ? RGB(250, 250, 250) : RGB(170, 170, 170);
+    s->bar = 2;
+    s->down = apt.fx.ped_on;
+    s->fcol = UX_NAME;
+    s->hcol = T_MID;
+}
+static const am_take_t *am_tp;
+static void am_take_paint(void)
+{
+    const am_take_t *s = am_tp;
+    const int32_t x0 = AM_TK_X0, bw = AM_TK_BW, y = 150, bh = 26, mid = x0 + bw / 2;
     cv_rect(0, 0, 240, AM_HEAD_H - 1, UX_HEAD);         /* the header band, its rule */
     cv_rect(0, AM_HEAD_H - 1, 240, 1, UX_BANDLN);
-    cv_text_in(0, CAP_IN(S, AM_HEAD_H - 1), 240, &AF_S, "MOUSE MODE", T_MID, UX_HEAD);
-    am_big_text(8, 224, 34, 24, s->w ? "INPUT VOL" : "SYSTEM VOL", 2, UX_NAME, T_BG);
-    if (!s->linked) {
-        t = s->w ? "--" : s->dir == 1u ? "VOL +" : "VOL -";
-        u = s->w ? "INPUT VOL (NO HELPER)" : "VOL (NO HELPER): VOLUME KEYS";
-    } else if (s->none) {
-        t = "--";
-        u = s->w ? "NO INPUT DEVICE" : "NO OUTPUT DEVICE";
+    cv_text_in(0, CAP_IN(S, AM_HEAD_H - 1), 240, &AF_S, s->head, T_MID, UX_HEAD);
+    am_big_text(8, 224, 34, 24, s->name, 2, UX_NAME, T_BG);
+    am_big_text(8, 224, 72, 60, s->val, 3, s->vcol, T_BG);
+    if (s->bar == 2u) {                                 /* the pedal: pressed down, its base */
+        cv_rrect(70, s->down ? 156 : 142, 100, 30, 8, s->down ? s->fcol : RGB(70, 70, 70), T_BG);
+        cv_rect(56, 190, 128, 3, RGB(60, 60, 60));
     } else {
-        if (s->lv <= 100u) {
-            fmt_int(n, s->lv);
-            str_cpy(n + str_len(n), "%", sizeof n - str_len(n));
+        cv_rrect(x0, y, bw, bh, 6, RGB(40, 40, 40), T_BG);   /* the track */
+        if (s->bar == 1u) {                             /* from the centre */
+            if (s->fill > 0)
+                cv_rect(mid, y + 4, s->fill, bh - 8, s->fcol);
+            else if (s->fill < 0)
+                cv_rect(mid + s->fill, y + 4, -s->fill, bh - 8, s->fcol);
+            cv_rect(mid - 1, y - 6, 3, bh + 12, RGB(250, 250, 250));
         } else {
-            str_cpy(n, "--", sizeof n);
+            if (s->fill >= 0)                           /* the level */
+                cv_rrect(x0, y, s->fill, bh, 6, s->fcol, RGB(40, 40, 40));
+            if (s->mark >= 0) {                         /* soft takeover: the level to reach */
+                cv_rect(s->mark, y - 9, 3, 7, UX_NAME);
+                cv_rect(s->mark, y + bh + 2, 3, 7, UX_NAME);
+            }
+            if (s->cap >= 0) {                          /* the cap: where the fader stands */
+                cv_rect(s->cap, y - 4, 10, bh + 8, s->ccol);
+                cv_rect(s->cap + 4, y - 4, 1, bh + 8, RGB(30, 30, 30));
+            }
         }
-        t = n;
-        u = s->pick ? (s->w ? "FADER 3: WINDOWS INPUT" : "FADER 4: WINDOWS OUTPUT") : "MOVE THE FADER TO THE MARK";
     }
-    am_big_text(8, 224, 72, 60, t, 3, s->linked && !s->none ? lvc : T_MID, T_BG);
-    cv_rrect(x0, y, bw, bh, 6, RGB(40, 40, 40), T_BG);  /* the track, the level */
-    if (s->linked && s->lv <= 100u && s->lv * (uint32_t)bw / 100u >= 12u)
-        cv_rrect(x0, y, (int32_t)s->lv * bw / 100, bh, 6, s->pick ? BK_COL[s->w ? 2 : 3] : RGB(110, 110, 110),
-                 RGB(40, 40, 40));
-    if (s->linked && !s->pick && s->lv <= 100u) {       /* soft takeover: the level to reach */
-        int32_t mx = x0 + (int32_t)s->lv * (bw - 3) / 100;
-        cv_rect(mx, y - 9, 3, 7, UX_NAME);
-        cv_rect(mx, y + bh + 2, 3, 7, UX_NAME);
-    }
-    if (s->cap != 0xFFu) {                              /* the cap: where the fader stands */
-        int32_t cx = x0 + (int32_t)s->cap * (bw - 10) / 127;
-        cv_rect(cx, y - 4, 10, bh + 8, s->pick || !s->linked ? RGB(235, 235, 235) : RGB(110, 110, 110));
-        cv_rect(cx + 4, y - 4, 1, bh + 8, RGB(30, 30, 30));
-    }
-    cv_text_in(0, 196 + CAP_IN(S, 20), 240, &AF_S, u, s->pick && s->linked ? T_MID : UX_NAME, T_BG);
+    cv_text_in(0, 196 + CAP_IN(S, 20), 240, &AF_S, s->hint, s->hcol, T_BG);
 }
-static void am_draw_vol(int all)
+static void am_draw_take(const am_take_t *s, int all)
 {
-    am_vshow_t s;
-    am_vol_view(&s);
-    if (!all && am_vshown_ok && !memcmp(&s, &am_vshown, sizeof s))
+    if (!all && am_tshown_ok && !memcmp(s, &am_tshown, sizeof *s))
         return;
-    am_vp = &s;
+    am_tp = s;
     cv_begin(240, 120, T_BG);
     cv_oy = 0;
-    am_vol_paint();
+    am_take_paint();
     cv_blit(0, 0);
     cv_begin(240, 120, T_BG);
     cv_oy = -120;
-    am_vol_paint();
+    am_take_paint();
     cv_blit(0, 120);
     cv_oy = 0;
-    am_vshown = s;
-    am_vshown_ok = 1;
+    am_tshown = *s;
+    am_tshown_ok = 1;
+}
+static void am_draw_vol(int all)
+{
+    am_take_t s;
+    am_vol_view(&s);
+    am_draw_take(&s, all);
 }
 
 /* the mode takeover (am_show): the whole screen for AM_BANNER_MS, the mode's name over its value in a card */
@@ -2670,7 +2790,7 @@ static void am_ui_frame(void)
             am_draw_banner();
         am.bn_new = 0;
         am_shown_ok = 0;
-        am_vshown_ok = 0;
+        am_tshown_ok = 0;
         if (d & AM_D_PADS)
             am_draw_pads();
         return;
@@ -2683,7 +2803,21 @@ static void am_ui_frame(void)
             am_draw_pads();
         return;
     }
-    am_vshown_ok = 0;
+    if (am.page == AM_PG_PATCH && apt.fx.tk && !am.learn) {   /* a PATCH fader, the bend, the pedal: the same takeover */
+        am_take_t s;
+        if (apt.fx.tk == 1u)
+            am_pp_take_fader(&s);
+        else if (apt.fx.tk == 2u)
+            am_pp_take_bend(&s);
+        else
+            am_pp_take_pedal(&s);
+        am_draw_take(&s, (d & AM_D_BODY) != 0);
+        if (d & AM_D_PADS)
+            am_draw_pads();
+        return;
+    }
+
+    am_tshown_ok = 0;
     if ((d & AM_D_HEAD) || act != am_head_act)
         am_draw_head();
     if (AM_ABLV()) {

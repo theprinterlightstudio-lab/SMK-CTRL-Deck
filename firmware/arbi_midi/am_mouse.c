@@ -154,7 +154,8 @@ static void am_fx_say(const char *s, uint32_t slot)    /* "P1 K3 SAVED" */
 /* the band of a detent: the time since this knob's last one (a new direction / the first: very slow) */
 static uint32_t am_mouse_band(uint32_t k, int32_t dir, uint32_t n)
 {
-    uint32_t dt = fm1_ms - amm.enc_ms[k], b;
+    int32_t sdt = (int32_t)(fm1_ms - amm.enc_ms[k]);   /* (signed: enc_ms | 1 is 1 ahead in the same ms, not 49 days ago) */
+    uint32_t dt = sdt < 0 ? 0u : (uint32_t)sdt, b;
     if (amm.enc_dir[k] != dir || !amm.enc_ms[k]) {
         b = 0;
     } else {

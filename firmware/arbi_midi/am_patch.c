@@ -107,8 +107,9 @@ typedef struct { uint8_t t, a, b, c, d, e, res; } am_pbend_t;
 #define AM_PP_BOFF 328                                  /* (4 %) */
 #define AM_PP_BDEAD AM_PP_BOFF
 #define AM_PP_BLEARN 820                                /* (10 %) */
-#define AM_PP_BLEARN_MS 1000u
+#define AM_PP_BLEARN_MS 250u                            /* (was 1 s: the mouse crept that long after a release) */
 #define AM_PP_BSTILL 48                                 /* a change past this: the wheel moved (not still) */
+#define AM_PP_TAKE_MS AM_VOL_SHOW_MS                    /* the takeover screen: gone this long after the last move */
 /* a step of a sequence (a key string, a multi-action) */
 enum { AM_SO_END, AM_SO_KEY, AM_SO_DOWN, AM_SO_UP, AM_SO_CHAR, AM_SO_DELAY, AM_SO_CC, AM_SO_NOTE, AM_SO_CLICK,
        AM_SO_MOVEX, AM_SO_MOVEY, AM_SO_WHEEL, AM_SO_APP, AM_SO_NEXT, AM_SO_BTNDN, AM_SO_BTNUP, AM_SO_SX, AM_SO_SPOT,
@@ -189,6 +190,10 @@ static struct {
         uint32_t bacc, b_ms;                            /* WHEEL / JOG: the rate's sum (1/65536 of a step); last poll */
         int16_t braw, brest, bofs;                      /* the wheel as read; where it was still since brest_ms; its rest */
         uint32_t brest_ms;
+        uint8_t tk, ped_on;                             /* the takeover screen (am_ui.c am_draw_take): 1 a fader, 2 the
+                                                         * bend, 3 the pedal (0 none); the pedal held */
+        int8_t fdir;                                    /* .. the fader's last direction (a 1-step wobble back: not kept) */
+        uint32_t tk_ms;                                 /* .. kept since (fm1_ms | 1; 0: the pedal held) */
     } fx;
     char st[AM_PP_PAGES * AM_PP_SLOTS][AM_PP_TN];
     char act[AM_PP_ACTS][2][AM_V2_ID];                  /* the plugin action slots (kept with the titles) */
@@ -1002,6 +1007,10 @@ static int am_pp_pedal(uint32_t on)
         apt.ped_dn = 0;
     }
     am_pp_do(am_pp_ped(pg), pg, AM_PP_PED, on ? 127u : 0u);
+    apt.fx.tk = 3;                                      /* the takeover screen: DOWN while held, UP for AM_PP_TAKE_MS */
+    apt.fx.ped_on = (uint8_t)on;
+    apt.fx.tk_ms = on ? 0u : fm1_ms | 1u;
+    am.dirty |= AM_D_STRIP;
     return 1;
 }
 /* a pad slot pressed (vel) / let go (0): page pg's pad p, or (p AM_PP_PED) its pedal */
@@ -1105,10 +1114,12 @@ static void am_pp_kd_end(void)                          /* the button up (CSNAP:
     }
     apt.kd.on = 0;
 }
+static int32_t am_pp_kstep(uint32_t i, int32_t d, uint32_t sp, int scroll);
 static void am_pp_kd_move(int32_t d)                   /* d detents on the drag knob being turned */
 {
     const am_pknob_t *k = &apt.pg[apt.page].knob[apt.kd.k];
-    int32_t px = d * (int32_t)k->b * (k->a ? -1 : 1);  /* (UP DN: CW up) */
+    int32_t px = am_pp_kstep(apt.kd.k, d, k->b, 0) * (k->a ? -1 : 1);   /* (UP DN: CW up; accelerated as Mouse Mode) */
+
     if (k->t == AM_KT_MDRAG) {
         int32_t m = px > 127 ? 127 : px < -127 ? -127 : px;
         am_hid_push(apt.kd.btn, k->a ? 0 : m, k->a ? m : 0, 0, 0);
@@ -1175,8 +1186,20 @@ static void am_pp_kd_at(uint32_t ok, uint32_t x, uint32_t y)   /* its spot's ans
     am_pp_kd_move(apt.kd.pend);
     apt.kd.pend = 0;
 }
+/* a PATCH mouse knob's move for d detents: Mouse Mode's acceleration (am_mouse_band: the time between detents; the
+ * GLOBAL MOUSE CURVE, or SCROLL SPEED for a wheel), a slow turn exactly 1 (px / notch) a detent whatever the speed;
+ * faster, the curve's step x the knob's speed / 8 (8: as Mouse Mode). The other way: slow again */
+static int32_t am_pp_kstep(uint32_t i, int32_t d, uint32_t sp, int scroll)
+{
+    int32_t dir = d < 0 ? -1 : 1, n = d < 0 ? -d : d, s;
+    uint32_t b = am_mouse_band(i & 7u, dir, (uint32_t)n);
+    s = scroll ? AM_MSCROLL[amm.scroll % AM_MC_N][b] : AM_MCURVE[amm.curve % AM_MC_N][b];
+    s = b ? s * (int32_t)(sp ? sp : 8u) / 8 : 1;
+    return dir * n * (s < 1 ? 1 : s);
+}
 static void am_pp_knob(uint32_t i, int32_t d)
 {
+
     am_pknob_t *k = &apt.pg[apt.page].knob[i & 7u];
     int32_t c = d < 0 ? -d : d, j;
     if (!d)
@@ -1199,10 +1222,10 @@ static void am_pp_knob(uint32_t i, int32_t d)
         am_pp_comp(AM_V2T_TURN, d, 6, apt.page, i & 7u);
         break;
     case AM_KT_MOUSE: {
-        int32_t m = d * (int32_t)k->b;
+        int32_t m = am_pp_kstep(i & 7u, d, k->b, k->a >= AM_KA_WHEEL);
         m = m > 127 ? 127 : m < -127 ? -127 : m;
-        am_hid_push(0, k->a == AM_KA_X ? m : 0, k->a == AM_KA_Y ? m : 0, k->a == AM_KA_WHEEL ? d : 0,
-                    k->a == AM_KA_HWHEEL ? d : 0);
+        am_hid_push(0, k->a == AM_KA_X ? m : 0, k->a == AM_KA_Y ? m : 0, k->a == AM_KA_WHEEL ? m : 0,
+                    k->a == AM_KA_HWHEEL ? m : 0);
         break;
     }
     case AM_KT_CWMIDI:
@@ -1285,6 +1308,16 @@ static int am_pp_fader(uint32_t i, int32_t val)
     }
     am.fmove_ms[i] = fm1_ms;
     am.fphys[i] = (uint8_t)pos;
+    {                                                   /* the takeover screen kept: not by a 1-step wobble back (Mouse
+                                                         * Mode's rule) */
+        int32_t dd = prev == 0xFFu ? 0 : (int32_t)pos - (int32_t)prev;
+        int wob = (dd == 1 || dd == -1) && apt.fx.tk == 1u && apt.fx.last == i && dd != apt.fx.fdir && pos != 0u && pos != 127u;
+        if (!wob) {
+            apt.fx.tk = 1;
+            apt.fx.tk_ms = fm1_ms | 1u;
+            apt.fx.fdir = (int8_t)(dd > 0 ? 1 : dd < 0 ? -1 : apt.fx.fdir);
+        }
+    }
     t = apt.fx.v[set][i];
     if (!(apt.fx.pick & bit)) {                         /* soft takeover: its value reached or crossed */
         uint32_t d = t == 0xFFu ? 0u : pos > t ? pos - t : t - pos;
@@ -1364,6 +1397,9 @@ static int am_pp_bend(int32_t v)
     apt.fx.b = (int16_t)e;
     apt.fx.bset = (uint8_t)set;
     am.bend = (int16_t)v;                               /* (the strip's wheel bar) */
+    apt.fx.tk = 2;                                      /* (the takeover screen: am_pp_fpoll keeps it while bent) */
+    apt.fx.tk_ms = fm1_ms | 1u;
+
     am.wlast = 0;
     am.wstrip_ms = fm1_ms | 1u;
     am.fstrip_ms = 0;
@@ -1408,7 +1444,21 @@ static void am_pp_fpoll(void)
         apt.fx.want[i] = 0xFF;
         apt.fx.set_ms[i] = fm1_ms;
     }
+    if (apt.fx.tk) {                                    /* the takeover screen: kept while bent / snapping back; gone after
+                                                         * AM_PP_TAKE_MS (the page all again), or with the page */
+        if (apt.fx.tk == 2u && (apt.fx.bon || apt.fx.bcen_ms))
+            apt.fx.tk_ms = fm1_ms | 1u;
+        if (am.page != AM_PG_PATCH) {
+            apt.fx.tk = 0;
+        } else if (apt.fx.tk_ms && (int32_t)(fm1_ms - apt.fx.tk_ms) >= (int32_t)AM_PP_TAKE_MS) {   /* (signed: tk_ms | 1 can be 1 ahead) */
+            apt.fx.tk = 0;
+            apt.fx.show_ms = 0;
+            am.wstrip_ms = 0;
+            am.dirty |= AM_D_ALL;
+        }
+    }
     if (apt.fx.show_ms && fm1_ms - apt.fx.show_ms >= 1500u) {
+
         apt.fx.show_ms = 0;
         am.dirty |= AM_D_STRIP;
     }

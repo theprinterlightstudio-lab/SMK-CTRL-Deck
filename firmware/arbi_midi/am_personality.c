@@ -912,7 +912,8 @@ static int32_t am_accel_step(uint32_t dt)
 static int32_t am_accel(uint32_t k, int32_t detents)
 {
     int32_t n = detents < 0 ? -detents : detents, dir = detents < 0 ? -1 : 1, step;
-    uint32_t dt = fm1_ms - am.enc_ms[k];
+    int32_t sdt = (int32_t)(fm1_ms - am.enc_ms[k]);    /* (signed: enc_ms | 1 is 1 ahead in the same ms: fast, not slow) */
+    uint32_t dt = sdt < 0 ? 0u : (uint32_t)sdt;
     if (!n)
         return 0;
     if (am.enc_dir[k] != dir || !am.enc_ms[k])
