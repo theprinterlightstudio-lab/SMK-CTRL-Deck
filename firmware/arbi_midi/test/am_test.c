@@ -5431,6 +5431,21 @@ int main(int argc, char **argv)
                  0, 0, 0, 0, 0, 0,  0, 0, 0, 0, 0, 0,  0, 0, 0, 0, 0, 0,  0, 0, 0, 0, 0, 0,  AM_BT_WHEEL, 0, 0, 0, 0, 0, 0);
             SEND(AM_VH_PP_FADERS, 0, 17, AM_FT_CC, 0, 1, 0, 127, 0, 0);
             CHECK(apt.refused == r0 + 5 && !apt.fd[1][0].t && !apt.bend[1].t && am_pp_page_used(0));
+            /* the bend's DRAG options: no button (moved only), left / right, no snap back; c 2 refused */
+            {
+#define FZ 0, 0, 0, 0, 0, 0, 0,  0, 0, 0, 0, 0, 0, 0,  0, 0, 0, 0, 0, 0, 0,  0, 0, 0, 0, 0, 0, 0, \
+           0, 0, 0, 0, 0, 0,  0, 0, 0, 0, 0, 0,  0, 0, 0, 0, 0, 0,  0, 0, 0, 0, 0, 0
+                SEND(AM_VH_PP_FADERS, 0, 1, FZ, AM_BT_DRAG, 5, 0, 1, 1, 0, 0);
+                CHECK(apt.refused == r0 + 5 && apt.bend[1].t == AM_BT_DRAG && apt.bend[1].b == 0 && apt.bend[1].c == 1 &&
+                      apt.bend[1].d == 1);
+                SEND(AM_VH_PP_FADERS, 0, 1, FZ, AM_BT_DRAG, 5, 3, 0, 0, 0, 0);
+                SEND(AM_VH_PP_FADERS, 0, 1, FZ, AM_BT_DRAG, 5, 1, 2, 0, 0, 0);
+                CHECK(apt.refused == r0 + 7 && apt.bend[1].b == 0);
+                SEND(AM_VH_PP_FADERS, 0, 1, FZ);
+                CHECK(!apt.bend[1].t);
+#undef FZ
+            }
+
             /* page 1 shown: F1 its CC (the range 20..100, ch 3), F3 ALL PAGES' CC 7, the jitter filter */
             am_page_to(AM_PG_PATCH);
             am_pp_goto(0);
@@ -5500,6 +5515,7 @@ int main(int argc, char **argv)
             ev(AM_EV_BEND, 0, 0);
             CHECK(!am_pp_fader(0, 40));
             /* the bend DRAG: to the helper (BEND_UP set s16), the centre too; a page left: at once */
+            memset(&apt.bend[AM_PP_ALL], 0, sizeof apt.bend[AM_PP_ALL]);   /* (the JOG's keys gone: c, d are DRAG options now) */
             apt.bend[AM_PP_ALL].t = AM_BT_DRAG; apt.bend[AM_PP_ALL].a = 8; apt.bend[AM_PP_ALL].b = 1;
             apt.pl_ms = fm1_ms | 1u;
 #define LASTB(o) ({ int r_ = -1; for (k = 0; k < VQN(); k++) if (VQ(k)[0] == AM_VH_PP_BEND_UP) r_ = (int)k; r_ < 0 ? -1 : (int)VQ(r_)[o]; })
@@ -5530,8 +5546,11 @@ int main(int argc, char **argv)
                 memset(apt.fd, 0, sizeof apt.fd);
                 memset(apt.bend, 0, sizeof apt.bend);
                 am_pp_load();
-                CHECK(!memcmp(&apt.fd[0][0], &f0, sizeof f0) && apt.bend[0].t == AM_BT_WHEEL && apt.ft[AM_PP_ALL][2][0] == 'V' &&
-                      apt.bend[AM_PP_ALL].t == AM_BT_DRAG);
+                CHECK(!memcmp(&apt.fd[0][0], &f0, sizeof f0));
+                CHECK(apt.bend[0].t == AM_BT_WHEEL);
+                CHECK(apt.ft[AM_PP_ALL][2][0] == 'V');
+                CHECK(apt.bend[AM_PP_ALL].t == AM_BT_DRAG);
+
             }
             /* the pads' text: black on a light pad, white on a dark one (pad 1 yellow, pad 2 blue), the larger font */
             apt.pg[0].pad[0].t = AM_PK_CC; apt.pg[0].pad[0].col = 4;

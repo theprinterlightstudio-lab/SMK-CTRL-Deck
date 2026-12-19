@@ -38,7 +38,8 @@ namespace ArbiMouseHelper
         public static readonly string[] FV_NAMES = { "MASTER VOLUME", "MIC VOLUME", "APP VOLUME", "FOCUSED APP VOLUME" };
         public static readonly string[] FV_SHORT = { "MASTER", "MIC", "APP", "FOCUS" };
         public const int BT_PITCH = 0, BT_DRAG = 1, BT_WHEEL = 2, BT_JOG = 3, BT_LAST = 3;
-        public static readonly string[] BT_NAMES = { "PITCH BEND  (as before)", "MOUSE DRAG SNAP  (vertical)", "MOUSE WHEEL", "JOG  (repeat a shortcut)" };
+        public static readonly string[] BT_NAMES = { "PITCH BEND  (as before)", "MOUSE DRAG / MOVE", "MOUSE WHEEL", "JOG  (repeat a shortcut)" };
+        public static readonly string[] BEND_BTNS = { "LEFT", "RIGHT", "MIDDLE", "NONE  (move only)" };   // (DRAG: Btn 1 2 4 0)
         public static string CleanFTitle(string t) { string s = CleanTitle(t); return s.Length > FTN ? s.Substring(0, FTN).TrimEnd() : s; }
         // a pad's action (am_patch.c AM_PK_*)
         public const int PK_NONE = 0, PK_CC = 1, PK_NOTE = 2, PK_MOVE = 3, PK_CLICK = 4, PK_RIGHT = 5, PK_MIDDLE = 6,
@@ -352,12 +353,18 @@ namespace ArbiMouseHelper
     class PBend
     {
         public int T, Speed = 8, Btn = 1, Axis, UpMods, UpKey = 0x4F, DnMods, DnKey = 0x50;
+        public bool NoSnap;                                        // (DRAG) not snapped back: the button up at the centre, the pointer left there
+        public string DragName()                                   // "DRAG SNAP V", "MOVE H"
+        {
+            return (Btn == 0 ? "MOVE" : "DRAG") + (NoSnap ? "" : " SNAP") + (Axis == 1 ? " H" : " V");
+        }
         public PBend Clone() { return (PBend)MemberwiseClone(); }
         public bool Used { get { return T != 0; } }
         public string Describe()
         {
             switch (T) {
-            case PP.BT_DRAG: return "DRAG SNAP " + PP.BUTTONS[Btn == 2 ? 1 : Btn == 4 ? 2 : 0] + " x" + Speed;
+            case PP.BT_DRAG: return (Btn == 0 ? "MOUSE MOVE," : "MOUSE DRAG (" + PP.BUTTONS[Btn == 2 ? 1 : Btn == 4 ? 2 : 0] + " BUTTON),") +
+                                    (Axis == 1 ? " LEFT / RIGHT" : " UP / DOWN") + (NoSnap ? "" : ", SNAP BACK") + " x" + Speed;
             case PP.BT_WHEEL: return (Axis == 1 ? "H WHEEL" : "WHEEL") + " x" + Speed;
             case PP.BT_JOG: return "JOG \u25B2 " + PP.Combo(UpMods, UpKey) + " / \u25BC " + PP.Combo(DnMods, DnKey) + " x" + Speed;
             }
@@ -531,7 +538,8 @@ namespace ArbiMouseHelper
                 PBend e = Bend[s];
                 if (e.Used)
                     b.AppendLine("B" + s + "=" + string.Join(",", new string[] { e.T.ToString(), e.Speed.ToString(), e.Btn.ToString(),
-                        e.Axis.ToString(), e.UpMods.ToString(), e.UpKey.ToString(), e.DnMods.ToString(), e.DnKey.ToString() }));
+                        e.Axis.ToString(), e.UpMods.ToString(), e.UpKey.ToString(), e.DnMods.ToString(), e.DnKey.ToString(),
+                        e.NoSnap ? "1" : "0" }));
             }
             return b.ToString();
         }
@@ -558,11 +566,12 @@ namespace ArbiMouseHelper
                 }
                 if (k[0] == 'B' && int.TryParse(k.Substring(1), out p) && p >= 0 && p < PP.FSETS) {   // (faders) a bend
                     string[] g = v.Split(',');
-                    int[] q = new int[8];
-                    for (int j = 0; j < 8 && j < g.Length; j++) int.TryParse(g[j], out q[j]);
+                    int[] q = new int[9];
+                    for (int j = 0; j < 9 && j < g.Length; j++) int.TryParse(g[j], out q[j]);
                     PBend e = new PBend();
                     e.T = Math.Max(0, Math.Min(PP.BT_LAST, q[0])); e.Speed = Math.Max(1, Math.Min(16, q[1]));
-                    e.Btn = q[2] == 2 || q[2] == 4 ? q[2] : 1; e.Axis = q[3] & 1;
+                    e.Btn = q[2] == 2 || q[2] == 4 || q[2] == 0 ? q[2] : 1; e.Axis = q[3] & 1;
+                    e.NoSnap = q[8] == 1;
                     e.UpMods = q[4] & 0xFF; e.UpKey = q[5] & 0xFF; e.DnMods = q[6] & 0xFF; e.DnKey = q[7] & 0xFF;
                     Bend[p] = e;
                     continue;
@@ -951,7 +960,11 @@ namespace ArbiMouseHelper
             PBend e = Bend[s];
             int b = 52;
             o[b] = (byte)Clamp(e.T, 0, PP.BT_LAST);
-            if (e.T == PP.BT_DRAG) { o[b + 1] = (byte)Clamp(e.Speed, 1, 16); o[b + 2] = (byte)(e.Btn == 2 || e.Btn == 4 ? e.Btn : 1); }
+            if (e.T == PP.BT_DRAG) {
+                o[b + 1] = (byte)Clamp(e.Speed, 1, 16); o[b + 2] = (byte)(e.Btn == 2 || e.Btn == 4 || e.Btn == 0 ? e.Btn : 1);
+                o[b + 3] = (byte)(e.Axis & 1); o[b + 4] = (byte)(e.NoSnap ? 1 : 0);   // (am_pbend_t c, d)
+            }
+
             else if (e.T == PP.BT_WHEEL) { o[b + 1] = (byte)(e.Axis & 1); o[b + 2] = (byte)Clamp(e.Speed, 1, 16); }
             else if (e.T == PP.BT_JOG) {
                 o[b + 1] = (byte)e.UpMods; o[b + 2] = (byte)e.UpKey; o[b + 3] = (byte)e.DnMods; o[b + 4] = (byte)e.DnKey;

@@ -20,6 +20,7 @@ namespace ArbiMouseHelper
         CheckBox fall;
         TextBox ftitle;
         ComboBox fact, fport, fvol, fapp, fplug, fbtn, faxis;
+        CheckBox fsnap;
         NumericUpDown fch, fcc, flo, fhi, fspeed;
         KeyCatch fup, fdn;
         Button fref;
@@ -108,8 +109,13 @@ namespace ArbiMouseHelper
             fspeed.ValueChanged += delegate { if (!loading) FSet(null, delegate(PBend b) { b.Speed = (int)fspeed.Value; }); };
             lfbtn = L(pfi, "BUTTON", 110, 86, 100, DIM, 8.5f, false);
             fbtn = C(pfi, 110, 106, 130);
-            fbtn.Items.AddRange(PP.BUTTONS);
-            fbtn.SelectedIndexChanged += delegate { if (!loading) FSet(null, delegate(PBend b) { b.Btn = fbtn.SelectedIndex == 1 ? 2 : fbtn.SelectedIndex == 2 ? 4 : 1; }); };
+            fbtn.Items.AddRange(PP.BEND_BTNS);
+            fbtn.SelectedIndexChanged += delegate {
+                if (!loading) FSet(null, delegate(PBend b) { int s = fbtn.SelectedIndex; b.Btn = s == 1 ? 2 : s == 2 ? 4 : s == 3 ? 0 : 1; });
+            };
+            fsnap = Chk(pfi, "SNAP BACK  (after 300 ms at the centre)");
+            fsnap.SetBounds(14, 142, 390, 24);
+            fsnap.CheckedChanged += delegate { if (!loading) FSet(null, delegate(PBend b) { b.NoSnap = !fsnap.Checked; }); };
             lfaxis = L(pfi, "SCROLLS", 110, 86, 100, DIM, 8.5f, false);
             faxis = C(pfi, 110, 106, 160);
             faxis.Items.AddRange(new object[] { "UP / DOWN", "LEFT / RIGHT" });
@@ -259,13 +265,24 @@ namespace ArbiMouseHelper
                 note = "On the SMK, on this PATCH page the pitch bend wheel does this (PITCH BEND: as on the other pages).";
                 if (b.T != PP.BT_PITCH) { Place(lfspeed, fspeed, 14, 86); Num(fspeed, 1, 16, b.Speed); }
                 if (b.T == PP.BT_DRAG) {
-                    Place(lfbtn, fbtn, 110, 86);
-                    fbtn.SelectedIndex = b.Btn == 2 ? 1 : b.Btn == 4 ? 2 : 0;
-                    note += "\nOff the centre: the button down where the pointer is, dragged up (bent up) or down, faster " +
-                            "the further it is bent. Back at the centre for 300 ms: the button up, the pointer back where it " +
-                            "started. (The Deck does it: it needs the Deck running.)";
+                    Place(lfbtn, fbtn, 94, 86);
+                    fbtn.Width = 170;
+                    fbtn.SelectedIndex = b.Btn == 2 ? 1 : b.Btn == 4 ? 2 : b.Btn == 0 ? 3 : 0;
+                    lfaxis.Text = "DIRECTION";
+                    Place(lfaxis, faxis, 276, 86);
+                    faxis.Width = 126;
+                    faxis.SelectedIndex = b.Axis & 1;
+                    fsnap.Visible = true;
+                    fsnap.Checked = !b.NoSnap;
+                    note += "\nOff the centre: the button down where the pointer is (NONE: no button, the pointer only moved), " +
+                            "moved up / down or left / right (bent up: up / right), faster the further it is bent. " +
+                            (b.NoSnap ? "Back at the centre: the button up, the pointer left where it is."
+                                      : "Back at the centre for 300 ms: the button up, the pointer back where it started.") +
+                            " (The Deck does it: it needs the Deck running.)";
                 } else if (b.T == PP.BT_WHEEL) {
+                    lfaxis.Text = "SCROLLS";
                     Place(lfaxis, faxis, 110, 86);
+                    faxis.Width = 160;
                     faxis.SelectedIndex = b.Axis & 1;
                     note += "\nThe mouse wheel turns while it is bent, faster the further it is bent (up: up / right).";
                 } else if (b.T == PP.BT_JOG) {
@@ -313,6 +330,11 @@ namespace ArbiMouseHelper
             } else {
                 PBend b = w.Bend[PPage];
                 b.T = a.T;
+                if (a.T == PP.BT_DRAG) {                           // (the library's presets: Sub 1 across, 2 no snap, 4 no button)
+                    b.Axis = (a.Sub & 1) != 0 ? 1 : 0;
+                    b.NoSnap = (a.Sub & 2) != 0;
+                    if ((a.Sub & 4) != 0) b.Btn = 0; else if (b.Btn == 0) b.Btn = 1;
+                }
             }
             PEdited(kind, i, a.Name + " on ");
         }
@@ -343,7 +365,12 @@ namespace ArbiMouseHelper
             } else if (grp == "FADERS + BEND") {
                 l.Add(new PAction(2, PP.FT_CC, "MIDI CC FADER") { Group = gi });
                 l.Add(new PAction(2, PP.FT_ACTION, "PLUGIN ACTION FADER") { Group = gi });
-                l.Add(new PAction(3, PP.BT_DRAG, "BEND: MOUSE DRAG SNAP") { Group = gi });
+                l.Add(new PAction(3, PP.BT_DRAG, "BEND: MOUSE DRAG SNAP VERTICAL") { Group = gi, Sub = 0 });
+                l.Add(new PAction(3, PP.BT_DRAG, "BEND: MOUSE DRAG SNAP HORIZONTAL") { Group = gi, Sub = 1 });
+                l.Add(new PAction(3, PP.BT_DRAG, "BEND: MOUSE DRAG VERTICAL") { Group = gi, Sub = 2 });
+                l.Add(new PAction(3, PP.BT_DRAG, "BEND: MOUSE DRAG HORIZONTAL") { Group = gi, Sub = 3 });
+                l.Add(new PAction(3, PP.BT_DRAG, "BEND: MOUSE MOVE VERTICAL") { Group = gi, Sub = 6 });
+                l.Add(new PAction(3, PP.BT_DRAG, "BEND: MOUSE MOVE HORIZONTAL") { Group = gi, Sub = 7 });
                 l.Add(new PAction(3, PP.BT_WHEEL, "BEND: MOUSE WHEEL") { Group = gi });
                 l.Add(new PAction(3, PP.BT_JOG, "BEND: JOG WHEEL") { Group = gi });
                 l.Add(new PAction(3, PP.BT_PITCH, "BEND: PITCH BEND") { Group = gi });
@@ -360,7 +387,8 @@ namespace ArbiMouseHelper
             if (pbend == null) return;
             bool all;
             PBend b = PW().BendOn(PPage, out all);
-            pbend.Text = "PITCH BEND:  " + (b.Used ? PP.BT_NAMES[b.T].Split(' ')[0] + (b.T == PP.BT_DRAG ? " DRAG" : b.T == PP.BT_JOG ? " JOG" : "") +
+            pbend.Text = "PITCH BEND:  " + (b.Used ? (b.T == PP.BT_DRAG ? b.DragName() : PP.BT_NAMES[b.T].Split(' ')[0] + (b.T == PP.BT_JOG ? " JOG" : "")) +
+
                                                    (all ? "  (ALL)" : "") : "PITCH (not set)");
             pbend.BackColor = PSelKind == 3 ? Color.FromArgb(150, 20, 26) : KEY;
             pbend.ForeColor = b.Used ? TXT : DIM;

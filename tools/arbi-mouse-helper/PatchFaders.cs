@@ -253,7 +253,7 @@ namespace ArbiMouseHelper
             return n;
         }
 
-        // ---- the bend's MOUSE DRAG SNAP ----
+        // ---- the bend's MOUSE DRAG / MOVE: the button (none: moved only), up / down or left / right, snapped back or not ----
         readonly object bendLock = new object();
         int bendV, bendX0, bendY0, bendBtn, bendCen;
         bool bendDown;
@@ -272,7 +272,7 @@ namespace ArbiMouseHelper
                     if (!bendDown) {
                         Ptr.Get(out bendX0, out bendY0);
                         bendBtn = b.Btn;
-                        Ptr.Input(BtnDown(bendBtn), 0, 0, 0);
+                        if (bendBtn != 0) Ptr.Input(BtnDown(bendBtn), 0, 0, 0);
                         bendDown = true;
                         bendAcc = 0;
                     }
@@ -282,7 +282,7 @@ namespace ArbiMouseHelper
                     if (bendT == null && !NoBendTimer) bendT = new System.Threading.Timer(delegate { BendTick(); }, null, 10, 10);
                 } else {
                     bendV = 0;
-                    if (now) BendStop(); else bendCen = Environment.TickCount | 1;
+                    if (now || (bendCfg != null && bendCfg.NoSnap)) BendStop(); else bendCen = Environment.TickCount | 1;
                 }
             }
         }
@@ -298,17 +298,21 @@ namespace ArbiMouseHelper
                 bendAcc += bendCfg.Speed / 8.0 * (0.5 + 11.5 * x * x);
                 int d = (int)bendAcc;
                 bendAcc -= d;
-                if (d > 0) Ptr.Input(Native.MOVE, 0, bendV > 0 ? -d : d, 0);   // (bent up: the pointer up)
+                if (d > 0) {
+                    if (bendCfg.Axis == 1) Ptr.Input(Native.MOVE, bendV > 0 ? d : -d, 0, 0);   // (bent up: right)
+                    else Ptr.Input(Native.MOVE, 0, bendV > 0 ? -d : d, 0);                      // (bent up: the pointer up)
+                }
             }
         }
         public void BendStop()
         {
             lock (bendLock) {
                 if (bendDown) {
-                    Ptr.Input(BtnUp(bendBtn), 0, 0, 0);
-                    Ptr.Set(bendX0, bendY0);                       // (snapped back where it started)
+                    if (bendBtn != 0) Ptr.Input(BtnUp(bendBtn), 0, 0, 0);
+                    if (bendCfg == null || !bendCfg.NoSnap) Ptr.Set(bendX0, bendY0);   // (snapped back where it started)
                     bendDown = false;
                 }
+
                 bendV = 0;
                 bendCen = 0;
                 if (bendT != null) { bendT.Dispose(); bendT = null; }

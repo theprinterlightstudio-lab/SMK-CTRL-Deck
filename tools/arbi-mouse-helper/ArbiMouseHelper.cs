@@ -6781,6 +6781,41 @@ namespace ArbiMouseHelper
                                   "BEND: DRAG: the page left (now): up and back at once");
                             rh.Handle(Proto.Msg(PP.BEND_UP, 1, 2, 0x00, 0x10, 0));   // (page 3's bend is a JOG: the SMK's)
                             Check(bp.Take() == "" && !rh.BendDragging, "BEND: not a DRAG: nothing");
+                            // DRAG left / right, not snapped back: bent up: right; at the centre: up at once, the pointer left there
+                            fr.Bend[PP.ALL].Axis = 1; fr.Bend[PP.ALL].NoSnap = true; fr.Bend[PP.ALL].Btn = 1;
+                            bp.X = 500; bp.Y = 400;
+                            rh.Handle(Proto.Msg(PP.BEND_UP, 1, PP.ALL, 0x00, 0x20, 0));
+                            rh.BendTick();
+                            string hmv = bp.Take();
+                            Check(hmv.StartsWith("get; down; move ") && bp.X > 500 && bp.Y == 400, "BEND: DRAG left / right: bent up: right (" + hmv + ")");
+                            rh.Handle(Proto.Msg(PP.BEND_UP, 1, PP.ALL, 0, 0, 0));
+                            int hx = bp.X;
+                            Check(bp.Take() == "up" && !rh.BendDragging && bp.X == hx, "BEND: DRAG, no snap back: at the centre: up at once, left there");
+                            // MOVE only (no button), up / down: bent down: down, no button; not snapped back
+                            fr.Bend[PP.ALL].Axis = 0; fr.Bend[PP.ALL].Btn = 0;
+                            rh.Handle(Proto.Msg(PP.BEND_UP, 1, PP.ALL, 0x00, 0xE0, 0));   // (-8192)
+                            rh.BendTick();
+                            int my = bp.Y;
+                            rh.Handle(Proto.Msg(PP.BEND_UP, 1, PP.ALL, 0, 0, 0));
+                            string mmv = bp.Take();
+                            Check(mmv.StartsWith("get; move 0,") && !mmv.Contains("down") && !mmv.Contains("up") && my > 400 && bp.Y == my,
+                                  "BEND: MOVE only: no button, bent down: down, left there (" + mmv + ")");
+                            // MOVE, snapped back
+                            fr.Bend[PP.ALL].NoSnap = false;
+                            rh.Handle(Proto.Msg(PP.BEND_UP, 1, PP.ALL, 0x00, 0x20, 0));
+                            rh.BendTick();
+                            rh.Handle(Proto.Msg(PP.BEND_UP, 1, PP.ALL, 0, 0, 0));
+                            rh.BendCentreForTests();
+                            rh.BendTick();
+                            Check(bp.Take().EndsWith("set " + hx + "," + my) && !rh.BendDragging, "BEND: MOVE, snap back: the pointer back after 300 ms");
+                            PatchBook fr2 = new PatchBook(Path.Combine(dir, "fpatch3.ini"));
+                            fr.Bend[PP.ALL].NoSnap = true; fr.Bend[PP.ALL].Axis = 1;
+                            fr2.Deser(fr.Ser().Split(new[] { "\r\n", "\n" }, StringSplitOptions.None));
+                            byte[] bb = fr2.Compile().Faders[PP.ALL];
+                            Check(fr2.Bend[PP.ALL].Btn == 0 && fr2.Bend[PP.ALL].NoSnap && fr2.Bend[PP.ALL].Axis == 1 &&
+                                  bb[52] == PP.BT_DRAG && bb[54] == 0 && bb[55] == 1 && bb[56] == 1 && fr2.Bend[PP.ALL].DragName() == "MOVE H",
+                                  "BEND: MOVE left / right, no snap: kept, the SMK's bytes (button 0, c 1, d 1)");
+
                             rh.NoBendTimer = false;
                             rh.Ptr = obp;
                             rh.PB = opb2;

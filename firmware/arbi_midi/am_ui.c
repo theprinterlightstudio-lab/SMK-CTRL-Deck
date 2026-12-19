@@ -1630,6 +1630,9 @@ static void am_strip_wheels(void)
         const am_pbend_t *bb = am.page == AM_PG_PATCH ? am_pp_bslot(apt.page, &bs) : 0;
         static const char *const BN[AM_BT_N] = {"PITCH", "BEND DRAG", "BEND WHEEL", "BEND JOG"};
         str_cpy(b, bb ? BN[bb->t % AM_BT_N] : "PITCH", sizeof b);   /* (faders) what the wheel does on this page */
+        if (bb && bb->t == AM_BT_DRAG && !bb->b)
+            str_cpy(b, "BEND MOVE", sizeof b);
+
         if (pb > 0)
             str_cpy(n, "+", sizeof n);
         else

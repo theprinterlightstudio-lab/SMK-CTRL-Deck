@@ -95,6 +95,9 @@ typedef struct { uint8_t t, cp, a, b, c, d, col; } am_pfader_t;
  *   JOG: a b the shortcut bent up (mods, key), c d bent down, e the speed 1..16: tapped faster the further it is bent */
 enum { AM_BT_PITCH, AM_BT_DRAG, AM_BT_WHEEL, AM_BT_JOG, AM_BT_N };
 typedef struct { uint8_t t, a, b, c, d, e, res; } am_pbend_t;
+/* (DRAG: a speed 1..16, b the button 1 / 2 / 4 or 0 none (the pointer moved only), c 0 up / down, 1 left / right,
+ *  d 0 snapped back (300 ms at the centre: the button up, the pointer where it started), 1 not (up at the centre)) */
+
 #define AM_PP_BSNAP_MS 300u
 #define AM_PP_BDEAD 256                                 /* (of 8192) the centre's dead zone */
 /* a step of a sequence (a key string, a multi-action) */
@@ -327,8 +330,8 @@ static int am_pp_bend_ok(const am_pbend_t *b)
 {
     if (b->t >= AM_BT_N)
         return 0;
-    if (b->t == AM_BT_DRAG)
-        return b->a >= 1u && b->a <= 16u && (b->b == 1u || b->b == 2u || b->b == 4u);
+    if (b->t == AM_BT_DRAG)                             /* (b 0: no button, the pointer moved only; c 1 across; d 1 no snap) */
+        return b->a >= 1u && b->a <= 16u && (b->b <= 2u || b->b == 4u) && b->c <= 1u && b->d <= 1u;
     if (b->t == AM_BT_WHEEL)
         return b->a <= 1u && b->b >= 1u && b->b <= 16u;
     if (b->t == AM_BT_JOG)
@@ -1328,7 +1331,7 @@ static int am_pp_bend(int32_t v)
         return 0;
     if (on && !apt.fx.bon) {
         if (b->t == AM_BT_DRAG && !amm.linked)
-            am_say("BEND DRAG: NO HELPER", 0);
+            am_say(b->b ? "BEND DRAG: NO HELPER" : "BEND MOVE: NO HELPER", 0);
         apt.fx.bacc = 1000000u;                         /* (WHEEL, JOG: one step at once, a flick is one) */
         apt.fx.b_ms = fm1_ms;
     }
