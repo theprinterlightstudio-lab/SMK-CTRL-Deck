@@ -33,9 +33,11 @@ namespace ArbiMouseHelper
         void BuildFaders(int by)
         {
             fcol = new FaderCol(this);
-            fcol.SetBounds(792, 22, 162, PatchGrid.CardStyle != 0 ? 270 : 350);
+            fcol.SetBounds(PMX + 608, 22, PMW - 608, PatchGrid.CardStyle != 0 ? 270 : 350);
+
             ppan.Controls.Add(fcol);
-            pbend = B(ppan, "PITCH BEND", 562, by, 222, 26, delegate { PSelect(3, 0); });
+            pbend = B(ppan, "PITCH BEND", PMX + 378, by, 222, 26, delegate { PSelect(3, 0); });
+
             pbend.TextAlign = ContentAlignment.MiddleLeft;
             pbend.AllowDrop = true;
             pbend.DragOver += delegate(object s, DragEventArgs e) {
@@ -201,7 +203,7 @@ namespace ArbiMouseHelper
             fapp.Text = keep;
         }
         // the panel for the fader / the bend selected
-        void FRefill()
+        void FRefill0()
         {
             bool was = loading;
             loading = true;
@@ -408,7 +410,7 @@ namespace ArbiMouseHelper
                 BackColor = BG;
                 AllowDrop = true;
             }
-            Rectangle Cell(int i) { return new Rectangle(i * 40 + 2, 20, 36, Height - 24); }
+            Rectangle Cell(int i) { int cw = Math.Max(40, Width / 4); return new Rectangle(i * cw + 2, 20, cw - 4, Height - 24); }
             int Hit(Point p) { for (int i = 0; i < 4; i++) if (Cell(i).Contains(p)) return i; return -1; }
             public void Flash(int i)
             {

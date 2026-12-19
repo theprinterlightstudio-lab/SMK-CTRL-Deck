@@ -3095,6 +3095,8 @@ namespace ArbiMouseHelper
                     status.Text = a.Why ?? "Drag it onto " + a.Where() + ".";
             };
             Controls.Add(lib);
+            ThinScroll.Attach(lib);                                // (the Stream Deck's thin bar: ThinScroll.cs)
+
 
             screenToggle = B(this, "SMK SCREEN", 16, 708, 120, 34, delegate { ToggleScreenForm(); });
             screenToggle.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
@@ -3203,8 +3205,9 @@ namespace ArbiMouseHelper
                 }
             };
             SetTab(TAB_PATCH);                                     // (the first tab)
-            ClientSize = new Size(1410, 760);                      // (faders) wider: the PATCH faders beside the grid (built at 1240:
-            MinimumSize = new Size(Width, 700);                    //  what is anchored right moves with it)
+            ClientSize = new Size(1288, 760);                      // (faders) wider: the PATCH faders beside the grid (built at 1240:
+            MinimumSize = new Size(Width, 700);                    //  what is anchored right moves with it; the Stream Deck way: 1288)
+
         }
         void BuildInspector()
         {
@@ -7388,6 +7391,7 @@ namespace ArbiMouseHelper
             AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e) { Crash(e.ExceptionObject, true); };
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
             Application.ThreadException += delegate(object s, System.Threading.ThreadExceptionEventArgs e) { Crash(e.Exception, true); };
+            DeckTheme.Start();                                     // (dark grey title bars: DeckTheme.cs)
             Native.DpiAware();                                     // coordinates in physical pixels
             if (args.Length > 0 && (args[0] == "--selftest" || args[0] == "--find" || args[0] == "--demo-window")) {
                 Native.AttachConsole(-1);                          // (a window program: print to the console it came from)

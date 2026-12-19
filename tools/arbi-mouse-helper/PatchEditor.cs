@@ -68,52 +68,58 @@ namespace ArbiMouseHelper
             ppan.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Bottom | AnchorStyles.Right;
             Controls.Add(ppan);
             ppan.Visible = false;
-            L(ppan, "PAGES", 0, 0, 170, DIM, 8.5f, true);
+            // (the Stream Deck way) the pages narrow on the left; the grid, the faders and under them the inspector in the
+            // middle; the actions to drag (and what the SMK says) on the right
+            L(ppan, "PAGES", 0, 0, PGW, DIM, 8.5f, true);
             for (int p = 0; p < PP.PAGES; p++) {
                 int pp = p;
-                ppages[p] = B(ppan, "", 0, 20 + 32 * p, 170, 30, delegate { PShowPage(pp); });
+                ppages[p] = B(ppan, "", 0, 20 + 32 * p, PGW, 30, delegate { PShowPage(pp); });
                 ppages[p].TextAlign = ContentAlignment.MiddleLeft;
             }
-            L(ppan, "PAGE NAME  (the SMK's header)", 0, 548, 180, DIM, 8.5f, false);
-            ppname = TitleBox(ppan, 0, 568, 170);
+            L(ppan, "PAGE NAME (header)", 0, 548, PGW, DIM, 8.5f, false);
+            ppname = TitleBox(ppan, 0, 568, PGW);
             ppname.TextChanged += delegate {
                 if (loading) return;
                 PW().PageName[PPage] = Titles.Clean(ppname.Text);
                 pptop.Text = PTop();
                 PDirty();
             };
-            pptop = L(ppan, "", 184, 0, 600, TXT, 9f, true);
+            pptop = L(ppan, "", PMX, 0, 600, TXT, 9f, true);
             pgrid = new PatchGrid(this);
-            pgrid.SetBounds(184, 22, 600, PatchGrid.CardStyle != 0 ? 270 : 350);
+            pgrid.SetBounds(PMX, 22, 600, PatchGrid.CardStyle != 0 ? 270 : 350);
             ppan.Controls.Add(pgrid);
-            ppsmk = L(ppan, "", 184, PatchGrid.CardStyle != 0 ? 292 : 378, 600, DIM, 9f, false);
-            ppsmk.Height = PatchGrid.CardStyle != 0 ? 36 : 56;
+            ppsmk = L(ppan, "", 0, 0, 100, DIM, 8.5f, false);     // (what the SMK says: in the actions pane, BuildPatchActions)
             Label help = L(ppan, "On the SMK (MIDI CTRL): PATCH opens these pages; tapped there: the next page with something.\n" +
                                  "PATCH held: the page map on the pads; + a pad: that page; + < >: the page before / after.\n" +
                                  "< > on a page: before / after; KNOB / FADER BANK: back to the knobs / faders.\n" +
                                  "Keys and clicks go to the window in front (US keyboard layout); a point is on the main screen.\n" +
                                  "OPEN APP: this helper opens it.",
-                           184, 470, 600, DIM, 8.5f, false);
+                           PMX, 470, 600, DIM, 8.5f, false);
             help.Height = 90;
             help.Visible = false;
-            int by = PatchGrid.CardStyle != 0 ? 330 : 438;
-            ppedal = B(ppan, "SUSTAIN PEDAL", 340, by, 216, 26, delegate { PSelect(0, PP.PED); });   // (v13)
+            int by = PatchGrid.CardStyle != 0 ? 300 : 380;
+            ppedal = B(ppan, "SUSTAIN PEDAL", PMX + 156, by, 216, 26, delegate { PSelect(0, PP.PED); });   // (v13)
             Button cmp = null;
-            cmp = B(ppan, "COMPANION  ▾", 792, by, 162, 26, delegate { CompanionMenu(cmp); });   // (Companion.cs)
+            cmp = B(ppan, "COMPANION  ▾", PMX + 608, by, PMW - 608, 26, delegate { CompanionMenu(cmp); });   // (Companion.cs)
             ppedal.TextAlign = ContentAlignment.MiddleLeft;
-            Button hb = B(ppan, "?  HOW IT WORKS", 184, by, 150, 26, null);
-            if (PatchGrid.CardStyle != 0) { help.Top = 366; help.Height = 120; BuildPatchActions(); }
+            Button hb = B(ppan, "?  HOW IT WORKS", PMX, by, 150, 26, null);
+            help.Top = by + 34;
+            help.Height = 120;
+            BuildPatchActions();
             hb.Click += delegate {
                 help.Visible = !help.Visible;
                 if (help.Visible) help.BringToFront();
                 hb.Text = (help.Visible ? "×  " : "?  ") + "HOW IT WORKS";
             };
 
-            pinsp = new Panel();
+            pinsp = new Panel();                                   // (under the grid: two columns, PWrapInsp)
             pinsp.BackColor = PANEL;
-            pinsp.SetBounds(792, 0, 416, 640);
-            pinsp.Anchor = AnchorStyles.Top | AnchorStyles.Right | AnchorStyles.Bottom;
+            pinsp.SetBounds(PMX, by + 34, PMW, 640 - by - 34);     // (as wide as the grid and the faders above it)
+            pinsp.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Bottom;
+            pinsp.AutoScroll = true;
+            pinsp.Resize += delegate { if (pinsp.Size != wrapSize) PWrapInsp(); };
             ppan.Controls.Add(pinsp);
+            ThinScroll.Attach(pinsp);                              // (the Stream Deck's thin bar: ThinScroll.cs)
             BuildFaders(by);                                       // (faders: PatchFaderEditor.cs) the faders, the bend
             pphead = L(pinsp, "Select a pad or a knob", 14, 10, 390, TXT, 13f, true);
             ppdoes = L(pinsp, "", 14, 38, 390, DIM, 9f, false);
@@ -248,7 +254,7 @@ namespace ArbiMouseHelper
             ptext = T(pinsp, 0, 0, 388);
             ptext.Multiline = true;
             ptext.AcceptsReturn = true;
-            ptext.ScrollBars = ScrollBars.Vertical;
+            ptext.ScrollBars = ScrollBars.None;                    // (no wide Windows bar: a key string is short, the caret scrolls it)
             ptext.TextChanged += delegate { if (!loading) PSet(delegate(PPad d) { d.Text = ptext.Text.Replace("\r\n", "\n"); }, null); };
             penter = Chk(pinsp, "PRESS ENTER AT THE END");
             penter.CheckedChanged += delegate { if (!loading) PSet(delegate(PPad d) { d.Enter = penter.Checked; }, null); };
@@ -275,6 +281,7 @@ namespace ArbiMouseHelper
             psteps.ItemHeight = 22;
             psteps.IntegralHeight = false;
             pinsp.Controls.Add(psteps);
+            ThinScroll.Attach(psteps);
             psteps.SelectedIndexChanged += delegate { if (!loading) PRefillStep(); };
             psadd = B(pinsp, "+ Step", 0, 0, 70, 26, delegate { StepEdit(0); });
             psdel = B(pinsp, "Remove", 0, 0, 70, 26, delegate { StepEdit(1); });
@@ -558,7 +565,7 @@ namespace ArbiMouseHelper
             if (!h.Online) s = "SMK not connected: changes are kept here and sent when it connects.";
             else if (!h.PPSeen) s = "The SMK did not answer: flash the stage 2p firmware for the PATCH pages.";
             else s = "SMK: " + (h.PPOnPatch ? "showing PATCH " + (h.PPPage + 1) : "PATCH " + (h.PPPage + 1) + " (not shown now)") +
-                     "   ·   slot titles " + (h.PPTitlesOk ? "kept" : "lost: sent again with the next save");
+                     "\nSlot titles " + (h.PPTitlesOk ? "kept" : "lost: sent again with the next save");
             PatchBook.Compiled c = PW().Compile(true, h.V2Comp || !h.Online);   // (COMPANION pads: no plugin slots)
             s += "\nSequences used (key strings, multi-actions): " + c.SeqsUsed + " of 64";
             if (c.Error != null) s += "\n" + c.Error;
@@ -580,6 +587,12 @@ namespace ArbiMouseHelper
             loading = was;
         }
         void PRefillInsp()
+        {
+            pinsp.AutoScrollPosition = Point.Empty;
+            PRefillInsp0();
+            PWrapInsp();
+        }
+        void PRefillInsp0()
         {
             bool was = loading;
             loading = true;
@@ -822,13 +835,13 @@ namespace ArbiMouseHelper
                 y += 52;
                 lsteps.SetBounds(14, y, 390, 20);
                 lsteps.Visible = true;
-                psteps.SetBounds(14, y + 20, 388, 214);
+                psteps.SetBounds(14, y + 20, 388, 136);              // (6 steps seen: beside them the step, PWrapInsp)
                 psteps.Visible = true;
                 int si = psteps.SelectedIndex;
                 psteps.Items.Clear();
                 for (int i = 0; i < d.Steps.Count; i++) psteps.Items.Add((i + 1) + ".  " + d.Steps[i].Describe());
                 psteps.SelectedIndex = d.Steps.Count == 0 ? -1 : Math.Min(Math.Max(si, 0), d.Steps.Count - 1);
-                y += 240;
+                y += 162;
                 psadd.SetBounds(14, y, 70, 26);
                 psdel.SetBounds(88, y, 70, 26);
                 psup.SetBounds(162, y, 50, 26);
@@ -905,7 +918,7 @@ namespace ArbiMouseHelper
             PDirty();
             PRefillStep();
         }
-        void PRefillStep()
+        void PRefillStep0()
         {
             bool was = loading;
             loading = true;
@@ -1186,14 +1199,21 @@ namespace ArbiMouseHelper
         }
         void BuildPatchActions()
         {
-            apan = new Panel();
+            apan = new Panel();                                    // (the right pane, the Stream Deck way)
             apan.BackColor = Color.FromArgb(30, 30, 32);
-            apan.SetBounds(184, 366, 600, 274);
-            apan.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Bottom;
+            apan.SetBounds(PMX + PMW + 14, 0, ppan.Width - PMX - PMW - 14, 640);   // (one gutter from the middle; it takes a wider window)
+            apan.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
+
             ppan.Controls.Add(apan);
             L(apan, "ACTIONS", 12, 10, 90, TXT, 10f, true);
-            L(apan, "drag one onto a key or a dial (or double-click it with a key selected)", 96, 12, 400, DIM, 8.5f, false);
-            asearch = T(apan, 12, 36, 576);
+            Label ah = L(apan, "Drag one onto a pad, a knob, a fader or the pitch bend (or double-click it with one selected).", 12, 32, apan.Width - 24, DIM, 8.5f, false);
+            ah.Height = 32;
+            ah.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            asearch = T(apan, 12, 68, apan.Width - 24);
+            asearch.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            ppsmk.Parent = apan;                                   // (what the SMK says: at the foot of the pane)
+            ppsmk.SetBounds(12, 640 - 98, apan.Width - 24, 92);
+            ppsmk.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
             asearch.Font = new Font("Segoe UI", 10f);
             SendMessage(asearch.Handle, 0x1501, (IntPtr)1, "\u2315  Search");   // (EM_SETCUEBANNER)
             asearch.TextChanged += delegate { FillPatchActions(); };
@@ -1210,9 +1230,11 @@ namespace ArbiMouseHelper
             atree.ItemHeight = 26;
             atree.Indent = 4;
             atree.DrawMode = TreeViewDrawMode.OwnerDrawAll;
-            atree.SetBounds(6, 66, 588, 202);
+            atree.SetBounds(6, 98, apan.Width - 12, 640 - 98 - 106);
+
             atree.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Bottom | AnchorStyles.Right;
             apan.Controls.Add(atree);
+            ThinScroll.Attach(atree);
             atree.DrawNode += ADrawNode;
             atree.NodeMouseClick += delegate(object s, TreeNodeMouseClickEventArgs e) {
                 if (e.Node.Level == 0 && e.Button == MouseButtons.Left) { if (e.Node.IsExpanded) e.Node.Collapse(); else e.Node.Expand(); }
@@ -1290,6 +1312,7 @@ namespace ArbiMouseHelper
         {
             Graphics g = e.Graphics;
             Rectangle r = new Rectangle(0, e.Bounds.Y, atree.ClientSize.Width, e.Bounds.Height);
+
             if (r.Height <= 0) return;
             bool sel = (e.State & TreeNodeStates.Selected) != 0;
             using (SolidBrush bg = new SolidBrush(sel ? Color.FromArgb(52, 52, 58) : atree.BackColor)) g.FillRectangle(bg, r);
@@ -1346,6 +1369,8 @@ namespace ArbiMouseHelper
                 f.PSelect(kind, idx);
                 if (step >= 0 && f.psteps.Items.Count > step) f.psteps.SelectedIndex = step;
                 f.Show();
+                DeckTheme.Apply(f);
+
                 f.tick.Stop();
                 string lp = Environment.GetEnvironmentVariable("SMK_DECK_PROFILE_LOAD");   // (a profile loaded first: timed)
                 if (!string.IsNullOrEmpty(lp)) {
