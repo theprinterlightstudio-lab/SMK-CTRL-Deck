@@ -354,6 +354,11 @@ enum {
     AM_VH_PP_PADS = 0x8D, AM_VH_PP_KNOBS = 0x8E, AM_VH_PP_SEQ = 0x8F, AM_VH_PP_GET = 0x93, AM_VH_PP_STITLES = 0x94,
     AM_VH_PP_SPOT_AT = 0x95, AM_VH_PP_ACT = 0x96, AM_VH_MODES = 0x97, AM_VH_MODES_UP = 0x44,
     AM_VH_SCREEN = 0x98, AM_VH_SCREEN_UP = 0x45,       /* the Deck's SMK SCREEN window (am_screen.c) */
+    /* (faders) a set's faders and bend: set, 4 x 7, 4 x 6 titles, the bend 7 (both ways); a helper fader moved: page,
+     * fader, value; the page shown (0xFF none): its helper faders' levels wanted; the bend (DRAG): page, s16; a helper
+     * fader's level: page, fader, value (0xFF none) */
+    AM_VH_PP_FADERS = 0x99, AM_VH_PP_FADERS_UP = 0x46, AM_VH_PP_FMOVE_UP = 0x47, AM_VH_PP_FGET_UP = 0x48,
+    AM_VH_PP_BEND_UP = 0x49, AM_VH_PP_FVAL = 0x9A,
     AM_VH_SNAP_ACK = 0x90, AM_VH_PAD_RESULT = 0x91, AM_VH_FX_RESULT = 0x92,
     AM_VH_V2 = 0x50,                                    /* both ways: a V2 message inside (am_v2.c: its own header) */
 };

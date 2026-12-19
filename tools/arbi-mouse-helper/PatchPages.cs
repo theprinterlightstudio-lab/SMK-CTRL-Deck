@@ -26,6 +26,20 @@ namespace ArbiMouseHelper
         public const byte SK_SHOWN = 8;                            // SELECT_UP 8 page sub: the page the SMK shows
         public const int PAGES = 16, PADS_N = 16, KNOBS_N = 8, SLOTS = 24, SEQS = 64, STEPS = 16, TN = 8;
         public const int PED = 16;                                 // (v13) a page's sustain pedal: pad slot 16 (PADS first 16, n 1)
+        // (faders) a page's 4 faders and its pitch bend wheel; set 16 ALL PAGES (a page's own wins). FADERS / FADERS_UP: set,
+        // 4 x 7, 4 x 6 titles, the bend 7; FMOVE_UP set fader value (a SYSTEM VOLUME fader moved); FGET_UP page (0xFF
+        // none): its levels wanted; BEND_UP set s16 now (MOUSE DRAG SNAP); FVAL set fader value (0xFF none)
+        public const byte FADERS = 0x99, FADERS_UP = 0x46, FMOVE_UP = 0x47, FGET_UP = 0x48, BEND_UP = 0x49, FVAL = 0x9A;
+        public const int FSETS = 17, ALL = 16, FADERS_N = 4, FTN = 6, FREC = 59;
+        public const byte SK_FADER = 9;                            // SELECT_UP kind: a PATCH fader (page * 4 + fader)
+        public const int FT_NONE = 0, FT_CC = 1, FT_VOL = 2, FT_ACTION = 3, FT_LAST = 3;
+        public static readonly string[] FT_NAMES = { "NONE", "MIDI CC", "SYSTEM VOLUME", "PLUGIN ACTION" };
+        public const int FV_MASTER = 0, FV_MIC = 1, FV_APP = 2, FV_FOCUS = 3;
+        public static readonly string[] FV_NAMES = { "MASTER VOLUME", "MIC VOLUME", "APP VOLUME", "FOCUSED APP VOLUME" };
+        public static readonly string[] FV_SHORT = { "MASTER", "MIC", "APP", "FOCUS" };
+        public const int BT_PITCH = 0, BT_DRAG = 1, BT_WHEEL = 2, BT_JOG = 3, BT_LAST = 3;
+        public static readonly string[] BT_NAMES = { "PITCH BEND  (as before)", "MOUSE DRAG SNAP  (vertical)", "MOUSE WHEEL", "JOG  (repeat a shortcut)" };
+        public static string CleanFTitle(string t) { string s = CleanTitle(t); return s.Length > FTN ? s.Substring(0, FTN).TrimEnd() : s; }
         // a pad's action (am_patch.c AM_PK_*)
         public const int PK_NONE = 0, PK_CC = 1, PK_NOTE = 2, PK_MOVE = 3, PK_CLICK = 4, PK_RIGHT = 5, PK_MIDDLE = 6,
                          PK_KEY = 7, PK_TEXT = 8, PK_APP = 9, PK_MULTI = 10, PK_DRAG = 11, PK_SYSEX = 12, PK_ACTION = 13,
@@ -294,7 +308,7 @@ namespace ArbiMouseHelper
             case PP.PK_KEY: return PP.Combo(A, B);
             case PP.PK_TEXT: return "\"" + (Text.Length > 12 ? Text.Substring(0, 12) + "..." : Text).Replace("\n", "⏎") + "\"" +
                                     (Enter ? " ⏎" : "");
-            case PP.PK_APP: return "OPEN " + Path.GetFileNameWithoutExtension(App);
+            case PP.PK_APP: return App.StartsWith(Helper.MUTE) ? Helper.MuteName(App) + " (toggle)" : "OPEN " + Path.GetFileNameWithoutExtension(App);
             case PP.PK_MULTI: return Steps.Count + (Steps.Count == 1 ? " STEP" : " STEPS");
             case PP.PK_DRAG: return (A == 2 ? "RIGHT " : A == 4 ? "MIDDLE " : "") + "DRAG " + X + "," + Y + " → " + X2 + "," + Y2;
             case PP.PK_SYSEX: return "SYSEX " + (Text.Length > 20 ? Text.Substring(0, 20) + "..." : Text);
@@ -303,6 +317,52 @@ namespace ArbiMouseHelper
             return "";
         }
         public bool Used { get { return T != 0 || Title.Length > 0; } }
+    }
+
+    // (faders) a PATCH fader: MIDI CC (A the CC, B at the bottom, C at the top), SYSTEM VOLUME (A: FV_*; APP: App the
+    // program's exe), PLUGIN ACTION (its value 0..127 as a SET trigger)
+    class PFader
+    {
+        public int T, Ch, Port, A, B, C = 127, Col;
+        public string Title = "", App = "";
+        public string Plugin = "", Action = "";
+        public PFader Clone() { return (PFader)MemberwiseClone(); }
+        public bool Used { get { return T != 0 || Title.Length > 0; } }
+        public string Short()                                      // (the tile, the SMK's title when none: 6)
+        {
+            switch (T) {
+            case PP.FT_CC: return "CC " + A;
+            case PP.FT_VOL: return A == PP.FV_APP && App.Length > 0 ? Path.GetFileNameWithoutExtension(App).ToUpperInvariant() : PP.FV_SHORT[A & 3];
+            case PP.FT_ACTION: return Action.Length > 0 ? Action : "PLUGIN";
+            }
+            return "";
+        }
+        public string Describe()
+        {
+            switch (T) {
+            case PP.FT_CC: return "CC " + A + " " + B + ".." + C + (Ch != 0 ? " CH" + (Ch + 1) : "");
+            case PP.FT_VOL: return PP.FV_NAMES[A & 3] + (A == PP.FV_APP ? ": " + (App.Length > 0 ? App : "(no app)") : "");
+            case PP.FT_ACTION: return "PLUGIN " + (Action.Length > 0 ? Plugin + " / " + Action : "(no action)");
+            }
+            return "";
+        }
+    }
+    // (faders) a PATCH page's pitch bend wheel: PITCH BEND, MOUSE DRAG SNAP (Speed, Btn 1 / 2 / 4), MOUSE WHEEL (Axis 0
+    // vertical, 1 horizontal; Speed), JOG (bent up: UpMods UpKey, down: DnMods DnKey; Speed)
+    class PBend
+    {
+        public int T, Speed = 8, Btn = 1, Axis, UpMods, UpKey = 0x4F, DnMods, DnKey = 0x50;
+        public PBend Clone() { return (PBend)MemberwiseClone(); }
+        public bool Used { get { return T != 0; } }
+        public string Describe()
+        {
+            switch (T) {
+            case PP.BT_DRAG: return "DRAG SNAP " + PP.BUTTONS[Btn == 2 ? 1 : Btn == 4 ? 2 : 0] + " x" + Speed;
+            case PP.BT_WHEEL: return (Axis == 1 ? "H WHEEL" : "WHEEL") + " x" + Speed;
+            case PP.BT_JOG: return "JOG \u25B2 " + PP.Combo(UpMods, UpKey) + " / \u25BC " + PP.Combo(DnMods, DnKey) + " x" + Speed;
+            }
+            return "PITCH BEND";
+        }
     }
 
     class PKnob
@@ -353,6 +413,19 @@ namespace ArbiMouseHelper
     {
         public PPad[,] Pad = new PPad[PP.PAGES, PP.PED + 1];      // (pad 16: the page's sustain pedal, v13)
         public PKnob[,] Knob = new PKnob[PP.PAGES, PP.KNOBS_N];
+        public PFader[,] Fader = new PFader[PP.FSETS, PP.FADERS_N];   // (faders) set 16: ALL PAGES
+        public PBend[] Bend = new PBend[PP.FSETS];
+        // the fader / bend that plays on page p: its own, else ALL PAGES' (all: whether that is ALL's)
+        public PFader FaderOn(int p, int i, out bool all)
+        {
+            all = !Fader[p, i].Used && Fader[PP.ALL, i].Used;
+            return all ? Fader[PP.ALL, i] : Fader[p, i];
+        }
+        public PBend BendOn(int p, out bool all)
+        {
+            all = !Bend[p].Used && Bend[PP.ALL].Used;
+            return all ? Bend[PP.ALL] : Bend[p];
+        }
         public string[] PageName = new string[PP.PAGES];
         public string Path;
         public bool HasFile;                                       // patch.ini was there (else: the SMK's adopted)
@@ -369,6 +442,10 @@ namespace ArbiMouseHelper
                 for (int i = 0; i <= PP.PED; i++) Pad[p, i] = new PPad();
                 for (int i = 0; i < PP.KNOBS_N; i++) Knob[p, i] = new PKnob();
             }
+            for (int s = 0; s < PP.FSETS; s++) {
+                Bend[s] = new PBend();
+                for (int i = 0; i < PP.FADERS_N; i++) Fader[s, i] = new PFader();
+            }
         }
         public PatchBook Clone()
         {
@@ -376,6 +453,12 @@ namespace ArbiMouseHelper
             b.Pad = new PPad[PP.PAGES, PP.PED + 1];
             b.Knob = new PKnob[PP.PAGES, PP.KNOBS_N];
             b.PageName = (string[])PageName.Clone();
+            b.Fader = new PFader[PP.FSETS, PP.FADERS_N];
+            b.Bend = new PBend[PP.FSETS];
+            for (int s = 0; s < PP.FSETS; s++) {
+                b.Bend[s] = Bend[s].Clone();
+                for (int i = 0; i < PP.FADERS_N; i++) b.Fader[s, i] = Fader[s, i].Clone();
+            }
             for (int p = 0; p < PP.PAGES; p++) {
                 for (int i = 0; i <= PP.PED; i++) b.Pad[p, i] = Pad[p, i].Clone();
                 for (int i = 0; i < PP.KNOBS_N; i++) b.Knob[p, i] = Knob[p, i].Clone();
@@ -387,9 +470,15 @@ namespace ArbiMouseHelper
             if (PageName[p].Length > 0) return true;
             for (int i = 0; i <= PP.PED; i++) if (Pad[p, i].Used) return true;
             for (int i = 0; i < PP.KNOBS_N; i++) if (Knob[p, i].Used) return true;
-            return false;
+            for (int i = 0; i < PP.FADERS_N; i++) if (Fader[p, i].Used) return true;
+            return Bend[p].Used;
         }
-        public bool Any() { for (int p = 0; p < PP.PAGES; p++) if (PageUsed(p)) return true; return false; }
+        public bool Any()
+        {
+            for (int p = 0; p < PP.PAGES; p++) if (PageUsed(p)) return true;
+            for (int i = 0; i < PP.FADERS_N; i++) if (Fader[PP.ALL, i].Used) return true;
+            return Bend[PP.ALL].Used;
+        }
         // a slot's settings to put on another (copy and paste, a drag): "ITS OWN" colour made the one it shows (a pad's:
         // its number's; a knob's: its page's), so it looks the same where it lands
         public static PPad CopyOf(PPad d, int pad)
@@ -431,6 +520,19 @@ namespace ArbiMouseHelper
                         PSpot.Ser(k.W), k.WinMode ? "1" : "0", PP.B64(k.Plugin + "\n" + k.Action) }));
                 }
             }
+            for (int s = 0; s < PP.FSETS; s++) {                   // (faders) "F16.2": ALL PAGES' fader 3
+                for (int i = 0; i < PP.FADERS_N; i++) {
+                    PFader f = Fader[s, i];
+                    if (!f.Used) continue;
+                    b.AppendLine("F" + s + "." + i + "=" + string.Join(",", new string[] {
+                        f.T.ToString(), f.Ch.ToString(), f.Port.ToString(), f.A.ToString(), f.B.ToString(), f.C.ToString(),
+                        f.Col.ToString(), PP.B64(f.Title), PP.B64(f.App), PP.B64(f.Plugin + "\n" + f.Action) }));
+                }
+                PBend e = Bend[s];
+                if (e.Used)
+                    b.AppendLine("B" + s + "=" + string.Join(",", new string[] { e.T.ToString(), e.Speed.ToString(), e.Btn.ToString(),
+                        e.Axis.ToString(), e.UpMods.ToString(), e.UpKey.ToString(), e.DnMods.ToString(), e.DnKey.ToString() }));
+            }
             return b.ToString();
         }
         public void Load()
@@ -452,6 +554,33 @@ namespace ArbiMouseHelper
                 int p, i;
                 if (k[0] == 'N' && int.TryParse(k.Substring(1), out p) && p >= 0 && p < PP.PAGES) {
                     PageName[p] = Titles.Clean(PP.Un64(v));
+                    continue;
+                }
+                if (k[0] == 'B' && int.TryParse(k.Substring(1), out p) && p >= 0 && p < PP.FSETS) {   // (faders) a bend
+                    string[] g = v.Split(',');
+                    int[] q = new int[8];
+                    for (int j = 0; j < 8 && j < g.Length; j++) int.TryParse(g[j], out q[j]);
+                    PBend e = new PBend();
+                    e.T = Math.Max(0, Math.Min(PP.BT_LAST, q[0])); e.Speed = Math.Max(1, Math.Min(16, q[1]));
+                    e.Btn = q[2] == 2 || q[2] == 4 ? q[2] : 1; e.Axis = q[3] & 1;
+                    e.UpMods = q[4] & 0xFF; e.UpKey = q[5] & 0xFF; e.DnMods = q[6] & 0xFF; e.DnKey = q[7] & 0xFF;
+                    Bend[p] = e;
+                    continue;
+                }
+                if (k[0] == 'F') {                                 // (faders) a fader
+                    string[] fi = k.Substring(1).Split('.'), g = v.Split(',');
+                    int s, j;
+                    if (fi.Length != 2 || !int.TryParse(fi[0], out s) || !int.TryParse(fi[1], out j) || s < 0 || s >= PP.FSETS ||
+                        j < 0 || j >= PP.FADERS_N || g.Length < 10) continue;
+                    int[] q = new int[7];
+                    for (int x = 0; x < 7; x++) int.TryParse(g[x], out q[x]);
+                    PFader nf = new PFader();
+                    nf.T = Math.Max(0, Math.Min(PP.FT_LAST, q[0])); nf.Ch = q[1] & 15; nf.Port = Math.Min(2, Math.Max(0, q[2]));
+                    nf.A = q[3]; nf.B = q[4]; nf.C = q[5]; nf.Col = Math.Max(0, Math.Min(16, q[6]));
+                    nf.Title = PP.CleanFTitle(PP.Un64(g[7]));
+                    nf.App = PP.Un64(g[8]);
+                    Ident(PP.Un64(g[9]), out nf.Plugin, out nf.Action);
+                    Fader[s, j] = nf;
                     continue;
                 }
                 string[] pi = k.Substring(1).Split('.');
@@ -530,6 +659,7 @@ namespace ArbiMouseHelper
             public string Error;
             public string[,] Acts = new string[PP.ACTS, 2];        // (V2) the plugin action slots: plugin, action
             public byte[] ActBytes = new byte[PP.ACTS * 2 * PP.ACT_ID];   // .. as the SMK keeps them (their CRC)
+            public byte[][] Faders = new byte[PP.FSETS][];         // (faders) 4 x 7, 4 x 6 titles, the bend 7
         }
         // a plugin action's slot (the same identity: the same slot; -1: all 16 taken)
         static int ActSlot(Compiled c, string plugin, string action)
@@ -794,8 +924,43 @@ namespace ArbiMouseHelper
             }
             for (int s = 0; s < PP.SEQS; s++)
                 if (c.Pool[s] == null) c.Pool[s] = new byte[48];
+            for (int s = 0; s < PP.FSETS; s++) c.Faders[s] = FaderBytes(c, s, actions);
             return c;
         }
+        // (faders) a set's bytes as the SMK keeps them (am_patch.c am_pfader_t, the titles, am_pbend_t)
+        byte[] FaderBytes(Compiled c, int s, bool actions)
+        {
+            byte[] o = new byte[PP.FREC];
+            for (int i = 0; i < PP.FADERS_N; i++) {
+                PFader f = Fader[s, i];
+                int at = 7 * i;
+                o[at] = (byte)Clamp(f.T, 0, PP.FT_LAST);
+                o[at + 6] = (byte)Clamp(f.Col, 0, 16);
+                if (f.T == PP.FT_CC) {
+                    o[at + 1] = Cp(f.Ch, f.Port, false, false);
+                    o[at + 2] = (byte)Clamp(f.A, 0, 127); o[at + 3] = (byte)Clamp(f.B, 0, 127); o[at + 4] = (byte)Clamp(f.C, 0, 127);
+                } else if (f.T == PP.FT_VOL) {
+                    o[at + 2] = (byte)(f.A & 3);
+                } else if (f.T == PP.FT_ACTION) {
+                    int a = ActOf(c, actions, f.Plugin, f.Action, (s == PP.ALL ? "ALL PAGES" : "page " + (s + 1)) + " fader " + (i + 1));
+                    if (a < 0) o[at] = 0; else o[at + 2] = (byte)a;
+                }
+                string t = PP.CleanFTitle(f.Title.Length > 0 ? f.Title : f.T == PP.FT_VOL && f.A == PP.FV_APP ? f.Short() : "");
+                for (int k = 0; k < PP.FTN; k++) o[28 + 6 * i + k] = (byte)(k < t.Length ? t[k] : 0);
+            }
+            PBend e = Bend[s];
+            int b = 52;
+            o[b] = (byte)Clamp(e.T, 0, PP.BT_LAST);
+            if (e.T == PP.BT_DRAG) { o[b + 1] = (byte)Clamp(e.Speed, 1, 16); o[b + 2] = (byte)(e.Btn == 2 || e.Btn == 4 ? e.Btn : 1); }
+            else if (e.T == PP.BT_WHEEL) { o[b + 1] = (byte)(e.Axis & 1); o[b + 2] = (byte)Clamp(e.Speed, 1, 16); }
+            else if (e.T == PP.BT_JOG) {
+                o[b + 1] = (byte)e.UpMods; o[b + 2] = (byte)e.UpKey; o[b + 3] = (byte)e.DnMods; o[b + 4] = (byte)e.DnKey;
+                o[b + 5] = (byte)Clamp(e.Speed, 1, 16);
+                if (e.UpKey == 0 && e.DnKey == 0) o[b] = 0;        // (no key: the SMK would refuse it)
+            }
+            return o;
+        }
+
         static void Put(byte[] t, int slot, string title)
         {
             string s = PP.CleanTitle(title);
@@ -923,6 +1088,9 @@ namespace ArbiMouseHelper
         bool[] pedPg = new bool[PP.PAGES];                         // (v13) the SMK sent its page's pedal
         public volatile bool PPedSeen;                             // .. this link: the SMK has the PATCH pedal (v13 firmware)
         byte[] smkTitles = new byte[PP.PAGES * PP.SLOTS * PP.TN];
+        byte[][] smkFad = new byte[PP.FSETS][];                    // (faders) the SMK's sets as it sent them
+        bool[] fadOk = new bool[PP.FSETS];
+        public volatile bool PFadSeen;                             // .. this link: the SMK has PATCH faders
         bool pushed;                                               // this link: the master copy compared and sent
         List<string> stepApps = new List<string>();
         List<PSpot> stepSpots = new List<PSpot>();
@@ -933,6 +1101,7 @@ namespace ArbiMouseHelper
             PB = new PatchBook(P.Path == null ? null : Path.Combine(Path.GetDirectoryName(P.Path), "patch.ini"));
             for (int p = 0; p < PP.PAGES; p++) { smkPads[p] = new byte[(PP.PED + 1) * 12]; smkKnobs[p] = new byte[56]; }
             for (int s = 0; s < PP.SEQS; s++) smkPool[s] = new byte[48];
+            for (int s = 0; s < PP.FSETS; s++) smkFad[s] = new byte[PP.FREC];
             PatchBook.Compiled c0 = PB.Compile();
             stepApps = c0.StepApps;
             stepSpots = c0.Spots;
@@ -941,9 +1110,13 @@ namespace ArbiMouseHelper
         {
             PPSeen = false;
             pushed = false;
+            healN = 0;
             for (int i = 0; i < 64; i++) padBlk[i] = false;
             for (int i = 0; i < PP.PAGES; i++) knobPg[i] = pedPg[i] = false;
             PPedSeen = false;
+            PFadSeen = false;
+            for (int i = 0; i < PP.FSETS; i++) fadOk[i] = false;
+            FaderLinkUp();
             for (int i = 0; i < PP.SEQS; i++) seqOk[i] = false;
             Send(Proto.Msg(PP.GET, seq++, 1));                     // (every page and sequence; an older SMK: ignored)
         }
@@ -995,6 +1168,16 @@ namespace ArbiMouseHelper
                         n++;
                     }
                 }
+                for (int s = 0; s < PP.FSETS && PFadSeen; s++) {    // (faders) an SMK without them: none sent
+                    bool same = fadOk[s] && !all;
+                    for (int j = 0; j < PP.FREC && same; j++) same = c.Faders[s][j] == smkFad[s][j];
+                    if (same) continue;
+                    byte[] a = new byte[1 + PP.FREC];
+                    a[0] = (byte)s;
+                    Array.Copy(c.Faders[s], 0, a, 1, PP.FREC);
+                    Send(Proto.Msg(PP.FADERS, seq++, a));
+                    n++;
+                }
                 for (int s = 0; s < PP.SEQS; s++) {
                     bool same = seqOk[s] && !all;
                     for (int j = 0; j < 48 && same; j++) same = c.Pool[s][j] == smkPool[s][j];
@@ -1012,6 +1195,28 @@ namespace ArbiMouseHelper
                 n += SendPageNames();
                 PPSent = n;
                 pushed = true;
+                return n;
+            }
+        }
+        // every few seconds (the ping): the SMK's pads / knobs as it reported them against the master copy; a report it
+        // never got (or pages sent before V2 came up) sent again. -1: not checked, 0: the same, else the reports sent
+        int healN;
+        public int PatchHeal()
+        {
+            lock (this) {
+                if (!pushed || !Online || healN >= 3) return -1;   // (3 tries without the SMK agreeing: left)
+                PatchBook.Compiled c = PB.Compile(V2On, V2Comp);
+                bool differ = false;
+                for (int p = 0; p < PP.PAGES && !differ; p++) {
+                    for (int j = 0; j < 16 * 12 && !differ; j++) differ = padBlk[p * 4 + j / 48] && c.Pads[p][j] != smkPads[p][j];
+                    for (int j = 0; j < 56 && !differ; j++) differ = knobPg[p] && c.Knobs[p][j] != smkKnobs[p][j];
+                }
+                for (int s = 0; s < PP.FSETS && !differ; s++)
+                    for (int j = 0; j < PP.FREC && !differ; j++) differ = fadOk[s] && c.Faders[s][j] != smkFad[s][j];
+                if (!differ) { healN = 0; return 0; }
+                healN++;
+                int n = PushPatch(false);
+                Program.Log("PATCH pages: the SMK's differed from the master copy, " + n + " reports sent again");
                 return n;
             }
         }
@@ -1071,8 +1276,24 @@ namespace ArbiMouseHelper
                 padBlk[p * 4 + f / 4] = true;
                 break;
             }
+            case PP.FADERS_UP:                                     // (faders) set, 59
+                if (m[2] >= PP.FSETS) break;
+                Array.Copy(m, 3, smkFad[m[2]], 0, PP.FREC);
+                fadOk[m[2]] = true;
+                PFadSeen = true;
+                break;
+            case PP.FMOVE_UP:                                      // (faders) a SYSTEM VOLUME fader moved: set fader value
+                FaderMoved(m[2], m[3], m[4]);
+                return;
+            case PP.FGET_UP:                                       // (faders) the page shown (0xFF none): its levels
+                FaderWatch(m[2]);
+                return;
+            case PP.BEND_UP:                                       // (faders) MOUSE DRAG SNAP: set s16 now
+                BendIn(m[2], (short)(m[3] | m[4] << 8), m[5] != 0);
+                return;
             case PP.KNOBS_UP:
                 if (m[2] >= PP.PAGES) break;
+
                 Array.Copy(m, 3, smkKnobs[m[2]], 0, 56);
                 knobPg[m[2]] = true;
                 break;
@@ -1135,6 +1356,7 @@ namespace ArbiMouseHelper
         {
             string app = page < PP.PAGES && pad <= PP.PED ? PB.Pad[page, pad].App : idx < stepApps.Count ? stepApps[idx] : "";
             LastRun = app;
+            if (MuteApp(app)) return;                              // (faders) "sys:mute:..": a MUTE pad (PatchFaders.cs)
             if (Companion.RunApp(app)) return;                     // ("companion:<spec>": a Companion button, Companion.cs)
             if (string.IsNullOrEmpty(app) || NoLaunch) return;
             try {

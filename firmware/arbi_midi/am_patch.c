@@ -73,6 +73,30 @@ enum { AM_KT_NONE, AM_KT_CC, AM_KT_MOUSE, AM_KT_CWMIDI, AM_KT_CWKEY, AM_KT_MDRAG
 enum { AM_KA_X, AM_KA_Y, AM_KA_WHEEL, AM_KA_HWHEEL, AM_KA_N };   /* AM_KT_MOUSE's a; b the speed 1..16 */
 typedef struct { uint8_t t, cp, a, b, c, d, col; } am_pknob_t;
 typedef struct { am_ppad_t pad[AM_PP_PADS]; am_pknob_t knob[AM_PP_KNOBS]; } am_ppage_t;
+/* (faders) a PATCH page's 4 faders and its pitch bend wheel: sets 0..15 the pages', set 16 ALL PAGES (used on a page
+ * whose own slot is empty: a page's own assignment wins). Nothing set (t 0): the fader / the wheel does what it does
+ * on the other pages (the fader bank's CC, pitch bend). Kept in the POOL record after the sequences (they were 0s in
+ * every older record: nothing assigned).
+ * a fader: t (AM_FT_*), cp (channel, port), a b c d, col.  CC: a the CC, b c the range (b at the bottom, c the top);
+ *   VOL: a what (AM_FV_*): the helper sets that Windows level (APP: the app the helper's editor named);
+ *   ACTION: a helper plugin's action, slot a: TRIGGER type SET, the value 0..127 */
+#define AM_PP_FADERS 4u
+#define AM_PP_FSETS (AM_PP_PAGES + 1u)
+#define AM_PP_ALL AM_PP_PAGES                           /* the ALL PAGES set */
+#define AM_PP_FTN 6u                                    /* a fader's title: 6 characters (0-padded) */
+enum { AM_FT_NONE, AM_FT_CC, AM_FT_VOL, AM_FT_ACTION, AM_FT_N };
+enum { AM_FV_MASTER, AM_FV_MIC, AM_FV_APP, AM_FV_FOCUS, AM_FV_N };
+typedef struct { uint8_t t, cp, a, b, c, d, col; } am_pfader_t;
+/* the pitch bend wheel: t (AM_BT_*), then
+ *   DRAG: a the speed 1..16, b the button (1 LEFT, 2 RIGHT, 4 MIDDLE): the helper does it (AM_VH_PP_BEND_UP): off the
+ *         centre the button down where the pointer is, the pointer moved up / down faster the further the wheel is
+ *         bent; back at the centre for AM_PP_BSNAP_MS: the button up, the pointer back where it started;
+ *   WHEEL: a the axis (0 vertical, 1 horizontal), b the speed 1..16: the wheel scrolls, faster the further it is bent;
+ *   JOG: a b the shortcut bent up (mods, key), c d bent down, e the speed 1..16: tapped faster the further it is bent */
+enum { AM_BT_PITCH, AM_BT_DRAG, AM_BT_WHEEL, AM_BT_JOG, AM_BT_N };
+typedef struct { uint8_t t, a, b, c, d, e, res; } am_pbend_t;
+#define AM_PP_BSNAP_MS 300u
+#define AM_PP_BDEAD 256                                 /* (of 8192) the centre's dead zone */
 /* a step of a sequence (a key string, a multi-action) */
 enum { AM_SO_END, AM_SO_KEY, AM_SO_DOWN, AM_SO_UP, AM_SO_CHAR, AM_SO_DELAY, AM_SO_CC, AM_SO_NOTE, AM_SO_CLICK,
        AM_SO_MOVEX, AM_SO_MOVEY, AM_SO_WHEEL, AM_SO_APP, AM_SO_NEXT, AM_SO_BTNDN, AM_SO_BTNUP, AM_SO_SX, AM_SO_SPOT,
@@ -96,11 +120,19 @@ typedef struct {
     uint32_t res;
     union {
         am_ppage_t pg[AM_PP_PAGES];
-        am_pstep_t pool[AM_PP_SEQS][AM_PP_STEPS];
+        struct {                                        /* the POOL record: the sequences, (faders) the faders, bends */
+            am_pstep_t pool[AM_PP_SEQS][AM_PP_STEPS];
+            am_pfader_t fd[AM_PP_FSETS][AM_PP_FADERS];
+            char ft[AM_PP_FSETS][AM_PP_FADERS][AM_PP_FTN];
+            am_pbend_t bend[AM_PP_FSETS];
+        };
     } u;
-    uint8_t reserved[4096u - 16u - 3968u - 4u];
+    uint8_t reserved[4096u - 16u - 4075u - 4u];
     uint32_t crc;
 } am_pprec_t;
+_Static_assert(sizeof(am_pfader_t) == 7u && sizeof(am_pbend_t) == 7u, "the fader / bend slots");
+_Static_assert(AM_PP_SEQS * AM_PP_STEPS * 3u + AM_PP_FSETS * AM_PP_FADERS * (7u + AM_PP_FTN) + AM_PP_FSETS * 7u == 4075u,
+               "the POOL record's room");
 typedef struct {
     uint32_t magic;
     uint16_t ver, size;
@@ -125,6 +157,25 @@ typedef struct {
 static struct {
     am_ppage_t pg[AM_PP_PAGES];
     am_pstep_t pool[AM_PP_SEQS][AM_PP_STEPS];
+    am_pfader_t fd[AM_PP_FSETS][AM_PP_FADERS];          /* (faders) kept with the sequences */
+    char ft[AM_PP_FSETS][AM_PP_FADERS][AM_PP_FTN];
+    am_pbend_t bend[AM_PP_FSETS];
+    struct {                                            /* (faders) what moves now */
+        uint8_t v[AM_PP_FSETS][AM_PP_FADERS];           /* a slot's value (0..127; 0xFF not known) */
+        uint8_t pick;                                   /* bit per fader: taken over on this page */
+        uint8_t want[AM_PP_FADERS];                     /* a VOL / ACTION value to send (0xFF none) */
+        uint8_t wset[AM_PP_FADERS];                     /* .. its set */
+        uint32_t set_ms[AM_PP_FADERS];                  /* the last sent (AM_VOL_SET_MS apart, the last always) */
+        uint8_t last;                                   /* the fader moved last */
+        uint32_t show_ms;                               /* the strip shows the faders (fm1_ms | 1) */
+        uint16_t get_sig, get_up;                       /* the page whose helper levels were asked (page + 1, 0 none) */
+        uint32_t up;                                    /* sets to send up (bit per set) */
+        int16_t b;                                      /* the wheel's bend now (-8192..8191) */
+        uint8_t bset, bon, bsent_on;                    /* the bend's set; off the centre; DRAG: sent off the centre */
+        int16_t bsent;                                  /* DRAG: the bend sent last */
+        uint32_t bsent_ms, bcen_ms;                     /* .. when; back at the centre since (fm1_ms | 1) */
+        uint32_t bacc, b_ms;                            /* WHEEL / JOG: the rate's sum (1/65536 of a step); last poll */
+    } fx;
     char st[AM_PP_PAGES * AM_PP_SLOTS][AM_PP_TN];
     char act[AM_PP_ACTS][2][AM_V2_ID];                  /* the plugin action slots (kept with the titles) */
     int8_t sec[3];                                      /* the live sector of PAGES (sec[1]) / POOL (sec[2]); -1 none */
@@ -165,6 +216,7 @@ static struct {
     uint16_t ped_latch, up_ped;                         /* .. TOGGLE pedals on (bit per page); pedals to send up */
 } apt;
 static void am_pp_kd_end(void);
+static void am_pp_bend_end(void);
 static union {
     am_pprec_t r;
     am_psrec_t s;
@@ -253,7 +305,57 @@ static int am_pp_page_used(uint32_t pg)                 /* anything on the page,
     for (i = 0; i < AM_PP_KNOBS; i++)
         if (apt.pg[pg % AM_PP_PAGES].knob[i].t)
             return 1;
-    return 0;
+    for (i = 0; i < AM_PP_FADERS; i++)
+        if (apt.fd[pg % AM_PP_PAGES][i].t)
+            return 1;
+    return apt.bend[pg % AM_PP_PAGES].t != AM_BT_PITCH;
+}
+/* (faders) a fader slot, a bend slot, a title as the helper may set them */
+static int am_pp_fader_ok(const am_pfader_t *f)
+{
+    if (f->t >= AM_FT_N || f->col > 16u || ((f->cp >> 4) & 3u) > 2u)
+        return 0;
+    if (f->t == AM_FT_CC)
+        return f->a <= 127u && f->b <= 127u && f->c <= 127u;
+    if (f->t == AM_FT_VOL)
+        return f->a < AM_FV_N;
+    if (f->t == AM_FT_ACTION)
+        return f->a < AM_PP_ACTS;
+    return 1;
+}
+static int am_pp_bend_ok(const am_pbend_t *b)
+{
+    if (b->t >= AM_BT_N)
+        return 0;
+    if (b->t == AM_BT_DRAG)
+        return b->a >= 1u && b->a <= 16u && (b->b == 1u || b->b == 2u || b->b == 4u);
+    if (b->t == AM_BT_WHEEL)
+        return b->a <= 1u && b->b >= 1u && b->b <= 16u;
+    if (b->t == AM_BT_JOG)
+        return b->e >= 1u && b->e <= 16u && (b->b || b->d);
+    return 1;
+}
+static int am_pp_ftitle_ok(const char *t)
+{
+    uint32_t i;
+    for (i = 0; i < AM_PP_FTN; i++)
+        if (t[i] && !((t[i] >= 'A' && t[i] <= 'Z') || (t[i] >= '0' && t[i] <= '9') || t[i] == ' '))
+            return 0;
+    return 1;
+}
+/* the fader slot that plays on page pg: the page's own, else ALL PAGES' (0: neither set); *set: which */
+static const am_pfader_t *am_pp_fslot(uint32_t pg, uint32_t i, uint32_t *set)
+{
+    pg %= AM_PP_PAGES;
+    i &= 3u;
+    *set = apt.fd[pg][i].t ? pg : AM_PP_ALL;
+    return apt.fd[*set][i].t ? &apt.fd[*set][i] : 0;
+}
+static const am_pbend_t *am_pp_bslot(uint32_t pg, uint32_t *set)
+{
+    pg %= AM_PP_PAGES;
+    *set = apt.bend[pg].t ? pg : AM_PP_ALL;
+    return apt.bend[*set].t ? &apt.bend[*set] : 0;
 }
 
 /* ---- the flash ---- */
@@ -286,12 +388,36 @@ static int am_psrec_valid(const am_psrec_t *r)
 }
 static uint32_t am_pp_st_crc(void) { return am_crc32(apt.st, sizeof apt.st); }
 static uint32_t am_pp_act_crc(void) { return am_crc32(apt.act, sizeof apt.act); }
+/* a POOL record's sequences, (faders) its faders and bends: a slot not valid left empty (an older record: 0s, empty) */
+static void am_pp_load_pool(const am_pprec_t *r)
+{
+    uint32_t i, j;
+    memcpy(apt.pool, r->u.pool, sizeof apt.pool);
+    memcpy(apt.fd, r->u.fd, sizeof apt.fd);
+    memcpy(apt.ft, r->u.ft, sizeof apt.ft);
+    memcpy(apt.bend, r->u.bend, sizeof apt.bend);
+    for (i = 0; i < AM_PP_FSETS; i++) {
+        for (j = 0; j < AM_PP_FADERS; j++) {
+            if (!am_pp_fader_ok(&apt.fd[i][j]))
+                memset(&apt.fd[i][j], 0, sizeof apt.fd[i][j]);
+            if (!am_pp_ftitle_ok(apt.ft[i][j]))
+                memset(apt.ft[i][j], 0, AM_PP_FTN);
+        }
+        if (!am_pp_bend_ok(&apt.bend[i]))
+            memset(&apt.bend[i], 0, sizeof apt.bend[i]);
+    }
+}
 /* the newest valid PAGES and POOL records (or nothing set), the slots' titles (or none) */
 static void am_pp_load(void)
 {
     uint32_t s, k, best[3] = {0, 0, 0};
     memset(apt.pg, 0, sizeof apt.pg);
     memset(apt.pool, 0, sizeof apt.pool);
+    memset(apt.fd, 0, sizeof apt.fd);
+    memset(apt.ft, 0, sizeof apt.ft);
+    memset(apt.bend, 0, sizeof apt.bend);
+    memset(apt.fx.v, 0xFF, sizeof apt.fx.v);
+    memset(apt.fx.want, 0xFF, sizeof apt.fx.want);
     apt.sec[0] = apt.sec[1] = apt.sec[2] = -1;
     apt.seq = 0;
     for (s = 0; s < 3u; s++) {
@@ -306,7 +432,7 @@ static void am_pp_load(void)
                 if (k == AM_PPR_PAGES)
                     memcpy(apt.pg, am_pp_buf.r.u.pg, sizeof apt.pg);
                 else
-                    memcpy(apt.pool, am_pp_buf.r.u.pool, sizeof apt.pool);
+                    am_pp_load_pool(&am_pp_buf.r);
             }
             if ((int32_t)(am_pp_buf.r.seq - apt.seq) > 0)
                 apt.seq = am_pp_buf.r.seq;
@@ -349,8 +475,12 @@ static int am_pp_save(uint32_t kind)
     am_pp_buf.r.seq = apt.seq + 1u;
     if (kind == AM_PPR_PAGES)
         memcpy(am_pp_buf.r.u.pg, apt.pg, sizeof apt.pg);
-    else
+    else {
         memcpy(am_pp_buf.r.u.pool, apt.pool, sizeof apt.pool);
+        memcpy(am_pp_buf.r.u.fd, apt.fd, sizeof apt.fd);
+        memcpy(am_pp_buf.r.u.ft, apt.ft, sizeof apt.ft);
+        memcpy(am_pp_buf.r.u.bend, apt.bend, sizeof apt.bend);
+    }
     am_pp_buf.r.crc = am_crc32(&am_pp_buf.r, 4096u - 4u);
     off = AM_PP_LO + s * 4096u;
     if (am_fl_erase(off) || am_fl_prog(off, &am_pp_buf.r, 4096u) || am_pp_readback(off, &am_pp_buf.r)) {
@@ -761,6 +891,8 @@ static void am_pp_goto(uint32_t pg)
     if (apt.abtn)
         am_pp_abs(0, apt.ax, apt.ay);
     am_pp_kd_end();                                     /* (a drag knob: let go on the page it started on) */
+    am_pp_bend_end();                                   /* (faders) the bend's drag let go, the faders taken over again */
+    apt.fx.pick = 0;
     apt.page = (uint8_t)(pg % AM_PP_PAGES);
     apt.last_ms = 0;
     apt.lastp = 0;
@@ -1093,6 +1225,232 @@ static void am_pp_knob(uint32_t i, int32_t d)
     am.dirty |= AM_D_CARDS;
 }
 
+/* ---- (faders) the 4 faders and the pitch bend wheel on a PATCH page ---- */
+/* a fader slot's name: its title, else what it does ("CC 74", "MASTER", the plugin action's) */
+static void am_pp_fname(uint32_t set, uint32_t i, char *b, uint32_t n)
+{
+    static const char *const VN[AM_FV_N] = {"MASTER", "MIC", "APP", "FOCUS"};
+    const am_pfader_t *f = &apt.fd[set % AM_PP_FSETS][i & 3u];
+    uint32_t k;
+    char c[8];
+    for (k = 0; k < AM_PP_FTN && k + 1u < n && apt.ft[set % AM_PP_FSETS][i & 3u][k]; k++)
+        b[k] = apt.ft[set % AM_PP_FSETS][i & 3u][k];
+    b[k] = 0;
+    if (k)
+        return;
+    if (f->t == AM_FT_CC) {
+        str_cpy(b, "CC ", n);
+        fmt_int(c, f->a);
+        str_cpy(b + str_len(b), c, n - str_len(b));
+    } else if (f->t == AM_FT_VOL) {
+        str_cpy(b, VN[f->a % AM_FV_N], n);
+    } else if (f->t == AM_FT_ACTION) {
+        am_pp_act_name(f->a, b, n);
+    }
+}
+/* a CC fader's value sent for the fader at pos (its range: b at the bottom, c at the top) */
+static uint32_t am_pp_fcc(const am_pfader_t *f, uint32_t pos)
+{
+    return f->b <= f->c ? f->b + (f->c - f->b) * pos / 127u : f->b - (f->b - f->c) * pos / 127u;
+}
+/* fader i moved to val on the PATCH page shown; 0: nothing set there (the fader does what it does elsewhere) */
+static int am_pp_fader(uint32_t i, int32_t val)
+{
+    uint32_t set, pos = (uint32_t)(val < 0 ? 0 : val > 127 ? 127 : val), prev, t, bit;
+    const am_pfader_t *f;
+    i &= 3u;
+    bit = 1u << i;
+    f = am_pp_fslot(apt.page, i, &set);
+    if (!f || am.learn)
+        return 0;
+    prev = am.fphys[i];
+    if (prev != 0xFFu) {                                /* (the jitter filter, as the fader banks') */
+        uint32_t d = pos > prev ? pos - prev : prev - pos;
+        if (!d || (d == 1u && fm1_ms - am.fmove_ms[i] >= AM_FJIT_MS && pos != 0u && pos != 127u))
+            return 1;
+    }
+    am.fmove_ms[i] = fm1_ms;
+    am.fphys[i] = (uint8_t)pos;
+    t = apt.fx.v[set][i];
+    if (!(apt.fx.pick & bit)) {                         /* soft takeover: its value reached or crossed */
+        uint32_t d = t == 0xFFu ? 0u : pos > t ? pos - t : t - pos;
+        if (t == 0xFFu || d <= 1u || (prev != 0xFFu && ((prev <= t && pos >= t) || (prev >= t && pos <= t))))
+            apt.fx.pick |= (uint8_t)bit;
+    }
+    if (apt.fx.pick & bit) {
+        apt.fx.v[set][i] = (uint8_t)pos;
+        if (f->t == AM_FT_CC) {
+            am_pp_midi(f->cp, AM_M_CC, f->a, am_pp_fcc(f, pos));
+        } else {                                        /* (VOL, ACTION: am_pp_fpoll, AM_VOL_SET_MS apart) */
+            apt.fx.want[i] = (uint8_t)pos;
+            apt.fx.wset[i] = (uint8_t)set;
+        }
+        if (f->t == AM_FT_VOL && !amm.linked)
+            am_say("NO HELPER", 0);
+    }
+    if (apt.fx.last != i || !apt.fx.show_ms)
+        am_mouse_sel_up(9, apt.page * AM_PP_FADERS + i);   /* (the helper's editor: this fader) */
+    apt.fx.last = (uint8_t)i;
+    apt.fx.show_ms = fm1_ms | 1u;
+    am.wstrip_ms = 0;
+    am.prog_ms = 0;
+    am.dirty |= AM_D_STRIP;
+    return 1;
+}
+/* a helper fader's level (AM_VH_PP_FVAL set fader value, 0xFF none): taken over again when it changed outside */
+static void am_pp_fval(uint32_t s, uint32_t i, uint32_t lv)
+{
+    uint32_t cur;
+    i &= 3u;
+    if (s >= AM_PP_FSETS)
+        return;
+    if (lv > 127u) {
+        apt.fx.v[s][i] = 0xFF;
+        return;
+    }
+    if (am_pp_fslot(apt.page, i, &cur) && cur == s && ((apt.fx.pick >> i) & 1u)) {
+        uint32_t v = apt.fx.v[s][i], d = v == 0xFFu ? 255u : lv > v ? lv - v : v - lv;
+        if (apt.fx.want[i] != 0xFFu || fm1_ms - apt.fx.set_ms[i] < AM_VOL_ECHO_MS || d <= 2u)
+            return;                                     /* (our own setting coming back) */
+        apt.fx.pick &= (uint8_t)~(1u << i);             /* changed outside (the Windows mixer): take over again */
+    }
+    apt.fx.v[s][i] = (uint8_t)lv;
+    if (apt.fx.show_ms)
+        am.dirty |= AM_D_STRIP;
+}
+/* the pitch bend wheel moved on the PATCH page shown; 0: PITCH BEND there (sent as before) */
+static int am_pp_bend(int32_t v)
+{
+    uint32_t set;
+    const am_pbend_t *b = am_pp_bslot(apt.page, &set);
+    int on = v > AM_PP_BDEAD || v < -AM_PP_BDEAD;
+    if (!b || am.learn)
+        return 0;
+    if (on && !apt.fx.bon) {
+        if (b->t == AM_BT_DRAG && !amm.linked)
+            am_say("BEND DRAG: NO HELPER", 0);
+        apt.fx.bacc = 1000000u;                         /* (WHEEL, JOG: one step at once, a flick is one) */
+        apt.fx.b_ms = fm1_ms;
+    }
+    if (on)
+        apt.fx.bcen_ms = 0;
+    else if (apt.fx.bon)
+        apt.fx.bcen_ms = fm1_ms | 1u;
+    apt.fx.bon = (uint8_t)on;
+    apt.fx.b = (int16_t)v;
+    apt.fx.bset = (uint8_t)set;
+    am.bend = (int16_t)v;                               /* (the strip's wheel bar) */
+    am.wlast = 0;
+    am.wstrip_ms = fm1_ms | 1u;
+    am.fstrip_ms = 0;
+    apt.fx.show_ms = 0;
+    am.dirty |= AM_D_STRIP;
+    return 1;
+}
+static void am_pp_bend_end(void)                        /* (a page left) the wheel let go: DRAG snaps back at once */
+{
+    apt.fx.b = 0;
+    apt.fx.bon = 0;
+    apt.fx.bcen_ms = 0;
+    if (apt.fx.bsent_on && amm.linked) {
+        uint8_t a[4];
+        a[0] = apt.fx.bset;
+        a[1] = a[2] = 0;
+        a[3] = 1;                                       /* (now: no wait at the centre) */
+        if (am_vh_send(AM_VH_PP_BEND_UP, a, 4))
+            apt.fx.bsent_on = 0;
+    }
+    apt.fx.bsent = 0;
+}
+static void am_pp_fpoll(void)
+{
+    uint32_t i;
+    uint16_t sig;
+    const am_pbend_t *b;
+    for (i = 0; i < AM_PP_FADERS; i++) {                /* VOL, ACTION: the value wanted, AM_VOL_SET_MS apart */
+        const am_pfader_t *f = &apt.fd[apt.fx.wset[i] % AM_PP_FSETS][i];
+        if (apt.fx.want[i] == 0xFFu || fm1_ms - apt.fx.set_ms[i] < AM_VOL_SET_MS)
+            continue;
+        if (f->t == AM_FT_VOL && amm.linked) {
+            uint8_t a[3];
+            a[0] = apt.fx.wset[i];
+            a[1] = (uint8_t)i;
+            a[2] = apt.fx.want[i];
+            if (!am_vh_send(AM_VH_PP_FMOVE_UP, a, 3))
+                continue;                               /* (the ring full: next time) */
+        } else if (f->t == AM_FT_ACTION) {
+            am_pp_act(f->a, AM_V2T_SET, apt.fx.want[i], 8, apt.page, i);
+        }
+        apt.fx.want[i] = 0xFF;
+        apt.fx.set_ms[i] = fm1_ms;
+    }
+    if (apt.fx.show_ms && fm1_ms - apt.fx.show_ms >= 1500u) {
+        apt.fx.show_ms = 0;
+        am.dirty |= AM_D_STRIP;
+    }
+    sig = 0;                                            /* the helper watches the levels of the page shown (VOL) */
+    for (i = 0; i < AM_PP_FADERS && am.page == AM_PG_PATCH; i++) {
+        uint32_t s;
+        const am_pfader_t *f = am_pp_fslot(apt.page, i, &s);
+        if (f && f->t == AM_FT_VOL)
+            sig = (uint16_t)(apt.page + 1u);
+    }
+
+    if (!amm.linked)
+        apt.fx.get_up = 0;                              /* (a new link: the helper watches no page) */
+    else if (sig != apt.fx.get_up && am_vq_w - am_vq_r < AM_VQ / 2u) {
+        uint8_t a[1];
+        a[0] = (uint8_t)(sig ? sig - 1u : 0xFFu);
+        if (am_vh_send(AM_VH_PP_FGET_UP, a, 1))
+            apt.fx.get_up = sig;
+    }
+    if (am.page != AM_PG_PATCH && (apt.fx.bon || apt.fx.bsent_on || apt.fx.bcen_ms))
+        am_pp_bend_end();
+    b = apt.bend[apt.fx.bset % AM_PP_FSETS].t ? &apt.bend[apt.fx.bset % AM_PP_FSETS] : 0;
+    if (apt.fx.bcen_ms && fm1_ms - apt.fx.bcen_ms >= AM_PP_BSNAP_MS)
+        apt.fx.bcen_ms = 0;
+    if (b && b->t == AM_BT_DRAG && amm.linked) {        /* DRAG: the bend to the helper (it drags, it snaps back) */
+        int32_t s = apt.fx.bon ? apt.fx.b : 0, d = s - apt.fx.bsent;
+        if ((s != apt.fx.bsent || (s && !apt.fx.bsent_on)) && (!s || d >= 64 || d <= -64 || (s > 0) != (apt.fx.bsent > 0)) &&
+            fm1_ms - apt.fx.bsent_ms >= 15u) {
+            uint8_t a[4];
+            a[0] = apt.fx.bset;
+            a[1] = (uint8_t)s;
+            a[2] = (uint8_t)((uint32_t)s >> 8);
+            a[3] = 0;
+            if (am_vh_send(AM_VH_PP_BEND_UP, a, 4)) {
+                apt.fx.bsent = (int16_t)s;
+                apt.fx.bsent_ms = fm1_ms;
+                apt.fx.bsent_on = (uint8_t)(s != 0);
+            }
+        }
+    } else if (b && apt.fx.bon && (b->t == AM_BT_WHEEL || b->t == AM_BT_JOG)) {
+        /* the acceleration: steps a second = speed x (1/4 + 15/4 x^2), x how far it is bent past the dead zone (0..1) */
+        int32_t v = apt.fx.b, av = v < 0 ? -v : v;
+        uint32_t dt = fm1_ms - apt.fx.b_ms, x, x2, sp = b->t == AM_BT_WHEEL ? b->b : b->e, n = 0;
+        apt.fx.b_ms = fm1_ms;
+        dt = dt > 50u ? 50u : dt;
+        x = (uint32_t)(av - AM_PP_BDEAD) * 256u / (8192u - AM_PP_BDEAD);
+        x = x > 256u ? 256u : x;
+        x2 = x * x;                                     /* (0..65536) */
+        apt.fx.bacc += sp * (250u + 3750u * x2 / 65536u) * dt;
+        while (apt.fx.bacc >= 1000000u && n < 4u) {     /* (1 000 000: one step) */
+            apt.fx.bacc -= 1000000u;
+            n++;
+            if (b->t == AM_BT_WHEEL) {
+                am_hid_push(0, 0, 0, b->a ? 0 : (v > 0 ? 1 : -1), b->a ? (v > 0 ? 1 : -1) : 0);
+            } else if (am_hq_w - am_hq_r <= AM_HQ - 4u) {
+                if (v > 0)
+                    am_pp_tap(b->a, b->b);
+                else
+                    am_pp_tap(b->c, b->d);
+            }
+        }
+        if (apt.fx.bacc >= 1000000u)
+            apt.fx.bacc = 999999u;                      /* (no backlog) */
+    }
+}
+
 /* the PATCH button, the PATCH pages' own controls (am_ctrl_event, MIDI CTRL); 1 = taken */
 static int am_pp_event(const am_ev_t *e)
 {
@@ -1167,6 +1525,10 @@ static int am_pp_event(const am_ev_t *e)
         am_pp_knob(e->id, e->val);
         return 1;
     }
+    if (e->kind == AM_EV_FADER && e->id < 4u)          /* (faders) set there: its action; else the fader bank's */
+        return am_pp_fader(e->id, e->val);
+    if (e->kind == AM_EV_BEND)                          /* (faders) set there: DRAG, WHEEL, JOG; else pitch bend */
+        return am_pp_bend(e->val);
     if (e->kind == AM_EV_BTN) {
         switch (e->id) {
         case AM_B_LEFT:
@@ -1273,6 +1635,7 @@ static void am_pp_vh_in(const uint8_t *m)
             apt.up_knobs = 0xFFFFu;
             apt.up_seqs = ~(uint64_t)0;
             apt.up_ped = 0xFFFFu;
+            apt.fx.up = (1u << AM_PP_FSETS) - 1u;      /* (faders) */
         }
         if (m[2] & 2u)
             apt.up_st = 0;
@@ -1310,6 +1673,31 @@ static void am_pp_vh_in(const uint8_t *m)
         am.dirty |= AM_D_CARDS | AM_D_PADS | AM_D_STRIP;
         break;
     }
+    case AM_VH_PP_FADERS:                               /* (faders) set, 4 x 7, 4 x 6 titles, the bend 7 */
+        ok = m[2] < AM_PP_FSETS;
+        for (i = 0; i < AM_PP_FADERS && ok; i++)
+            ok = am_pp_fader_ok((const am_pfader_t *)(m + 3 + 7u * i)) && am_pp_ftitle_ok((const char *)(m + 31 + 6u * i));
+        ok = ok && am_pp_bend_ok((const am_pbend_t *)(m + 55));
+        if (ok) {
+            memcpy(apt.fd[m[2]], m + 3, 7u * AM_PP_FADERS);
+            memcpy(apt.ft[m[2]], m + 31, AM_PP_FTN * AM_PP_FADERS);
+            memcpy(&apt.bend[m[2]], m + 55, 7u);
+            apt.pl_ms = fm1_ms | 1u;
+            apt.sets++;
+            apt.fx.pick = 0;
+            if (am.page == AM_PG_PATCH)
+                apt.fx.get_up = 0xFFFFu;                /* (the helper asked for this page's levels again) */
+
+        } else {
+            apt.refused++;
+        }
+        if (m[2] < AM_PP_FSETS)
+            apt.fx.up |= 1u << m[2];
+        am.dirty |= AM_D_STRIP;
+        break;
+    case AM_VH_PP_FVAL:                                 /* (faders) set, fader, a helper level (0xFF none) */
+        am_pp_fval(m[2], m[3], m[4]);
+        return;
     case AM_VH_PP_KNOBS:                                /* page, 8 x 7 */
         ok = m[2] < AM_PP_PAGES;
         for (i = 0; i < AM_PP_KNOBS && ok; i++)
@@ -1450,6 +1838,17 @@ static void am_pp_upload(void)
             apt.up_knobs &= (uint16_t)~(1u << i);
         return;
     }
+    if (apt.fx.up) {                                    /* (faders) a set: set, 4 x 7, 4 x 6, the bend 7 */
+        for (i = 0; i < AM_PP_FSETS && !((apt.fx.up >> i) & 1u); i++)
+            ;
+        a[0] = (uint8_t)i;
+        memcpy(a + 1, apt.fd[i], 7u * AM_PP_FADERS);
+        memcpy(a + 29, apt.ft[i], AM_PP_FTN * AM_PP_FADERS);
+        memcpy(a + 53, &apt.bend[i], 7u);
+        if (am_vh_send(AM_VH_PP_FADERS_UP, a, 60))
+            apt.fx.up &= ~(1u << i);
+        return;
+    }
     if (apt.up_seqs) {
         for (i = 0; i < 64u && !((apt.up_seqs >> i) & 1u); i++)
             ;
@@ -1473,6 +1872,8 @@ static void am_pp_upload(void)
 static void am_pp_poll(void)
 {
     am_pp_run_poll();
+    am_pp_fpoll();                                      /* (faders) */
+
     if (apt.pg_ms && (int32_t)(fm1_ms - apt.pg_ms) >= (int32_t)AM_PP_SAVE_MS) {
         apt.pg_ms = 0;
         am_pp_save(AM_PPR_PAGES);

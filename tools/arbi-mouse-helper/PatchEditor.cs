@@ -97,16 +97,16 @@ namespace ArbiMouseHelper
             help.Height = 90;
             help.Visible = false;
             int by = PatchGrid.CardStyle != 0 ? 330 : 438;
-            ppedal = B(ppan, "SUSTAIN PEDAL", 392, by, 270, 26, delegate { PSelect(0, PP.PED); });   // (v13)
+            ppedal = B(ppan, "SUSTAIN PEDAL", 340, by, 216, 26, delegate { PSelect(0, PP.PED); });   // (v13)
             Button cmp = null;
-            cmp = B(ppan, "COMPANION  ▾", 668, by, 116, 26, delegate { CompanionMenu(cmp); });   // (Companion.cs)
+            cmp = B(ppan, "COMPANION  ▾", 792, by, 162, 26, delegate { CompanionMenu(cmp); });   // (Companion.cs)
             ppedal.TextAlign = ContentAlignment.MiddleLeft;
-            Button hb = B(ppan, "?  HOW PATCH PAGES WORK", 184, by, 200, 26, null);
+            Button hb = B(ppan, "?  HOW IT WORKS", 184, by, 150, 26, null);
             if (PatchGrid.CardStyle != 0) { help.Top = 366; help.Height = 120; BuildPatchActions(); }
             hb.Click += delegate {
                 help.Visible = !help.Visible;
                 if (help.Visible) help.BringToFront();
-                hb.Text = (help.Visible ? "×  " : "?  ") + "HOW PATCH PAGES WORK";
+                hb.Text = (help.Visible ? "×  " : "?  ") + "HOW IT WORKS";
             };
 
             pinsp = new Panel();
@@ -114,6 +114,7 @@ namespace ArbiMouseHelper
             pinsp.SetBounds(792, 0, 416, 640);
             pinsp.Anchor = AnchorStyles.Top | AnchorStyles.Right | AnchorStyles.Bottom;
             ppan.Controls.Add(pinsp);
+            BuildFaders(by);                                       // (faders: PatchFaderEditor.cs) the faders, the bend
             pphead = L(pinsp, "Select a pad or a knob", 14, 10, 390, TXT, 13f, true);
             ppdoes = L(pinsp, "", 14, 38, 390, DIM, 9f, false);
             ltitle = L(pinsp, "TITLE  (8: A-Z 0-9 space)", 14, 62, 160, DIM, 8.5f, false);
@@ -454,7 +455,7 @@ namespace ArbiMouseHelper
         }
         void PSet(Action<PPad> pad, Action<PKnob> knob)
         {
-            if (PSelIdx < 0) return;
+            if (PSelIdx < 0 || PSelKind >= 2) return;              // (faders: FSet)
             if (PSelKind == 0) { if (pad != null) pad(PW().Pad[PPage, PSelIdx]); }
             else if (knob != null) knob(PW().Knob[PPage, PSelIdx]);
             ppdoes.Text = PDoes();
@@ -507,6 +508,7 @@ namespace ArbiMouseHelper
         string PDoes()
         {
             if (PSelIdx < 0) return "";
+            if (PSelKind >= 2) return FDoes();                     // (faders)
             string s = PSelKind == 0 ? PW().Pad[PPage, PSelIdx].Describe() : PW().Knob[PPage, PSelIdx].Describe();
             string ac = PSelKind == 0 ? PW().Pad[PPage, PSelIdx].Action : PW().Knob[PPage, PSelIdx].Action;
             string pn = ProfileActionName(ac);                     // (Profiles.cs: "p:<id>" as the profile's name)
@@ -548,6 +550,7 @@ namespace ArbiMouseHelper
             ppedal.Text = "SUSTAIN PEDAL:  " + (d.Used ? PP.PK_NAMES[Math.Min(d.T, PP.PK_NAMES.Length - 1)] : "CC 64 (not set)");
             ppedal.BackColor = PSelKind == 0 && PSelIdx == PP.PED ? Color.FromArgb(150, 20, 26) : KEY;
             ppedal.ForeColor = d.Used ? TXT : DIM;
+            FBendText();                                           // (faders) the bend slot, the fader tiles
         }
         void PSmkText()
         {
@@ -583,6 +586,11 @@ namespace ArbiMouseHelper
             bool pad = PSelKind == 0;
             foreach (Control c in pinsp.Controls) c.Visible = false;
             pphead.Visible = ppdoes.Visible = true;
+            if (PSelKind >= 2 && PSelIdx >= 0) {                   // (faders) a fader, the bend: their own panel
+                FRefill();
+                loading = was;
+                return;
+            }
             if (PSelIdx < 0) {
                 pphead.Text = "Select a pad or a knob";
                 ppdoes.Text = "Click one in the middle, or use it on the SMK (a PATCH page shown).";
@@ -1050,17 +1058,17 @@ namespace ArbiMouseHelper
             return b == null ? "Not sent: " + why : b.Count + " bytes: " + PP.Hex(b);
         }
         bool PCanPaste(int kind) { return kind == 0 ? clipPad != null : clipKnob != null; }
-        static string PName(int kind, int i) { return (kind == 0 ? "PAD " : "KNOB ") + (i + 1); }
+        static string PName(int kind, int i) { return kind == 3 ? "PITCH BEND" : (kind == 0 ? "PAD " : kind == 2 ? "FADER " : "KNOB ") + (i + 1); }
         void PCopy(int kind, int i)
         {
-            if (i < 0) return;
+            if (i < 0 || kind >= 2) return;
             if (kind == 0) clipPad = PatchBook.CopyOf(PW().Pad[PPage, i], i);
             else clipKnob = PatchBook.CopyOf(PW().Knob[PPage, i], PPage);
             status.Text = "Copied PATCH " + (PPage + 1) + " " + PName(kind, i) + ": right-click another, Paste (Ctrl+V)";
         }
         void PPaste(int kind, int i)
         {
-            if (i < 0 || !PCanPaste(kind)) return;
+            if (i < 0 || kind >= 2 || !PCanPaste(kind)) return;
             if (kind == 0) PW().Pad[PPage, i] = clipPad.Clone();
             else PW().Knob[PPage, i] = clipKnob.Clone();
             PEdited(kind, i, "Pasted onto ");
@@ -1068,6 +1076,7 @@ namespace ArbiMouseHelper
         void PClear(int kind, int i)
         {
             if (i < 0) return;
+            if (kind >= 2) { FClear(kind, i); return; }            // (faders)
             if (kind == 0) PW().Pad[PPage, i] = new PPad();
             else PW().Knob[PPage, i] = new PKnob();
             PEdited(kind, i, "Cleared ");
@@ -1106,6 +1115,11 @@ namespace ArbiMouseHelper
                 PSelect(0, i % 16);
                 pgrid.Flash(0, i % 16);
                 status.Text = "From the SMK: PATCH " + (PPage + 1) + " PAD " + (i % 16 + 1);
+            } else if (kind == PP.SK_FADER) {                      // (faders)
+                PPage = (i / 4) & 15;
+                PSelect(2, i % 4);
+                fcol.Flash(i % 4);
+                status.Text = "From the SMK: PATCH " + (PPage + 1) + " FADER " + (i % 4 + 1);
             } else if (kind == PP.SK_KNOB) {
                 PPage = (i / 8) & 15;
                 PSelect(1, i % 8);
@@ -1119,7 +1133,11 @@ namespace ArbiMouseHelper
         // Save and send: the staged pages become the master copy, the SMK gets what differs
         string PatchSave()
         {
-            if (!ppDirty || ppWork == null) return "";
+            if (!ppDirty || ppWork == null) {                     // (no edit: the master copy sent again, whole)
+                if (!h.Online || !h.PPSeen) return "";
+                int na = h.PushPatch(true);
+                return na > 0 ? "PATCH pages sent again (" + na + " reports)." : "";
+            }
             PatchBook.Compiled c = ppWork.Compile();
             lock (h) {
                 h.PB = ppWork;
@@ -1146,10 +1164,12 @@ namespace ArbiMouseHelper
         TreeView atree;
         static readonly string[,] PGROUPS = { { "MIDI", "\uEC4F" }, { "MOUSE", "\uE962" }, { "KEYBOARD", "\uE765" }, { "TEXT", "\uE8D2" },
                                               { "APP", "\uE8A7" }, { "MULTI-ACTION", "\uE8FD" }, { "PLUGINS / DAW", "\uEA86" },
-                                              { "PROFILES", "\uE8B7" }, { "COMPANION", "\uE968" } };
+                                              { "PROFILES", "\uE8B7" }, { "COMPANION", "\uE968" },
+                                              { "SYSTEM", "\uE767" }, { "FADERS + BEND", "\uE9E9" } };   // (faders)
         static readonly Color[] PGROUP_COL = { Color.FromArgb(0, 190, 255), Color.FromArgb(255, 150, 0), Color.FromArgb(160, 120, 255),
                                                Color.FromArgb(60, 220, 120), Color.FromArgb(255, 210, 0), Color.FromArgb(255, 80, 160),
-                                               Color.FromArgb(255, 70, 70), Color.FromArgb(120, 220, 255), Color.FromArgb(255, 255, 255) };
+                                               Color.FromArgb(255, 70, 70), Color.FromArgb(120, 220, 255), Color.FromArgb(255, 255, 255),
+                                               Color.FromArgb(0, 230, 200), Color.FromArgb(200, 200, 255) };
         static int PGroupOf(int kind, int t)
         {
             if (kind == 0)
@@ -1204,12 +1224,12 @@ namespace ArbiMouseHelper
             atree.NodeMouseDoubleClick += delegate(object s, TreeNodeMouseClickEventArgs e) {
                 PAction a = e.Node.Tag as PAction;
                 if (a == null) return;
-                if (PSelIdx >= 0 && PSelKind == a.Kind && PSelIdx < (a.Kind == 0 ? 16 : 8)) PApply(PSelKind, PSelIdx, a);
-                else status.Text = "Select a " + (a.Kind == 0 ? "pad" : "knob") + " first, or drag it onto one.";
+                if (PSelIdx >= 0 && PSelKind == a.Kind && PSelIdx < (a.Kind == 0 ? 16 : a.Kind == 2 ? 4 : a.Kind == 3 ? 1 : 8)) PApply(PSelKind, PSelIdx, a);
+                else status.Text = "Select a " + KindName(a.Kind) + " first, or drag it onto one.";
             };
             atree.AfterSelect += delegate(object s, TreeViewEventArgs e) {
                 PAction a = e.Node.Tag as PAction;
-                if (a != null) status.Text = a.Name + ": drag it onto a " + (a.Kind == 0 ? "pad" : "knob") + ".";
+                if (a != null) status.Text = a.Name + ": drag it onto a " + KindName(a.Kind) + ".";
             };
             asearch.Text = Environment.GetEnvironmentVariable("SMK_DECK_ASEARCH") ?? "";   // (--editor-shot)
             FillPatchActions();
@@ -1259,6 +1279,7 @@ namespace ArbiMouseHelper
                         n.Tag = new PAction(k, k == 0 ? PP.PK_ACTION : PP.KT_ACTION, ca[x, 0]) { Group = gi, Act = Companion.APP + ca[x, 2] };
                     }
                 }
+                FActions(g, gi, q);                                // (faders: PatchFaderEditor.cs) SYSTEM, FADERS + BEND
                 if (g.Nodes.Count == 0) continue;
                 atree.Nodes.Add(g);
                 if (q.Length > 0 || (first ? gi <= 1 : open.Contains(g.Text))) g.Expand();
@@ -1290,7 +1311,8 @@ namespace ArbiMouseHelper
                     DeckIcons.Draw(g, (a.Act != null ? DeckIcons.OfAction(DeckPlugin.ID, a.Act) : null) ?? DeckIcons.Of(a.Kind, a.T),
                                    new RectangleF(box.X + 2, box.Y + 2, 16, 16), Color.White, 1.4f);
                     TextRenderer.DrawText(g, a.Name, itf, new Rectangle(r.X + 62, r.Y, r.Width - 140, r.Height), TXT, vc);
-                    TextRenderer.DrawText(g, a.Kind == 0 ? "PAD" : "KNOB", tag, new Rectangle(r.Right - 70, r.Y, 60, r.Height), DIM, vc | TextFormatFlags.Right);
+                    TextRenderer.DrawText(g, a.Kind == 0 ? "PAD" : a.Kind == 1 ? "KNOB" : a.Kind == 2 ? "FADER" : "BEND", tag,
+                                          new Rectangle(r.Right - 70, r.Y, 60, r.Height), DIM, vc | TextFormatFlags.Right);
                 }
             }
         }
@@ -1298,6 +1320,7 @@ namespace ArbiMouseHelper
         public void PApply(int kind, int i, PAction a)
         {
             int t = a.T;
+            if (kind >= 2 || a.App != null) { FApply(kind, i, a); return; }   // (faders: a fader, the bend, a MUTE pad)
             if (a.Act != null && a.Act.StartsWith(Companion.APP)) {  // (a COMPANION item: its settings first)
                 PSelect(kind, i);
                 string co = CompanionPick(kind, a.Act);
@@ -1563,8 +1586,11 @@ namespace ArbiMouseHelper
                     }
                 return "";
             }
+            // (pads text) black on a light colour, white on a dark one (luminance 0.299 R + 0.587 G + 0.114 B, as on the SMK)
+            public static Color Contrast(Color c) { return (299 * c.R + 587 * c.G + 114 * c.B) / 1000 >= 110 ? Color.Black : Color.White; }
             void Label(Graphics g, string t, RectangleF r, Color c, float size)
             {
+
                 Font f = new Font("Segoe UI", size, FontStyle.Bold);
                 while (size > 7f && g.MeasureString(t, f).Width > r.Width) { f.Dispose(); size -= 0.5f; f = new Font("Segoe UI", size, FontStyle.Bold); }
                 using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center,
@@ -1611,9 +1637,19 @@ namespace ArbiMouseHelper
                                 }
                                 if (!used) continue;
                                 PPad pd = b.Pad[f.PPage, i];             // (Stream Deck: the action's white line icon)
-                                DeckIcons.Draw(g, (t == PP.PK_ACTION ? DeckIcons.OfAction(pd.Plugin, pd.Action) : null) ?? DeckIcons.Pad(t),
-                                               new RectangleF(cell.X + cell.Width / 2f - 14, cell.Y + 10, 28, 28), Color.White, 2f);
-                                Label(g, title, new RectangleF(cell.X + 3, cell.Y + 42, cell.Width - 6, 18), sel ? YEL : Color.White, 9.5f);
+                                string ic = t == PP.PK_ACTION ? DeckIcons.OfAction(pd.Plugin, pd.Action) : null;
+                                if (t == PP.PK_APP && pd.App.StartsWith(Helper.MUTE)) ic = "mute";   // (faders) a MUTE pad
+                                DeckIcons.Draw(g, ic ?? DeckIcons.Pad(t), new RectangleF(cell.X + cell.Width / 2f - 12, cell.Y + 8, 24, 24), Color.White, 2f);
+                                // (pads text) the title on a band of the pad's colour, bold and taller, black or white by its brightness
+                                RectangleF band = new RectangleF(r.X, cell.Y + 36, r.Width, r.Bottom - (cell.Y + 36));
+                                using (GraphicsPath path = Rounded(r, 10f)) {
+                                    Region old = g.Clip;
+                                    g.SetClip(path, CombineMode.Intersect);
+                                    using (SolidBrush cb = new SolidBrush(c)) g.FillRectangle(cb, band);
+                                    g.Clip = old;
+                                    if (sel) using (Pen pe = new Pen(YEL, 3f)) g.DrawPath(pe, path);
+                                }
+                                Label(g, title, new RectangleF(band.X + 3, band.Y, band.Width - 6, band.Height), Contrast(c), 11f);
                             } else {                                      // a dial
                                 float d = 58f, cx = cell.X + cell.Width / 2f, cy = cell.Y + 30f;
                                 RectangleF rr = new RectangleF(cx - d / 2, cy - d / 2, d, d);
@@ -1676,6 +1712,9 @@ namespace ArbiMouseHelper
     {
         public int Kind, T, Group = -1;                             // (Group: its library group when not by its type)
         public string Name, Act;                                    // (Act: a com.arbi.deck action, PROFILES)
+        public string App;                                          // (faders) a MUTE pad's app (sys:mute:..)
+        public int Sub;                                             // (faders) a SYSTEM VOLUME fader's FV_*
+
         public PAction(int kind, int t, string name) { Kind = kind; T = t; Name = name; }
     }
 

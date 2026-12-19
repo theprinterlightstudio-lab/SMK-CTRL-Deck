@@ -5399,8 +5399,156 @@ int main(int argc, char **argv)
 #undef ABS
             apt.pg[0].knob[5].t = apt.pg[0].knob[6].t = 0;
         }
+#define RUNL(ms_) do { for (uint32_t t_ = 0; t_ < (ms_); t_ += 5) { fm1_ms += 5; amm.link_ms = fm1_ms; am_pers_poll(); } } while (0)
+        /* (faders) the editor sets page 1's faders (F1 CC 74 on ch 3, 20..100; F2 MASTER; F4 PLUGIN ACTION slot 0),
+         * titles, its bend WHEEL; ALL PAGES: F3 CC 7, the bend JOG (RIGHT / LEFT) */
+        {
+            uint32_t r0 = apt.refused, k, n0, hq0;
+            amm.linked = 1;
+            am_vq_r = am_vq_w;
+            SEND(AM_VH_PP_FADERS, 0, 0,
+                 AM_FT_CC, 2, 74, 20, 100, 0, 3,   AM_FT_VOL, 0, AM_FV_MASTER, 0, 0, 0, 5,
+                 0, 0, 0, 0, 0, 0, 0,              AM_FT_ACTION, 0, 0, 0, 0, 0, 0,
+                 'C', 'U', 'T', 0, 0, 0,  0, 0, 0, 0, 0, 0,  0, 0, 0, 0, 0, 0,  'P', 'L', 'U', 'G', 0, 0,
+                 AM_BT_WHEEL, 0, 8, 0, 0, 0, 0);
+            CHECK(apt.refused == r0 && apt.fd[0][0].t == AM_FT_CC && apt.fd[0][0].c == 100 && apt.fd[0][1].a == AM_FV_MASTER &&
+                  apt.ft[0][0][2] == 'T' && apt.bend[0].t == AM_BT_WHEEL && apt.bend[0].b == 8 && apt.pl_ms);
+            for (k = 0, n0 = 0; k < VQN(); k++)       /* (back as kept) */
+                n0 += VQ(k)[0] == AM_VH_PP_FADERS_UP && VQ(k)[2] == 0 && VQ(k)[3] == AM_FT_CC && VQ(k)[3 + 28] == 'C' &&
+                      VQ(k)[3 + 52] == AM_BT_WHEEL;
+            CHECK(n0 == 1);
+            SEND(AM_VH_PP_FADERS, 0, AM_PP_ALL,
+                 0, 0, 0, 0, 0, 0, 0,  0, 0, 0, 0, 0, 0, 0,  AM_FT_CC, 0, 7, 0, 127, 0, 0,  0, 0, 0, 0, 0, 0, 0,
+                 0, 0, 0, 0, 0, 0,  0, 0, 0, 0, 0, 0,  'V', 'O', 'L', 0, 0, 0,  0, 0, 0, 0, 0, 0,
+                 AM_BT_JOG, 0, 0x4F, 0, 0x50, 4, 0);
+            CHECK(apt.fd[AM_PP_ALL][2].a == 7 && apt.bend[AM_PP_ALL].t == AM_BT_JOG);
+            /* refused: a VOL of no kind, a CC past 127, a title not A-Z 0-9, a bend WHEEL speed 0, past ALL PAGES */
+            SEND(AM_VH_PP_FADERS, 0, 1, AM_FT_VOL, 0, 9, 0, 0, 0, 0);
+            SEND(AM_VH_PP_FADERS, 0, 1, AM_FT_CC, 0, 200, 0, 127, 0, 0);
+            SEND(AM_VH_PP_FADERS, 0, 1, 0, 0, 0, 0, 0, 0, 0,  0, 0, 0, 0, 0, 0, 0,  0, 0, 0, 0, 0, 0, 0,  0, 0, 0, 0, 0, 0, 0,
+                 'a', 0, 0, 0, 0, 0);
+            SEND(AM_VH_PP_FADERS, 0, 1, 0, 0, 0, 0, 0, 0, 0,  0, 0, 0, 0, 0, 0, 0,  0, 0, 0, 0, 0, 0, 0,  0, 0, 0, 0, 0, 0, 0,
+                 0, 0, 0, 0, 0, 0,  0, 0, 0, 0, 0, 0,  0, 0, 0, 0, 0, 0,  0, 0, 0, 0, 0, 0,  AM_BT_WHEEL, 0, 0, 0, 0, 0, 0);
+            SEND(AM_VH_PP_FADERS, 0, 17, AM_FT_CC, 0, 1, 0, 127, 0, 0);
+            CHECK(apt.refused == r0 + 5 && !apt.fd[1][0].t && !apt.bend[1].t && am_pp_page_used(0));
+            /* page 1 shown: F1 its CC (the range 20..100, ch 3), F3 ALL PAGES' CC 7, the jitter filter */
+            am_page_to(AM_PG_PATCH);
+            am_pp_goto(0);
+            nsent = 0;
+            am.fphys[0] = 0xFF;
+            ev(AM_EV_FADER, 0, 127);
+            CHECK(nsent == 1 && PST(0) == (0xB0 | 2) && PD1(0) == 74 && PD2(0) == 100);
+            ev(AM_EV_FADER, 0, 0);
+            CHECK(nsent == 2 && PD2(1) == 20);
+            fm1_ms += 1000;
+            ev(AM_EV_FADER, 0, 1);                      /* (a 1-step wobble at rest: nothing) */
+            CHECK(nsent == 2);
+            ev(AM_EV_FADER, 2, 64);
+            CHECK(nsent == 3 && PST(2) == 0xB0 && PD1(2) == 7 && PD2(2) == 64 && apt.fx.v[AM_PP_ALL][2] == 64);
+            redraw();
+            dump("patch_faders_strip");
+            /* F2 MASTER: the level to the helper (FMOVE_UP set fader value), AM_VOL_SET_MS apart */
+            am_vq_r = am_vq_w;
+            fm1_ms += 100;
+            ev(AM_EV_FADER, 1, 90);
+            RUNL(30);
+            n0 = 0;
+            for (k = 0; k < VQN(); k++)
+                if (VQ(k)[0] == AM_VH_PP_FMOVE_UP && VQ(k)[2] == 0 && VQ(k)[3] == 1 && VQ(k)[4] == 90)
+                    n0++;
+            CHECK(n0 == 1 && nsent == 3);
+            /* the Windows mixer moved it to 30: taken over again only when the fader reaches it */
+            fm1_ms += 1000;
+            SEND(AM_VH_PP_FVAL, 0, 0, 1, 30);
+            CHECK(apt.fx.v[0][1] == 30 && !((apt.fx.pick >> 1) & 1u));
+            am_vq_r = am_vq_w;
+            ev(AM_EV_FADER, 1, 80);
+            RUNL(30);
+            CHECK(VQN() == 0 || VQ(0)[0] != AM_VH_PP_FMOVE_UP);
+            ev(AM_EV_FADER, 1, 31);
+            ev(AM_EV_FADER, 1, 28);                     /* (crossed 30: taken over) */
+            RUNL(30);
+            n0 = 0;
+            for (k = 0; k < VQN(); k++)
+                if (VQ(k)[0] == AM_VH_PP_FMOVE_UP && VQ(k)[4] == 28)
+                    n0++;
+            CHECK(n0 == 1 && ((apt.fx.pick >> 1) & 1u));
+            /* the page shown: its helper levels asked for (FGET_UP page) */
+            CHECK(apt.fx.get_up == 1);
+            /* the bend WHEEL: off the centre a step at once, faster the further it is bent; the centre: stops */
+            hq0 = HQN();
+            ev(AM_EV_BEND, 0, 8191);
+            RUNL(5);
+            CHECK(HQN() > hq0 && HQ(HQN() - 1)[0] == 1 && (int8_t)HQ(HQN() - 1)[4] == 1);
+            am_hq_r = am_hq_w;
+            RUNL(1000);
+            n0 = HQN();                                 /* (full bend, speed 8: about 32 a second) */
+            am_hq_r = am_hq_w;
+            ev(AM_EV_BEND, 0, -2600);
+            RUNL(1000);
+            CHECK(n0 >= 24 && n0 <= 40 && HQN() >= 3 && HQN() < n0 && (int8_t)HQ(1)[4] == -1);
+            ev(AM_EV_BEND, 0, 0);
+            am_hq_r = am_hq_w;
+            RUNL(500);
+            CHECK(HQN() == 0 && !apt.fx.bon);
+            /* page 2: nothing of its own: ALL PAGES' bend JOG (RIGHT bent up), F1 the fader bank's again */
+            am_pp_goto(1);
+            am_hq_r = am_hq_w;
+            ev(AM_EV_BEND, 0, 8000);
+            RUNL(5);
+            CHECK(HQN() >= 2 && HQ(0)[0] == 3 && HQ(0)[2] == 0x4F);
+            ev(AM_EV_BEND, 0, 0);
+            CHECK(!am_pp_fader(0, 40));
+            /* the bend DRAG: to the helper (BEND_UP set s16), the centre too; a page left: at once */
+            apt.bend[AM_PP_ALL].t = AM_BT_DRAG; apt.bend[AM_PP_ALL].a = 8; apt.bend[AM_PP_ALL].b = 1;
+            apt.pl_ms = fm1_ms | 1u;
+#define LASTB(o) ({ int r_ = -1; for (k = 0; k < VQN(); k++) if (VQ(k)[0] == AM_VH_PP_BEND_UP) r_ = (int)k; r_ < 0 ? -1 : (int)VQ(r_)[o]; })
+            am_vq_r = am_vq_w;
+            fm1_ms += 100;
+            ev(AM_EV_BEND, 0, 4000);
+            RUNL(20);
+            CHECK(LASTB(2) == AM_PP_ALL && (int16_t)(LASTB(3) | LASTB(4) << 8) == 4000 && apt.fx.bsent_on);
+            am_vq_r = am_vq_w;
+            ev(AM_EV_BEND, 0, 0);
+            RUNL(20);
+            CHECK(LASTB(3) == 0 && LASTB(4) == 0 && LASTB(5) == 0 && !apt.fx.bsent_on);
+            ev(AM_EV_BEND, 0, -3000);
+            RUNL(20);
+            am_vq_r = am_vq_w;
+            am_page_to(AM_PG_KNOBS);
+            RUNL(10);
+            CHECK(LASTB(3) == 0 && LASTB(5) == 1 && !apt.fx.bsent_on);
+#undef LASTB
+
+            ev(AM_EV_BEND, 0, 0);
+            am_page_to(AM_PG_PATCH);
+            am_pp_goto(0);
+            /* kept: the POOL record after 1 s, read back */
+            RUNL(1200);
+            {
+                am_pfader_t f0 = apt.fd[0][0];
+                memset(apt.fd, 0, sizeof apt.fd);
+                memset(apt.bend, 0, sizeof apt.bend);
+                am_pp_load();
+                CHECK(!memcmp(&apt.fd[0][0], &f0, sizeof f0) && apt.bend[0].t == AM_BT_WHEEL && apt.ft[AM_PP_ALL][2][0] == 'V' &&
+                      apt.bend[AM_PP_ALL].t == AM_BT_DRAG);
+            }
+            /* the pads' text: black on a light pad, white on a dark one (pad 1 yellow, pad 2 blue), the larger font */
+            apt.pg[0].pad[0].t = AM_PK_CC; apt.pg[0].pad[0].col = 4;
+            apt.pg[0].pad[1].t = AM_PK_CC; apt.pg[0].pad[1].col = 10;
+            apt.fx.show_ms = 0;
+            am.wstrip_ms = 0;                          /* (the knob rows, not the wheel strip) */
+            redraw();
+            dump("patch_pads_text");
+            apt.pg[0].pad[0].t = apt.pg[0].pad[1].t = 0;
+            memset(apt.fd, 0, sizeof apt.fd);
+            memset(apt.ft, 0, sizeof apt.ft);
+            memset(apt.bend, 0, sizeof apt.bend);
+            am_page_to(AM_PG_KNOBS);
+        }
         /* a pad's app: the helper asked to open it; without the helper: said */
         apt.pg[0].pad[5].t = AM_PK_APP;
+
         am_page_to(AM_PG_PATCH);
         apt.page = 0;
         am_vq_r = am_vq_w;

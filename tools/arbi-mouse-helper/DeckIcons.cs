@@ -15,7 +15,9 @@ namespace ArbiMouseHelper
                                                     "app", "multi", "drag", "sysex", "plugin" };
         public static readonly string[] KNOB_IDS = { "none", "knob", "mouse", "cwmidi", "cwkey", "mdrag", "cdrag", "csnap", "plugin" };
         // the ACTIONS list's groups (PatchEditor PGROUPS order)
-        public static readonly string[] GROUP_IDS = { "midi", "click", "key", "text", "app", "multi", "plugin", "profile", "companion" };
+        public static readonly string[] GROUP_IDS = { "midi", "click", "key", "text", "app", "multi", "plugin", "profile", "companion",
+                                                      "volume", "cc" };   // (faders) SYSTEM, FADERS + BEND
+
 
         // the two ACTION dropdowns as they open (the dropdown's own owner-draw: EditorForm.DarkItem), for a screenshot
         public static void Shot(string png)
@@ -137,6 +139,17 @@ namespace ArbiMouseHelper
             case "none":
                 g.DrawEllipse(p, 4, 4, 16, 16);
                 g.DrawLine(p, 6.5f, 17.5f, 17.5f, 6.5f);
+                break;
+            case "volume":                                // (faders) a speaker and its waves
+            case "mute":                                  // .. crossed out
+                g.DrawPolygon(p, new[] { new PointF(3, 9), new PointF(7, 9), new PointF(12, 4.5f), new PointF(12, 19.5f), new PointF(7, 15), new PointF(3, 15) });
+                if (id == "mute") { g.DrawLine(p, 15, 9, 21, 15); g.DrawLine(p, 21, 9, 15, 15); }
+                else { g.DrawArc(p, 9, 8, 7, 8, -55, 110); g.DrawArc(p, 8, 4.5f, 12, 15, -55, 110); }
+                break;
+            case "bend":                                  // (faders) the wheel and its travel
+                Box(g, p, 8, 3, 8, 18, 3);
+                g.DrawLine(p, 9.5f, 12, 14.5f, 12);
+                Arrow(g, p, 20, 12, 20, 4); Arrow(g, p, 20, 12, 20, 20);
                 break;
             case "cc":                                    // two faders
                 g.DrawLine(p, 8, 3, 8, 21); g.DrawLine(p, 16, 3, 16, 21);

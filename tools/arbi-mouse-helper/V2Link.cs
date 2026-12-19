@@ -180,7 +180,22 @@ namespace ArbiMouseHelper
         {
             V2On = false;
             foreach (V2Action a in V2Actions) a.Handle = -1;
-            Send(V2.Msg(seq++, V2.CAPS, V2.VER, 0, (byte)V2.CAPS_DECK, (byte)(V2.CAPS_DECK >> 8), 0, V2.MAX));
+            v2Tries = 0;
+            v2Said = false;
+            V2Caps();
+        }
+        void V2Caps() { Send(V2.Msg(seq++, V2.CAPS, V2.VER, 0, (byte)V2.CAPS_DECK, (byte)(V2.CAPS_DECK >> 8), 0, V2.MAX)); }
+        // CAPABILITY_SYNC goes out last in the burst after HELLO, and the SMK's receive ring (8) can drop it: V2 would
+        // stay off for the whole link. Asked again once a second (the ping), up to V2_TRIES times, until it answers
+        public const int V2_TRIES = 10;
+        int v2Tries = V2_TRIES;
+        bool v2Said;                                 // (V2_TRIES: none to do; V2Hello: 0)
+        public void V2Retry()
+        {
+            if (V2On || v2Tries >= V2_TRIES) return;
+            v2Tries++;
+            Program.Log("V2: no answer to CAPABILITY_SYNC, asked again (" + v2Tries + ")");
+            V2Caps();
         }
         void V2Register(int i)                                  // the request number: the action's index
         {
@@ -204,6 +219,8 @@ namespace ArbiMouseHelper
                 V2On = true;
                 V2SmkCaps = (ushort)(p[2] | p[3] << 8);
                 V2Slots = n >= 5 ? p[4] : 0;
+                if (!v2Said) Program.Log("V2: on, the SMK's caps " + V2SmkCaps + (V2Comp ? " (COMPANION pages)" : ""));
+                v2Said = true;
                 if (pushed) PushPatch(false);                   // (the PATCH pages pushed without V2: their actions now)
                 SatLooks();                                     // (COMPANION pads: Companion's looks again)
                 break;

@@ -1649,9 +1649,13 @@ namespace ArbiMouseHelper
                 return;
             try {
                 l.Write(m);
-            } catch (IOException) {
+            } catch (IOException e) {
+                if (WriteLost++ < 20)                              // (a report the SMK never got: said, the first 20)
+                    Program.Log("write lost: " + m[0].ToString("X2") + (m[0] == V2.ENV ? "/" + m[3].ToString("X2") : "") + " " + e.Message);
             }
         }
+        public int WriteLost;
+        int healTick;
         void SendMap() { Send(Proto.Map(seq++, P)); }
         int[] last = { -2, -2 };                                  // the levels last told (an outside change: told)
         void SendVol(int which, int lv)                            // VOL: which, percent (255: no such device)
@@ -2337,7 +2341,7 @@ namespace ArbiMouseHelper
             case Proto.SELECT_UP:                          // (stage 2p: 5 a PATCH pad, 6 a knob, 7 a page; 16-bit index)
                 if (SmkSelected != null && m[2] <= Proto.TK_FADER)
                     SmkSelected(m[2], m[3]);
-                else if (SmkSelected != null && m[2] >= PP.SK_PAD && m[2] <= PP.SK_PAGE)
+                else if (SmkSelected != null && ((m[2] >= PP.SK_PAD && m[2] <= PP.SK_PAGE) || m[2] == PP.SK_FADER))
                     SmkSelected(m[2], m[3] | m[4] << 8);
                 else if (SmkSelected != null && m[2] == PP.SK_SHOWN)   // (the page the SMK shows: page | sub << 8)
                     SmkSelected(m[2], m[3] | m[4] << 8);
@@ -2377,6 +2381,10 @@ namespace ArbiMouseHelper
             case PP.STITLES_UP:
             case PP.SPOT_UP:
             case PP.KSAVE_UP:
+            case PP.FADERS_UP:                             // (faders: PatchPages.cs, PatchFaders.cs)
+            case PP.FMOVE_UP:
+            case PP.FGET_UP:
+            case PP.BEND_UP:
                 PatchIn(m);
                 break;
             case V2.ENV:                                   // V2: the plugin action transport (V2Link.cs)
@@ -2437,6 +2445,8 @@ namespace ArbiMouseHelper
                     awaiting.Clear();
                     Send(Proto.Msg(Proto.CTRL_GET, seq++, 15));    // (stage 2j: the knobs, faders, globals; v13: + MODES)
                     PatchLinkUp();                             // (stage 2p: the PATCH pages as the SMK has them)
+                    V2Hello();                                 // (V2: not only at the SMK's HELLO: it says that only when
+                                                               // nothing talked to it for 2.5 s, e.g. not after a quick restart)
                     SendMap();
                     SendFxMap();
                     SendVol(Proto.VOL_OUT, Vol.Get(Proto.VOL_OUT));
@@ -2455,6 +2465,8 @@ namespace ArbiMouseHelper
                         if (Environment.TickCount - lastPing >= 1000) {
                             l.Write(Proto.Msg(Proto.PING, seq++, Proto.VERSION));
                             lastPing = Environment.TickCount;
+                            lock (this) V2Retry();                 // (V2: CAPABILITY_SYNC lost after HELLO: again)
+                            if (++healTick % 5 == 0) PatchHeal();  // (the PATCH pages the SMK lacks: again)
                             for (int w = 0; w < 2; w++) {
                                 int o = Vol.Get(w);
                                 if (o != last[w])
@@ -3191,6 +3203,8 @@ namespace ArbiMouseHelper
                 }
             };
             SetTab(TAB_PATCH);                                     // (the first tab)
+            ClientSize = new Size(1410, 760);                      // (faders) wider: the PATCH faders beside the grid (built at 1240:
+            MinimumSize = new Size(Width, 700);                    //  what is anchored right moves with it)
         }
         void BuildInspector()
         {
@@ -6659,6 +6673,119 @@ namespace ArbiMouseHelper
                         Check(sk == PP.SK_PAD && si == 21, "PATCH: SELECT_UP a PATCH pad (page 2 pad 6)");
                         rh.Handle(Proto.Msg(Proto.SELECT_UP, 1, PP.SK_SHOWN, 8, 3));
                         Check(sk == PP.SK_SHOWN && si == (8 | 3 << 8), "SELECT_UP 8: the page the SMK shows (PATCH 4)");
+                        rh.Handle(Proto.Msg(Proto.SELECT_UP, 1, PP.SK_FADER, 9));
+                        Check(sk == PP.SK_FADER && si == 9, "SELECT_UP 9: a PATCH fader (page 3 fader 2)");
+                        {   // (faders) the PATCH faders and bend: kept, compiled, pushed; SYSTEM VOLUME set and watched; DRAG SNAP; MUTE
+                            PatchBook fb = new PatchBook(Path.Combine(dir, "fpatch.ini"));
+                            PFader f1 = fb.Fader[2, 1];
+                            f1.T = PP.FT_CC; f1.Ch = 2; f1.A = 11; f1.B = 10; f1.C = 100; f1.Title = "FILTER"; f1.Col = 5;
+                            PFader f2 = fb.Fader[PP.ALL, 0];
+                            f2.T = PP.FT_VOL; f2.A = PP.FV_APP; f2.App = "chrome";
+                            fb.Fader[PP.ALL, 3].T = PP.FT_VOL;             // (MASTER)
+                            fb.Bend[2].T = PP.BT_JOG; fb.Bend[2].UpMods = 1; fb.Bend[2].UpKey = 0x1D; fb.Bend[2].DnKey = 0x1C; fb.Bend[2].Speed = 3;
+                            fb.Bend[PP.ALL].T = PP.BT_DRAG; fb.Bend[PP.ALL].Speed = 5; fb.Bend[PP.ALL].Btn = 2;
+                            PatchBook fr = new PatchBook(Path.Combine(dir, "fpatch2.ini"));
+                            fr.Deser(fb.Ser().Split(new[] { "\r\n", "\n" }, StringSplitOptions.None));
+                            PFader g1 = fr.Fader[2, 1], g2 = fr.Fader[PP.ALL, 0];
+                            Check(g1.T == PP.FT_CC && g1.Ch == 2 && g1.A == 11 && g1.B == 10 && g1.C == 100 && g1.Title == "FILTER" && g1.Col == 5 &&
+                                  g2.T == PP.FT_VOL && g2.A == PP.FV_APP && g2.App == "chrome" && fr.Bend[2].T == PP.BT_JOG && fr.Bend[2].UpMods == 1 &&
+                                  fr.Bend[2].UpKey == 0x1D && fr.Bend[2].DnKey == 0x1C && fr.Bend[2].Speed == 3 && fr.Bend[PP.ALL].T == PP.BT_DRAG &&
+                                  fr.Bend[PP.ALL].Btn == 2 && fr.Bend[PP.ALL].Speed == 5 && fr.PageUsed(2) && !fr.PageUsed(3),
+                                  "FADERS: patch.ini keeps the faders, the bend, ALL PAGES'");
+                            bool fa;
+                            Check(fr.FaderOn(2, 1, out fa) == g1 && !fa && fr.FaderOn(2, 0, out fa) == g2 && fa && !fr.FaderOn(2, 2, out fa).Used &&
+                                  fr.BendOn(2, out fa).T == PP.BT_JOG && !fa && fr.BendOn(7, out fa).T == PP.BT_DRAG && fa,
+                                  "FADERS: a page's own wins, else ALL PAGES'");
+                            PatchBook.Compiled fc = fr.Compile();
+                            byte[] fs2 = fc.Faders[2], sa = fc.Faders[PP.ALL];
+                            Check(fs2[7] == PP.FT_CC && fs2[8] == 2 && fs2[9] == 11 && fs2[10] == 10 && fs2[11] == 100 && fs2[13] == 5 &&
+                                  fs2[28 + 6] == 'F' && fs2[28 + 11] == 'R' && fs2[52] == PP.BT_JOG && fs2[53] == 1 && fs2[54] == 0x1D && fs2[56] == 0x1C &&
+                                  fs2[57] == 3 && sa[0] == PP.FT_VOL && sa[2] == PP.FV_APP && sa[28] == 'C' && sa[33] == 'E' && sa[21] == PP.FT_VOL &&
+                                  sa[23] == PP.FV_MASTER && sa[52] == PP.BT_DRAG && sa[53] == 5 && sa[54] == 2,
+                                  "FADERS: the bytes the SMK keeps (slot, title: the app's when none, bend)");
+                            // the SMK sends its (empty) sets: what differs goes down
+                            PatchBook opb2 = rh.PB;
+                            rh.PB = fr;
+                            for (int s = 0; s < PP.FSETS; s++) rh.Handle(Proto.Msg(PP.FADERS_UP, 1, (byte)s));
+                            rs.Clear();
+                            rh.PushPatch(false);
+                            List<byte[]> fm = rs.FindAll(delegate(byte[] m) { return m[0] == PP.FADERS; });
+                            Check(rh.PFadSeen && fm.Count == 2 && fm[0][2] == 2 && fm[1][2] == PP.ALL && fm[0][3 + 7] == PP.FT_CC,
+                                  "FADERS: link-up: the 2 sets that differ go down");
+                            {
+                                byte[] u = Proto.Msg(PP.FADERS_UP, 1, 2);
+                                Array.Copy(fs2, 0, u, 3, PP.FREC);
+                                rh.Handle(u);
+                                u = Proto.Msg(PP.FADERS_UP, 1, PP.ALL);
+                                Array.Copy(sa, 0, u, 3, PP.FREC);
+                                rh.Handle(u);
+                            }
+                            rs.Clear();
+                            rh.PushPatch(false);
+                            Check(rs.FindAll(delegate(byte[] m) { return m[0] == PP.FADERS; }).Count == 0, "FADERS: echoed: nothing more");
+                            // SYSTEM VOLUME: the SMK's fader sets the level; the page's levels watched, sent when they change
+                            FakeAudio fx = new FakeAudio();
+                            IAudioLevels oau = rh.Audio;
+                            rh.Audio = fx;
+                            rh.Handle(Proto.Msg(PP.FMOVE_UP, 1, PP.ALL, 0, 127));
+                            rh.Handle(Proto.Msg(PP.FMOVE_UP, 1, PP.ALL, 3, 64));
+                            rh.Handle(Proto.Msg(PP.FMOVE_UP, 1, 2, 1, 64));   // (a CC fader: the SMK sends it itself)
+                            Check(fx.Take() == "set app:chrome 100; set MASTER 50", "FADERS: FMOVE_UP: APP (chrome) 100 %, MASTER 50 %; a CC fader not");
+                            fx.Lv["MASTER"] = 25; fx.Lv["app:chrome"] = 80;
+                            rs.Clear();
+                            rh.Handle(Proto.Msg(PP.FGET_UP, 1, 5));
+                            List<byte[]> fv = rs.FindAll(delegate(byte[] m) { return m[0] == PP.FVAL; });
+                            Check(fv.Count == 2 && fv[0][2] == PP.ALL && fv[0][3] == 0 && fv[0][4] == 102 && fv[1][3] == 3 && fv[1][4] == 32,
+                                  "FADERS: FGET_UP page 6: ALL PAGES' levels down (80 % = 102, 25 % = 32)");
+                            rs.Clear();
+                            Check(rh.FaderPoll() == 0 && rs.Count == 0, "FADERS: unchanged: nothing sent");
+                            fx.Lv["MASTER"] = 75;
+                            Check(rh.FaderPoll() == 1 && rs.Count == 1 && rs[0][3] == 3 && rs[0][4] == 95, "FADERS: changed in Windows: sent (75 % = 95)");
+                            rh.Handle(Proto.Msg(PP.FGET_UP, 1, 0xFF));
+                            fx.Lv["MASTER"] = 10;
+                            Check(rh.FaderPoll() == 0, "FADERS: FGET_UP none: not watched");
+                            // MUTE pads (OPEN APP sys:mute:..)
+                            fr.Pad[4, 0].T = PP.PK_APP; fr.Pad[4, 0].App = Helper.MUTE + "master";
+                            fr.Pad[4, 1].T = PP.PK_APP; fr.Pad[4, 1].App = Helper.MUTE + "app:Spotify.exe";
+                            rh.Handle(Proto.Msg(PP.RUN, 1, 4, 0, 0));
+                            rh.Handle(Proto.Msg(PP.RUN, 1, 4, 1, 0));
+
+                            Check(fx.Take() == "mute MASTER; mute app:spotify.exe" && Helper.MuteName(Helper.MUTE + "app:Spotify.exe") == "MUTE SPOTIFY",
+                                  "FADERS: MUTE pads: MASTER, an app");
+                            rh.Audio = oau;
+                            // the bend's MOUSE DRAG SNAP (ALL PAGES': right button, speed 5)
+                            FakePointer bp = new FakePointer();
+                            IPointer obp = rh.Ptr;
+                            rh.Ptr = bp;
+                            rh.NoBendTimer = true;
+                            rh.Handle(Proto.Msg(PP.BEND_UP, 1, PP.ALL, 0x00, 0x20, 0));   // (+8192: full up)
+                            Check(bp.Take() == "get; input " + Native.RIGHTDOWN && rh.BendDragging, "BEND: DRAG: off the centre: the button down where it is");
+                            rh.BendTick(); rh.BendTick();
+                            string fmv = bp.Take();
+                            Check(fmv.StartsWith("move 0,-") && bp.Y < 400, "BEND: DRAG: bent up: the pointer up (" + fmv + ")");
+                            int y1 = bp.Y;
+                            rh.Handle(Proto.Msg(PP.BEND_UP, 1, PP.ALL, 0x00, 0xF4, 0));   // (-3072: down, slower)
+                            rh.BendTick();
+                            Check(bp.Y > y1 && bp.Y - y1 < 400 - y1, "BEND: DRAG: bent down: down, slower");
+                            rh.Handle(Proto.Msg(PP.BEND_UP, 1, PP.ALL, 0, 0, 0));
+                            bp.Take();
+                            rh.BendTick();
+                            Check(bp.Take() == "" && rh.BendDragging, "BEND: DRAG: at the centre: held for 300 ms");
+                            rh.BendCentreForTests();
+                            rh.BendTick();
+                            Check(bp.Take() == "input " + Native.RIGHTUP + "; set 500,400" && !rh.BendDragging,
+                                  "BEND: DRAG: 300 ms at the centre: the button up, the pointer back where it started");
+                            rh.Handle(Proto.Msg(PP.BEND_UP, 1, PP.ALL, 0x00, 0x10, 0));
+                            rh.Handle(Proto.Msg(PP.BEND_UP, 1, PP.ALL, 0, 0, 1));
+                            Check(bp.Take() == "get; input " + Native.RIGHTDOWN + "; input " + Native.RIGHTUP + "; set 500,400",
+                                  "BEND: DRAG: the page left (now): up and back at once");
+                            rh.Handle(Proto.Msg(PP.BEND_UP, 1, 2, 0x00, 0x10, 0));   // (page 3's bend is a JOG: the SMK's)
+                            Check(bp.Take() == "" && !rh.BendDragging, "BEND: not a DRAG: nothing");
+                            rh.NoBendTimer = false;
+                            rh.Ptr = obp;
+                            rh.PB = opb2;
+                        }
+
                         {   // the PATCH tab's knob, as the SMK's: an endless one lit round its pointer at the start (lower left: 145 degrees),
                             // the track black, the gap at the bottom the card, the cap grey metal
                             Bitmap kb = SmkKnob.Make(25, 0, true, SmkKnob.COL[0], Color.FromArgb(40, 40, 40));
@@ -6682,7 +6809,13 @@ namespace ArbiMouseHelper
                             Check(v2s.Count == 1 && v2s[0][2] == V2.VER && v2s[0][3] == V2.CAPS && v2s[0][4] == 6 && v2s[0][5] == 2 &&
                                   v2s[0][7] == (byte)V2.CAPS_DECK, "V2: CAPABILITY_SYNC at the SMK's HELLO");
                             v2s.Clear();
+                            rh.V2Retry();
+                            Check(v2s.Count == 1 && v2s[0][3] == V2.CAPS, "V2: no answer yet: CAPABILITY_SYNC again (the ping)");
+                            v2s.Clear();
                             rh.Handle(V2.Msg(1, V2.CAPS, 2, 0, 7, 0, 16, 59));
+                            int v2n = v2s.Count;
+                            rh.V2Retry();
+                            Check(v2s.Count == v2n, "V2: answered: not asked again");
                             rh.Handle(V2.Msg(2, V2.DISCOVER));
                             string rid = v2s.Count == 1 ? Encoding.ASCII.GetString(v2s[0], 6, v2s[0][4] - 1) : "";
                             Check(rh.V2On && rh.V2SmkCaps == 7 && rh.V2Slots == 16 && v2s.Count == 1 && v2s[0][3] == V2.REGISTER &&
@@ -7061,6 +7194,36 @@ namespace ArbiMouseHelper
                             ch.Handle(V2.Msg(7, V2.CAPS, 2, 0, 15, 0, 16, 59));
                             int looks; lock (cs) looks = cs.FindAll(lx => lx[3] == V2.LOOK).Count;
                             Check(looks >= 1, "COMPANION page: the looks sent again when the SMK's link comes up (" + looks + ")");
+                            {   // the PATCH pages healed: the SMK's (reported) pads differ from the master copy (sent before V2, or a
+                                // report lost): PatchHeal sends them again; the same: nothing; 3 tries without agreement: left
+                                Helper hh = new Helper(new Pads(Path.Combine(dir, "heal.ini")));
+                                hh.ForceOnline = true;
+                                hh.PB = cb;
+                                List<byte[]> hsl = new List<byte[]>();
+                                hh.Sent = delegate(byte[] b5) { if (b5[0] == PP.PADS) hsl.Add(b5); };
+                                System.Reflection.BindingFlags hbf = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+                                Check(hh.PatchHeal() == -1, "PATCH heal: nothing before the first push");
+                                hh.Handle(Proto.Msg(Proto.HELLO, 1));
+                                hh.Handle(V2.Msg(1, V2.CAPS, 2, 0, 15, 0, 16, 59));
+                                typeof(Helper).GetField("pushed", hbf).SetValue(hh, true);
+                                bool[] pb = (bool[])typeof(Helper).GetField("padBlk", hbf).GetValue(hh);
+                                bool[] kp = (bool[])typeof(Helper).GetField("knobPg", hbf).GetValue(hh);
+                                for (int hi = 0; hi < pb.Length; hi++) pb[hi] = true;
+                                for (int hi = 0; hi < kp.Length; hi++) kp[hi] = true;
+                                hsl.Clear();
+                                int hn = hh.PatchHeal();
+                                bool p3 = hsl.Exists(hx => hx[2] == 2 && hx[5] == PP.PK_COMP);
+                                Check(hn > 0 && p3, "PATCH heal: the SMK's PATCH 3 empty, the master's COMPANION: sent again (" + hn + ")");
+                                byte[][] sp = (byte[][])typeof(Helper).GetField("smkPads", hbf).GetValue(hh);
+                                byte[][] sk2 = (byte[][])typeof(Helper).GetField("smkKnobs", hbf).GetValue(hh);
+                                PatchBook.Compiled hc = cb.Compile(true, true);
+                                for (int hp = 0; hp < PP.PAGES; hp++) { Array.Copy(hc.Pads[hp], sp[hp], 16 * 12); Array.Copy(hc.Knobs[hp], sk2[hp], 56); }
+                                hsl.Clear();
+                                Check(hh.PatchHeal() == 0 && hsl.Count == 0, "PATCH heal: the SMK the same as the master: nothing sent");
+                                sp[2][0] = 0;
+                                hh.PatchHeal(); hh.PatchHeal(); hh.PatchHeal();
+                                Check(hh.PatchHeal() == -1, "PATCH heal: 3 tries the SMK did not take: left");
+                            }
                             ch.Handle(V2.Msg(8, V2.CAPS, 2, 0, 7, 0, 16, 59));
                             lock (cs) cs.Clear();
                             sk.Invoke(ch, new object[] { 3, Color.Red, "X", false });
@@ -7160,10 +7323,12 @@ namespace ArbiMouseHelper
             return fails == 0 ? 0 : 1;
         }
 
+        public static bool NoLog;                                  // (--selftest: its simulated SMKs not in the real log)
         [STAThread]
         // a crash written to Documents\SMK37_Mouse\helper.log (and told once) instead of the helper just vanishing
         public static void Log(string s)
         {
+            if (NoLog) return;
             try {
                 string d = Path.GetDirectoryName(Pads.DefaultPath());
                 Directory.CreateDirectory(d);
@@ -7192,8 +7357,10 @@ namespace ArbiMouseHelper
             if (args.Length > 0 && (args[0] == "--selftest" || args[0] == "--find" || args[0] == "--demo-window")) {
                 Native.AttachConsole(-1);                          // (a window program: print to the console it came from)
                 Console.WriteLine();
-                if (args[0] == "--selftest")
+                if (args[0] == "--selftest") {
+                    NoLog = true;
                     return SelfTest();
+                }
                 if (args[0] == "--demo-window")
                     return DemoWindow();
                 string p = Native.FindDevice();

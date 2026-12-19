@@ -1626,7 +1626,10 @@ static void am_strip_wheels(void)
     char b[16], n[8];
     uint16_t on = UX_NAME, off = RGB(110, 110, 110);
     if (am.wlast == 0u) {
-        str_cpy(b, "PITCH", sizeof b);
+        uint32_t bs;
+        const am_pbend_t *bb = am.page == AM_PG_PATCH ? am_pp_bslot(apt.page, &bs) : 0;
+        static const char *const BN[AM_BT_N] = {"PITCH", "BEND DRAG", "BEND WHEEL", "BEND JOG"};
+        str_cpy(b, bb ? BN[bb->t % AM_BT_N] : "PITCH", sizeof b);   /* (faders) what the wheel does on this page */
         if (pb > 0)
             str_cpy(n, "+", sizeof n);
         else
@@ -1646,6 +1649,45 @@ static void am_strip_wheels(void)
     cv_rect(mid, 1, 1, 14, RGB(250, 250, 250));         /* (the centre) */
     cv_rect(x0, 17, w, 10, RGB(40, 40, 40));            /* mod: from the left */
     cv_rect(x0, 17, (int32_t)am.modw * w / 127, 10, am.wlast == 1u ? on : off);
+}
+/* (faders) a PATCH page's faders: the one moved last named, its value (a level in %, a CC's value, PICK UP); the 4 as
+ * bars (a fader set there: its value; else the fader bank's), ALL PAGES' marked */
+static void am_strip_ppfaders(void)
+{
+    uint32_t i, f = apt.fx.last & 3u, set = 0, v;
+    const am_pfader_t *q = am_pp_fslot(apt.page, f, &set);
+    char b[20], t[20];
+    b[0] = 'F';
+    b[1] = (char)('1' + f);
+    b[2] = ' ';
+    b[3] = 0;
+    if (q)
+        am_pp_fname(set, f, b + 3, sizeof b - 3);
+    cv_text_fit(4, 2 - AF_S_CAP_Y + 1, &AF_S, b, UX_NAME, T_BG, 76);
+    v = q && apt.fx.v[set][f] != 0xFFu ? apt.fx.v[set][f] : am.fphys[f] != 0xFFu ? am.fphys[f] : 0u;
+    t[0] = 0;
+    if (q && q->t == AM_FT_VOL) {
+        fmt_int(t, (int32_t)((v * 100u + 63u) / 127u));
+        str_cpy(t + str_len(t), "%", sizeof t - str_len(t));
+    } else if (q) {
+        fmt_int(t, (int32_t)(q->t == AM_FT_CC ? am_pp_fcc(q, v) : v));
+    }
+    if (q && !((apt.fx.pick >> f) & 1u))
+        str_cpy(t + str_len(t), " PICK UP", sizeof t - str_len(t));
+    else if (q && set == AM_PP_ALL)
+        str_cpy(t + str_len(t), " ALL", sizeof t - str_len(t));
+    cv_text_fit(4, 17 - AF_S_CAP_Y, &AF_S, t, RGB(250, 250, 250), T_BG, 76);
+    for (i = 0; i < 4u; i++) {
+        const int32_t x0 = 82, w = 154, y = 2 + 7 * (int32_t)i;
+        uint32_t s2, ph = am.fphys[i], fill, fv;
+        const am_pfader_t *qi = am_pp_fslot(apt.page, i, &s2);
+        fv = qi ? apt.fx.v[s2][i] : am.fv[am.fbank][i];
+        fill = fv != 0xFFu ? fv : ph != 0xFFu ? ph : 0u;
+        cv_rect(x0, y, w, 5, RGB(40, 40, 40));
+        cv_rect(x0, y, (int32_t)fill * w / 127, 5, i == f ? BK_COL[i] : qi ? RGB(150, 150, 150) : RGB(80, 80, 80));
+        if (qi && !((apt.fx.pick >> i) & 1u) && ph != 0xFFu)   /* (not taken over: where the fader stands) */
+            cv_rect(x0 + (int32_t)ph * (w - 2) / 127, y - 1, 2, 7, RGB(250, 250, 250));
+    }
 }
 /* the title editor: the keybed as letters, each key its character (C3 = A .. C#5 = Z, D5..B5 = 0..9, top C space) */
 static void am_strip_letters(void)
@@ -1803,6 +1845,8 @@ static void am_draw_strip(void)
     } else if (AM_VP() == AM_P_DUMB && am.prog_ms) {
         fmt_int(n, am.prog);
         am_strip_big("PROGRAM", "", n);
+    } else if (AM_VP() == AM_P_DUMB && am.page == AM_PG_PATCH && apt.fx.show_ms) {
+        am_strip_ppfaders();                            /* (faders) */
     } else if (AM_VP() == AM_P_DUMB && am.wstrip_ms) {
         am_strip_wheels();
     } else if (AM_VP() == AM_P_DUMB && am.fstrip_ms && am.page == AM_PG_KNOBS) {
@@ -2033,8 +2077,31 @@ static void am_draw_pp_knobs(uint32_t r, const am_card_t *c)
     }
     cv_blit(0, (uint32_t)(AM_PPK_Y + (AM_PPK_H + 1) * (int32_t)r));
 }
+/* (pads text) bold: each pixel of the rows y0 .. y1 - 1, columns x0 + 1 .. x1, takes its left neighbour's colour when
+ * that one is more ink (darker for black text, lighter for white): the strokes 1 px wider, the edges still smooth */
+static uint32_t am_lum565(uint16_t p)
+{
+    uint32_t c = swap16(p);
+    return 2u * 299u * (c >> 11) + 587u * ((c >> 5) & 63u) + 2u * 114u * (c & 31u);
+}
+static void am_embolden(int32_t x0, int32_t x1, int32_t y0, int32_t y1, int dark)
+{
+    int32_t x, y;
+    if (cv_mag != 1u || x0 < 0) return;
+    if (y0 < 0) y0 = 0;
+    if (y1 > (int32_t)cv_h) y1 = (int32_t)cv_h;
+    if (x1 >= (int32_t)cv_w) x1 = (int32_t)cv_w - 1;
+    for (y = y0; y < y1; y++) {
+        uint16_t *row = cv_px + (uint32_t)y * cv_w;
+        for (x = x1; x > x0; x--) {
+            uint32_t a = am_lum565(row[x]), b = am_lum565(row[x - 1]);
+            if (dark ? b < a : b > a) row[x] = row[x - 1];
+        }
+    }
+}
 static void am_draw_pp_pads(uint32_t r, const am_ppshow_t *v)
 {
+
     uint32_t c;
     cv_begin(240, AM_PPP_H, T_BG);
     for (c = 0; c < 4u; c++) {
@@ -2042,7 +2109,10 @@ static void am_draw_pp_pads(uint32_t r, const am_ppshow_t *v)
         int32_t x = AM_CARD_X(c), w = AM_CARD_W, h = AM_PPP_CH, in = v[q].sel ? 2 : 1;
         int on = v[q].rgb[0] | v[q].rgb[1] | v[q].rgb[2];
         uint16_t col = on ? RGB(v[q].rgb[0], v[q].rgb[1], v[q].rgb[2]) : T_SURF;
-        uint16_t tc = on ? RGB(0, 0, 0) : T_MID;
+        /* the text: black on a light pad, white on a dark one (its luminance), bold (am_embolden) */
+        uint32_t lum = (299u * v[q].rgb[0] + 587u * v[q].rgb[1] + 114u * v[q].rgb[2]) / 1000u;
+        uint16_t ink = lum >= 110u ? RGB(0, 0, 0) : RGB(250, 250, 250);
+        uint16_t tc = on ? ink : T_MID;
         uint16_t ring = v[q].sel ? RGB(250, 250, 250) : on ? col : RGB(120, 120, 124);
         char n[4], t[16];
         cv_rrect(x, 0, w, h, -7, ring, T_BG);           /* (-r: rounded in every style) */
@@ -2050,21 +2120,43 @@ static void am_draw_pp_pads(uint32_t r, const am_ppshow_t *v)
             cv_rrect(x + in, in, w - 2 * in, h - 2 * in, -6, col, ring);
         fmt_int(n, (int32_t)q + 1);
         cv_text(x + 6, 4 - AF_S_CAP_Y, &AF_S, n, tc);
-        if (v[q].n[0]) {
-            const aafont_t *f = !v[q].act && text_w(&AF_M, v[q].n) <= w - 6 ? &AF_M : &AF_S;
-            text_fit(t, sizeof t, v[q].n, f, w - 6);
-            cv_text_in(x, (f == &AF_M ? 18 - AF_M_CAP_Y : 21 - AF_S_CAP_Y), w, f, t,
-                       on ? RGB(0, 0, 0) : v[q].act ? T_MID : RGB(250, 250, 250), col);
+        if (v[q].n[0]) {                                /* the larger font whenever it fits (what it does too) */
+            const aafont_t *f = text_w(&AF_M, v[q].n) + 1 <= w - 6 ? &AF_M : &AF_S;
+            uint16_t ic = on ? ink : v[q].act ? T_MID : RGB(250, 250, 250);
+            int32_t ty = f == &AF_M ? 18 - AF_M_CAP_Y : 21 - AF_S_CAP_Y;
+            text_fit(t, sizeof t, v[q].n, f, w - 7);
+            cv_text_in(x, ty, w, f, t, ic, col);
+            if (on) {                                   /* bold: each stroke 1 px wider (the capitals' band, descenders) */
+                int32_t cy = ty + (f == &AF_M ? AF_M_CAP_Y : AF_S_CAP_Y);
+                am_embolden(x + in + 2, x + w - in - 3, cy - 1, cy + (f == &AF_M ? AF_M_CAP_H : AF_S_CAP_H) + 3, ink == RGB(0, 0, 0));
+            }
+
         }
+
     }
     cv_blit(0, (uint32_t)(AM_PPP_Y + AM_PPP_H * (int32_t)r));
+}
+/* (faders) a fader moved, the wheel bent on a PATCH page: over the knob rows (240 x 41), the strip's view (the faders,
+ * the wheels); gone: the knob rows again */
+static void am_draw_pp_over(void)
+{
+    cv_begin(240, 2 * AM_PPK_H + 1, T_BG);
+    if (apt.fx.show_ms)
+        am_strip_ppfaders();
+    else
+        am_strip_wheels();
+    cv_frame(0, 0, 240, 2 * AM_PPK_H + 1, UX_BANDLN);
+    cv_blit(0, AM_PPK_Y);
 }
 static void am_draw_patch(int all)
 {
     am_card_t now[8];
     uint32_t r, i;
     am_pp_cards(now);
-    {
+    if (apt.fx.show_ms || am.wstrip_ms) {
+        am_draw_pp_over();
+        am_pp_shown_ok &= (uint8_t)~3u;                 /* (the knob rows: drawn again after) */
+    } else {
         for (r = 0; r < 2u; r++) {
             int same = !all && ((am_pp_shown_ok >> r) & 1u);
             for (i = r * 4u; same && i < r * 4u + 4u; i++)
@@ -2653,8 +2745,10 @@ static void am_ui_frame(void)
             am_shown_ok = 0;                            /* (the knob cards: drawn again when back) */
             am_pp_shown_ok = 0;
         }
-        if (d & (AM_D_CARDS | AM_D_BODY | AM_D_PADS))  /* (the pad cards follow the LEDs: AM_D_PADS too) */
+        if (d & (AM_D_CARDS | AM_D_BODY | AM_D_PADS | AM_D_STRIP))   /* (the pad cards follow the LEDs: AM_D_PADS
+                                                         * too; (faders) the strip's view over the knob rows) */
             am_draw_patch((d & AM_D_BODY) != 0);
+
     } else if (d & (AM_D_CARDS | AM_D_BODY)) {
         if (d & AM_D_BODY)
             lcd_fill(0, AM_HEAD_H, 240, AM_STRIP_Y - AM_HEAD_H, T_BG);
