@@ -1,0 +1,13 @@
+{
+  "name": "arbi-midi-ctrl",
+  "version": "2.0.0",
+  "type": "module",
+  "description": "ARBI MIDI Control - SMK-37 Firmware + Device Studio",
+  "scripts": {
+    "test": "node web/test_vdevice.mjs",
+    "test:all": "node web/test_vdevice.mjs && npm run test:firmware-host"
+  },
+  "keywords": ["midi", "smk37", "firmware", "device-studio"],
+  "author": "ARBI",
+  "license": "MIT"
+}
