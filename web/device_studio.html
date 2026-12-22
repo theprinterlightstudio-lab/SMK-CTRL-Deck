@@ -1,0 +1,670 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Device Studio — ARBI MIDI Control</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: #1a1a1a;
+      color: #fff;
+      overflow: hidden;
+    }
+
+    .container {
+      display: flex;
+      height: 100vh;
+      gap: 20px;
+      padding: 20px;
+    }
+
+    /* Left panel: LCD display */
+    .display-panel {
+      flex: 0 0 500px;
+      display: flex;
+      flex-direction: column;
+      gap: 15px;
+      background: #222;
+      border-radius: 8px;
+      padding: 20px;
+    }
+
+    .display-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .display-header h2 {
+      font-size: 18px;
+      font-weight: 600;
+    }
+
+    .mode-toggle {
+      display: flex;
+      gap: 10px;
+      background: #333;
+      border-radius: 6px;
+      padding: 4px;
+    }
+
+    .mode-btn {
+      padding: 8px 16px;
+      border: none;
+      background: transparent;
+      color: #aaa;
+      cursor: pointer;
+      border-radius: 4px;
+      font-size: 13px;
+      font-weight: 500;
+      transition: all 0.2s;
+    }
+
+    .mode-btn.active {
+      background: #0066cc;
+      color: #fff;
+    }
+
+    .mode-btn:hover:not(.active) {
+      color: #fff;
+    }
+
+    /* LCD canvas */
+    #screen-canvas {
+      flex: 1;
+      background: #000;
+      border-radius: 4px;
+      border: 2px solid #444;
+      display: block;
+      max-width: 100%;
+      max-height: 100%;
+      margin: auto;
+      image-rendering: pixelated;
+    }
+
+    .display-controls {
+      display: flex;
+      gap: 10px;
+      border-top: 1px solid #444;
+      padding-top: 15px;
+    }
+
+    .control-btn {
+      flex: 1;
+      padding: 10px;
+      background: #333;
+      border: 1px solid #444;
+      color: #aaa;
+      border-radius: 4px;
+      cursor: pointer;
+      font-size: 13px;
+      transition: all 0.2s;
+    }
+
+    .control-btn:hover {
+      background: #3a3a3a;
+      color: #fff;
+    }
+
+    .control-btn.disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    /* Right panel: State/Info */
+    .info-panel {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+      background: #222;
+      border-radius: 8px;
+      padding: 20px;
+      overflow-y: auto;
+    }
+
+    .info-section {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .info-section h3 {
+      font-size: 14px;
+      font-weight: 600;
+      text-transform: uppercase;
+      color: #0066cc;
+      letter-spacing: 0.5px;
+    }
+
+    .info-item {
+      display: flex;
+      justify-content: space-between;
+      padding: 8px;
+      background: #2a2a2a;
+      border-radius: 4px;
+      font-size: 13px;
+    }
+
+    .info-label {
+      color: #aaa;
+    }
+
+    .info-value {
+      color: #fff;
+      font-weight: 500;
+      font-family: 'Courier New', monospace;
+    }
+
+    /* Battery indicator */
+    .battery-status {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 12px;
+      background: #2a2a2a;
+      border-radius: 4px;
+    }
+
+    .battery-bar {
+      flex: 1;
+      height: 24px;
+      background: #333;
+      border-radius: 3px;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .battery-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #ff3333, #ffaa33, #33ff33);
+      width: 85%;
+      transition: width 0.3s;
+    }
+
+    .battery-text {
+      font-size: 12px;
+      font-weight: 600;
+      min-width: 40px;
+      text-align: right;
+    }
+
+    /* Manifest compatibility */
+    .manifest-panel {
+      border: 1px solid #444;
+      border-radius: 4px;
+      padding: 12px;
+      background: #2a2a2a;
+      font-size: 12px;
+    }
+
+    .manifest-status {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+
+    .status-icon {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: #aaa;
+    }
+
+    .status-icon.compatible {
+      background: #33ff33;
+    }
+
+    .status-icon.warning {
+      background: #ffaa33;
+    }
+
+    .status-icon.error {
+      background: #ff3333;
+    }
+
+    .status-text {
+      color: #aaa;
+      font-size: 12px;
+    }
+
+    /* Knob grid display */
+    .knobs-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px;
+    }
+
+    .knob-card {
+      background: #2a2a2a;
+      border-radius: 4px;
+      padding: 10px;
+      font-size: 12px;
+    }
+
+    .knob-label {
+      color: #aaa;
+      font-weight: 600;
+      margin-bottom: 4px;
+    }
+
+    .knob-value {
+      color: #0066cc;
+      font-weight: 600;
+      margin-bottom: 4px;
+    }
+
+    .knob-ratio {
+      height: 4px;
+      background: #333;
+      border-radius: 2px;
+      overflow: hidden;
+    }
+
+    .knob-ratio-fill {
+      height: 100%;
+      background: #0066cc;
+      transition: width 0.1s;
+    }
+
+    /* Status bar */
+    .status-bar {
+      position: fixed;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      height: 40px;
+      background: #1a1a1a;
+      border-top: 1px solid #444;
+      display: flex;
+      align-items: center;
+      padding: 0 20px;
+      gap: 20px;
+      font-size: 12px;
+      color: #aaa;
+    }
+
+    .status-item {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .status-indicator {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #666;
+    }
+
+    .status-indicator.ready {
+      background: #33ff33;
+    }
+
+    .status-indicator.loading {
+      background: #ffaa33;
+      animation: pulse 1s infinite;
+    }
+
+    .status-indicator.error {
+      background: #ff3333;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.5; }
+    }
+
+    .spacer {
+      flex: 1;
+    }
+
+    /* Responsive */
+    @media (max-width: 1200px) {
+      .container {
+        flex-direction: column;
+      }
+
+      .display-panel {
+        flex: 0 0 auto;
+        max-height: 60vh;
+      }
+
+      .info-panel {
+        flex: 0 0 auto;
+        max-height: 40vh;
+      }
+
+      body {
+        padding-bottom: 40px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <!-- Left: LCD Display -->
+    <div class="display-panel">
+      <div class="display-header">
+        <h2>Device Display</h2>
+        <div class="mode-toggle">
+          <button class="mode-btn active" id="virtual-btn">Virtual</button>
+          <button class="mode-btn" id="firmware-btn">Firmware</button>
+        </div>
+      </div>
+
+      <canvas id="screen-canvas" width="240" height="240"></canvas>
+
+      <div class="display-controls">
+        <button class="control-btn" id="power-btn">Power On</button>
+        <button class="control-btn" id="reset-btn">Reset</button>
+        <button class="control-btn" id="screenshot-btn">Screenshot</button>
+      </div>
+    </div>
+
+    <!-- Right: State & Info -->
+    <div class="info-panel">
+      <!-- Mode Status -->
+      <div class="info-section">
+        <h3>Mode</h3>
+        <div class="info-item">
+          <span class="info-label">Active</span>
+          <span class="info-value" id="mode-display">Virtual</span>
+        </div>
+        <div class="info-item">
+          <span class="info-label">Status</span>
+          <span class="info-value" id="status-display">Ready</span>
+        </div>
+      </div>
+
+      <!-- Device State -->
+      <div class="info-section">
+        <h3>Device State</h3>
+        <div class="info-item">
+          <span class="info-label">Page</span>
+          <span class="info-value" id="page-display">0</span>
+        </div>
+        <div class="info-item">
+          <span class="info-label">Track</span>
+          <span class="info-value" id="track-display">0</span>
+        </div>
+        <div class="info-item">
+          <span class="info-label">Playing</span>
+          <span class="info-value" id="playing-display">No</span>
+        </div>
+        <div class="info-item">
+          <span class="info-label">Frame</span>
+          <span class="info-value" id="frame-display">0</span>
+        </div>
+      </div>
+
+      <!-- Battery -->
+      <div class="info-section">
+        <h3>Battery</h3>
+        <div class="battery-status">
+          <div class="battery-bar">
+            <div class="battery-fill" id="battery-fill"></div>
+          </div>
+          <div class="battery-text" id="battery-text">85%</div>
+        </div>
+        <div class="info-item">
+          <span class="info-label">Charging</span>
+          <span class="info-value" id="charging-display">No</span>
+        </div>
+        <div class="info-item">
+          <span class="info-label">Low</span>
+          <span class="info-value" id="low-display">No</span>
+        </div>
+      </div>
+
+      <!-- Knobs (first 4) -->
+      <div class="info-section">
+        <h3>Knobs</h3>
+        <div class="knobs-grid" id="knobs-grid">
+          <!-- Populated by JS -->
+        </div>
+      </div>
+
+      <!-- Manifest -->
+      <div class="info-section">
+        <h3>Compatibility</h3>
+        <div class="manifest-panel" id="manifest-panel">
+          <div class="manifest-status">
+            <div class="status-icon compatible"></div>
+            <span class="status-text">Not checked</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Status Bar -->
+  <div class="status-bar">
+    <div class="status-item">
+      <div class="status-indicator ready" id="status-indicator"></div>
+      <span id="status-text">Ready</span>
+    </div>
+    <div class="spacer"></div>
+    <div class="status-item" id="performance-stats">
+      Frame: 0 | Load: 0%
+    </div>
+  </div>
+
+  <script type="module">
+    import { VirtualDevice } from './emu/vdevice.js';
+    import { FirmwareHost } from './emu/firmware_host.js';
+    import { Screen } from './emu/screen.js';
+
+    // ===== State =====
+    let currentMode = 'virtual';
+    let device = null;
+    let screen = null;
+    let running = false;
+    let animationId = null;
+    let frameCount = 0;
+
+    // ===== DOM Elements =====
+    const canvas = document.getElementById('screen-canvas');
+    const virtualBtn = document.getElementById('virtual-btn');
+    const firmwareBtn = document.getElementById('firmware-btn');
+    const powerBtn = document.getElementById('power-btn');
+    const resetBtn = document.getElementById('reset-btn');
+    const screenshotBtn = document.getElementById('screenshot-btn');
+
+    const modeDisplay = document.getElementById('mode-display');
+    const statusDisplay = document.getElementById('status-display');
+    const pageDisplay = document.getElementById('page-display');
+    const trackDisplay = document.getElementById('track-display');
+    const playingDisplay = document.getElementById('playing-display');
+    const frameDisplay = document.getElementById('frame-display');
+    const batteryFill = document.getElementById('battery-fill');
+    const batteryText = document.getElementById('battery-text');
+    const chargingDisplay = document.getElementById('charging-display');
+    const lowDisplay = document.getElementById('low-display');
+    const knobsGrid = document.getElementById('knobs-grid');
+
+    const statusIndicator = document.getElementById('status-indicator');
+    const statusText = document.getElementById('status-text');
+    const performanceStats = document.getElementById('performance-stats');
+
+    // ===== Initialize Screen =====
+    function initScreen() {
+      screen = new Screen(canvas);
+      screen.clear();
+    }
+
+    // ===== Initialize Device =====
+    function initVirtualDevice() {
+      device = new VirtualDevice();
+      currentMode = 'virtual';
+      updateModeUI();
+      statusText.textContent = 'Virtual device ready';
+      statusIndicator.className = 'status-indicator ready';
+    }
+
+    // ===== Update Display =====
+    function updateDisplay() {
+      if (!device) return;
+
+      const snap = device.snapshot();
+
+      // Device state
+      pageDisplay.textContent = snap.page;
+      trackDisplay.textContent = snap.track;
+      playingDisplay.textContent = snap.playing ? 'Yes' : 'No';
+      frameDisplay.textContent = snap.frame;
+
+      // Battery
+      const percent = snap.battery.percent;
+      batteryText.textContent = `${percent}%`;
+      batteryFill.style.width = `${percent}%`;
+      chargingDisplay.textContent = snap.battery.isCharging ? 'Yes' : 'No';
+      lowDisplay.textContent = snap.battery.isLow ? 'Yes' : 'No';
+
+      // Knobs
+      updateKnobsDisplay(snap.knobs);
+
+      // Render LCD
+      const fb = device.render();
+      screen.draw(fb);
+
+      frameCount++;
+    }
+
+    function updateKnobsDisplay(knobs) {
+      if (knobsGrid.children.length === 0) {
+        // First time: create cards
+        for (let i = 0; i < 4; i++) {
+          const card = document.createElement('div');
+          card.className = 'knob-card';
+          card.id = `knob-${i}`;
+          knobsGrid.appendChild(card);
+        }
+      }
+
+      // Update values
+      for (let i = 0; i < 4; i++) {
+        const knob = knobs[i];
+        const card = document.getElementById(`knob-${i}`);
+        if (!card) continue;
+
+        card.innerHTML = `
+          <div class="knob-label">${knob.label}</div>
+          <div class="knob-value">${knob.value}${knob.unit}</div>
+          <div class="knob-ratio">
+            <div class="knob-ratio-fill" style="width: ${knob.ratio * 100}%"></div>
+          </div>
+        `;
+      }
+    }
+
+    // ===== Mode Switching =====
+    function switchMode(mode) {
+      if (mode === currentMode) return;
+
+      currentMode = mode;
+      updateModeUI();
+
+      if (mode === 'virtual') {
+        initVirtualDevice();
+        statusDisplay.textContent = 'Virtual Mode';
+      } else {
+        statusDisplay.textContent = 'Firmware Mode (not implemented)';
+        statusIndicator.className = 'status-indicator warning';
+      }
+    }
+
+    function updateModeUI() {
+      virtualBtn.classList.toggle('active', currentMode === 'virtual');
+      firmwareBtn.classList.toggle('active', currentMode === 'firmware');
+      modeDisplay.textContent = currentMode === 'virtual' ? 'Virtual' : 'Firmware';
+    }
+
+    // ===== Input Handling =====
+    document.addEventListener('keydown', (e) => {
+      if (!device || currentMode !== 'virtual') return;
+
+      // Arrow keys: knob 0
+      if (e.key === 'ArrowUp') device.turnKnob(0, 1);
+      if (e.key === 'ArrowDown') device.turnKnob(0, -1);
+
+      // Number keys: buttons
+      const num = parseInt(e.key);
+      if (!isNaN(num) && num >= 0 && num <= 9) {
+        device.pressButton(num);
+      }
+    });
+
+    document.addEventListener('keyup', (e) => {
+      if (!device || currentMode !== 'virtual') return;
+
+      const num = parseInt(e.key);
+      if (!isNaN(num) && num >= 0 && num <= 9) {
+        device.releaseButton(num);
+      }
+    });
+
+    // ===== Animation Loop =====
+    function animate() {
+      if (running && device) {
+        device.tick();
+        updateDisplay();
+      }
+
+      performanceStats.textContent = `Frame: ${frameCount} | Mode: ${currentMode}`;
+
+      animationId = requestAnimationFrame(animate);
+    }
+
+    // ===== Button Handlers =====
+    virtualBtn.addEventListener('click', () => switchMode('virtual'));
+    firmwareBtn.addEventListener('click', () => switchMode('firmware'));
+
+    powerBtn.addEventListener('click', () => {
+      running = !running;
+      powerBtn.textContent = running ? 'Power Off' : 'Power On';
+      powerBtn.style.background = running ? '#0066cc' : '#333';
+    });
+
+    resetBtn.addEventListener('click', () => {
+      running = false;
+      frameCount = 0;
+      initVirtualDevice();
+      updateDisplay();
+      powerBtn.textContent = 'Power On';
+      powerBtn.style.background = '#333';
+    });
+
+    screenshotBtn.addEventListener('click', () => {
+      canvas.toBlob((blob) => {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `device-studio-${Date.now()}.png`;
+        a.click();
+        URL.revokeObjectURL(url);
+      });
+    });
+
+    // ===== Initialization =====
+    initScreen();
+    initVirtualDevice();
+    updateDisplay();
+    animate();
+
+    // Keyboard help
+    console.log('Device Studio Controls:');
+    console.log('  Arrow Up/Down: Knob 0');
+    console.log('  0-9: Buttons');
+    console.log('  Click buttons: Power, Reset, Screenshot');
+  </script>
+</body>
+</html>
