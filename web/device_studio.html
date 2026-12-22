@@ -466,10 +466,14 @@
     // ===== State =====
     let currentMode = 'virtual';
     let device = null;
+    let virtualDevice = null;
+    let firmwareHost = null;
     let screen = null;
     let running = false;
     let animationId = null;
     let frameCount = 0;
+    let wasmLoaded = false;
+    let wasmError = null;
 
     // ===== DOM Elements =====
     const canvas = document.getElementById('screen-canvas');
@@ -503,11 +507,57 @@
 
     // ===== Initialize Device =====
     function initVirtualDevice() {
-      device = new VirtualDevice();
+      virtualDevice = new VirtualDevice();
+      device = virtualDevice;
       currentMode = 'virtual';
       updateModeUI();
       statusText.textContent = 'Virtual device ready';
       statusIndicator.className = 'status-indicator ready';
+    }
+
+    async function initFirmwareDevice() {
+      if (!wasmLoaded) {
+        statusText.textContent = 'WASM not loaded';
+        statusIndicator.className = 'status-indicator error';
+        statusDisplay.textContent = 'Firmware Mode (WASM not found)';
+        return;
+      }
+
+      try {
+        statusText.textContent = 'Loading firmware...';
+        statusIndicator.className = 'status-indicator loading';
+
+        firmwareHost = new FirmwareHost();
+
+        // Fetch WASM binary
+        const response = await fetch('./emu/felucca.wasm');
+        if (!response.ok) {
+          throw new Error(`Failed to fetch WASM: ${response.statusText}`);
+        }
+
+        const wasmBuffer = await response.arrayBuffer();
+
+        // Load firmware
+        await firmwareHost.load(wasmBuffer, {
+          sectors: new Map(),
+          master: new Uint8Array(32)
+        });
+
+        device = firmwareHost;
+        currentMode = 'firmware';
+        updateModeUI();
+
+        statusText.textContent = 'Firmware ready';
+        statusIndicator.className = 'status-indicator ready';
+        statusDisplay.textContent = 'Firmware Mode';
+
+      } catch (err) {
+        wasmError = err.message;
+        statusText.textContent = `Error: ${err.message}`;
+        statusIndicator.className = 'status-indicator error';
+        statusDisplay.textContent = `Firmware Error: ${err.message}`;
+        console.error('Firmware load failed:', err);
+      }
     }
 
     // ===== Update Display =====
@@ -567,18 +617,14 @@
     }
 
     // ===== Mode Switching =====
-    function switchMode(mode) {
+    async function switchMode(mode) {
       if (mode === currentMode) return;
-
-      currentMode = mode;
-      updateModeUI();
 
       if (mode === 'virtual') {
         initVirtualDevice();
         statusDisplay.textContent = 'Virtual Mode';
-      } else {
-        statusDisplay.textContent = 'Firmware Mode (not implemented)';
-        statusIndicator.className = 'status-indicator warning';
+      } else if (mode === 'firmware') {
+        await initFirmwareDevice();
       }
     }
 
@@ -625,8 +671,23 @@
     }
 
     // ===== Button Handlers =====
-    virtualBtn.addEventListener('click', () => switchMode('virtual'));
-    firmwareBtn.addEventListener('click', () => switchMode('firmware'));
+    virtualBtn.addEventListener('click', async () => {
+      running = false;
+      powerBtn.textContent = 'Power On';
+      powerBtn.style.background = '#333';
+      await switchMode('virtual');
+    });
+
+    firmwareBtn.addEventListener('click', async () => {
+      running = false;
+      powerBtn.textContent = 'Power On';
+      powerBtn.style.background = '#333';
+      await switchMode('firmware');
+      // Resume audio context after user gesture
+      if (firmwareHost) {
+        await firmwareHost.resume();
+      }
+    });
 
     powerBtn.addEventListener('click', () => {
       running = !running;
@@ -655,16 +716,42 @@
     });
 
     // ===== Initialization =====
+    async function checkWasm() {
+      try {
+        const response = await fetch('./emu/felucca.wasm', { method: 'HEAD' });
+        wasmLoaded = response.ok;
+        if (wasmLoaded) {
+          console.log('✓ WASM firmware found');
+          firmwareBtn.classList.remove('disabled');
+          firmwareBtn.style.opacity = '1';
+          firmwareBtn.style.cursor = 'pointer';
+        } else {
+          console.warn('⚠ WASM firmware not found');
+          firmwareBtn.classList.add('disabled');
+          firmwareBtn.style.opacity = '0.5';
+          firmwareBtn.style.cursor = 'not-allowed';
+        }
+      } catch (err) {
+        console.warn('⚠ Could not check WASM:', err.message);
+        wasmLoaded = false;
+        firmwareBtn.classList.add('disabled');
+        firmwareBtn.style.opacity = '0.5';
+        firmwareBtn.style.cursor = 'not-allowed';
+      }
+    }
+
     initScreen();
     initVirtualDevice();
     updateDisplay();
     animate();
+    checkWasm();
 
     // Keyboard help
     console.log('Device Studio Controls:');
     console.log('  Arrow Up/Down: Knob 0');
     console.log('  0-9: Buttons');
     console.log('  Click buttons: Power, Reset, Screenshot');
+    console.log('  Mode: Virtual (always ready), Firmware (needs felucca.wasm)');
   </script>
 </body>
 </html>
