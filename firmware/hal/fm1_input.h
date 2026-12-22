@@ -497,8 +497,12 @@ static void fm1__an_take(void)
         uint32_t v = fm1_adc_take();
         if (probing)
             FM1_INPUT_PROBE(fm1_an.col, fm1_an.rowbit, v, (fm1_in.raw[fm1_an.col] >> fm1_an.rowbit) & 1u);
-        else if (fm1_an.rowbit == 1u)
+        else if (fm1_an.rowbit == 1u) {
             fm1_an.batt = (uint16_t)v;             /* (ARBI MPE 1: the battery's slot) */
+            /* Update battery percentage and charging state from new ADC reading */
+            extern void am_battery_on_adc_update(uint16_t);
+            am_battery_on_adc_update((uint16_t)v);
+        }
         else if (fm1_an.rowbit)
             FM1_INPUT_ANALOG(fm1_an.col, fm1_an.rowbit, v, driven);
         else

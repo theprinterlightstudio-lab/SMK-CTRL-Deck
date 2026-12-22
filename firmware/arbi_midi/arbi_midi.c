@@ -127,6 +127,7 @@ _Static_assert(AM_TT_LO == AM_ST_WIN_LO && AM_TT_HI == AM_ST_LO && AM_ST_HI == A
 _Static_assert(AM_PP_LO == AM_PP_WIN_LO && AM_PP_HI == AM_PP_WIN_HI && AM_PS_LO == AM_PS_WIN_LO && AM_PS_HI == AM_PS_WIN_HI,
                "am_patch.c's windows");
 #include "am_ableton.c"          /* DAW MODE's ABLETON PUSH (the remote script SMK_AbletonPush) */
+#include "am_battery.c"          /* Battery management: percentage, charging status */
 #include "am_ui.c"
 #include "am_screen.c"          /* the Deck's SMK SCREEN window: bigscreen.c's pictures over the helper link */
 #include "am_enc.c"              /* the knobs' decoder, every frame (fast turns: no detents lost) */

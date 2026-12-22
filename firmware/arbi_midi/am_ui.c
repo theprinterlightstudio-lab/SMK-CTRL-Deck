@@ -13,6 +13,7 @@
  * Only what changed is drawn (am.dirty; the cards compare what they show). The pads' LEDs: MIDI CTRL lights them dim,
  * a pad held bright; other personalities: dark. */
 #include "ui_font_h.h"                                 /* AF_H 19 px / 700: the FX page name in the header */
+#include "am_battery.h"                                 /* Battery percentage and charging status */
 #define AM_HEAD_H 22
 #define AM_CARD_Y(r) (AM_HEAD_H + 85 * (int32_t)(r))
 #define AM_BODY_H (AM_STRIP_Y - AM_HEAD_H - 2)
@@ -136,6 +137,10 @@ static void am_draw_head(void)
                        lit ? RGB(0, 0, 0) : T_MID, bg);
         }
         cv_text(192 - text_w(&AF_S, "GROUP"), CAP_IN(S, AM_HEAD_H - 1), &AF_S, "GROUP", UX_NAME);
+    } else if (AM_VP() == AM_P_DUMB && am.page == AM_PG_GLOBAL && text_w(&AF_H, n) <= 240 - 12) {
+        cv_text(240 - 6 - text_w(&AF_H, n), CAP_IN(H, AM_HEAD_H - 1), &AF_H, n, UX_NAME);
+    } else if (AM_VP() == AM_P_DUMB && am.page == AM_PG_GLOBAL) {
+        cv_text(240 - 6 - text_w(&AF_M, n), CAP_IN(M, AM_HEAD_H - 1), &AF_M, n, UX_NAME);
     } else {
         cv_text(240 - 6 - text_w(&AF_M, n), CAP_IN(M, AM_HEAD_H - 1), &AF_M, n, UX_NAME);
     }
@@ -160,6 +165,31 @@ static void am_draw_head(void)
     }
     cv_rect(dx, 8, 5, 5, !usb.config ? RGB(70, 70, 70) : tx ? RGB(40, 230, 80) : RGB(20, 90, 30));   /* USB / out */
     cv_rect(dx + 8, 8, 5, 5, rx ? RGB(0, 180, 255) : RGB(20, 50, 80));                               /* MIDI in */
+
+    /* Battery indicator: show percentage and charging status */
+    {
+        extern am_battery_state_t am_battery;
+        char batt_str[8];
+        uint32_t batt_color, len;
+
+        fmt_int(batt_str, (int32_t)am_battery.percent);
+        len = str_len(batt_str);
+        if (len < 7) {
+            batt_str[len] = '%';
+            batt_str[len + 1] = 0;
+        }
+
+        /* Color: red if low, yellow if charging, green if healthy */
+        if (am_battery.is_low)
+            batt_color = RGB(255, 50, 50);      /* red: low battery */
+        else if (am_battery.is_charging)
+            batt_color = RGB(255, 200, 50);     /* yellow: charging */
+        else
+            batt_color = RGB(100, 200, 100);    /* green: healthy */
+
+        cv_text(dx + 16, CAP_IN(S, AM_HEAD_H - 1), &AF_S, batt_str, batt_color);
+    }
+
     cv_rect(0, AM_HEAD_H - 1, 240, 1, UX_BANDLN);
     cv_blit(0, 0);
     am_head_act = (uint8_t)(rx << 1 | tx | (usb.config ? 4u : 0u));
@@ -314,6 +344,16 @@ static void am_draw_cards(int all)
         am_shown[i] = now[i];
         am_shown_ok |= (uint8_t)(1u << i);
     }
+}
+
+/* ---- shared UI state (Phase 1): fill a versioned snapshot of the knob grid ---- */
+void am_ui_state_get(am_ui_state_t *out)
+{
+    if (!out)
+        return;
+    out->version = AM_UI_STATE_VERSION;
+    out->ncards = AM_NCARD;
+    am_pers_cards(out->cards);
 }
 
 /* ---- the fader page: 4 vertical faders, each in its knob colour (K1 red, K2 orange, K3 green, K4 blue). The fill
@@ -497,11 +537,11 @@ static void am_draw_global(void)
             am_grow_text(r[k], l, v, sizeof l);
             if (kind == AM_GR_MODE) {
                 cv_rect(8, 8, 8, 8, BK_COL[b]);
-                cv_text(22, CAP_IN(S, 24), &AF_S, l, RGB(250, 250, 250));
+                cv_text(22, CAP_IN(M, 24), &AF_M, l, RGB(250, 250, 250));
             } else if (kind > AM_GR_STEP) {             /* the Mouse Mode rows */
-                cv_text(22, CAP_IN(S, 24), &AF_S, l, RGB(250, 250, 250));
+                cv_text(22, CAP_IN(M, 24), &AF_M, l, RGB(250, 250, 250));
             } else {
-                cv_text(34, CAP_IN(S, 24), &AF_S, l, T_MID);
+                cv_text(34, CAP_IN(M, 24), &AF_M, l, T_MID);
             }
             cv_text(240 - 12 - text_w(&AF_M, v), CAP_IN(M, 24), &AF_M, v, sel ? UX_NAME : RGB(250, 250, 250));
             cv_rect(0, 23, 240, 1, T_LINE);
@@ -2780,6 +2820,89 @@ static void am_draw_banner(void)
     cv_oy = 0;
 }
 
+/* the controller calibration (GLOBAL, CALIBRATE): the whole screen in steps. Each step asks one position and shows
+ * the raw reading; the result screen shows the values, SEQ REC saves, the knob left retries. Drawn as two 240 x 120
+ * canvases (CV_MAX), only when the reading or the step changes */
+static void am_cal_text(int32_t y, const aafont_t *f, const char *s, uint16_t fg)
+{
+    cv_text_in(0, y - (f == &AF_M ? AF_M_CAP_Y : AF_S_CAP_Y), 240, f, s, fg, T_BG);
+}
+static void am_cal_title(const char *s)
+{
+    const aafont_t *f = text_w(&AF_M, s) <= 228 ? &AF_M : &AF_S;
+    cv_text_in(0, 12 - (f == &AF_M ? AF_M_CAP_Y : AF_S_CAP_Y), 240, f, s, UX_NAME, T_BG);
+}
+static void am_cal_val(int32_t y, const char *label, uint16_t val)
+{
+    char b[24];
+    str_cpy(b, label, sizeof b);
+    fmt_int(b + str_len(b), val);
+    am_cal_text(y, &AF_M, b, RGB(250, 250, 250));
+}
+static void am_cal_paint(void)
+{
+    char b[16];
+    const char *title, *l1, *l2;
+    int32_t raw;
+    cv_rect(0, 0, 240, 240, T_BG);
+    if (am.wcomp) {
+        am_cal_title("WHEEL CALIBRATION");
+        am_cal_text(40, &AF_M, "CALIBRATION COMPLETE", UX_NAME);
+        am_cal_val(68, "BEND LOW: ", am.wc[0]);
+        am_cal_val(88, "BEND CENTRE: ", am.wc[1]);
+        am_cal_val(108, "BEND HIGH: ", am.wc[2]);
+        am_cal_val(128, "MOD LOW: ", am.wc[3]);
+        am_cal_val(148, "MOD HIGH: ", am.wc[4]);
+        am_cal_text(170, &AF_S, "DEADZONE: ENABLED", UX_NAME);
+        am_cal_text(194, &AF_S, "SEQ REC: SAVE", UX_NAME);
+        am_cal_text(212, &AF_S, "KNOB LEFT: RETRY", RGB(250, 250, 250));
+        return;
+    }
+    if (am.wstep == AM_WC_STEP_BEND_CENTRE) {
+        title = "PITCH BEND CALIBRATION"; l1 = "MOVE PITCH BEND"; l2 = "TO CENTRE";
+    } else if (am.wstep == AM_WC_STEP_BEND_LOW) {
+        title = "PITCH BEND CALIBRATION"; l1 = "MOVE PITCH BEND"; l2 = "TO LOWEST";
+    } else if (am.wstep == AM_WC_STEP_BEND_HIGH) {
+        title = "PITCH BEND CALIBRATION"; l1 = "MOVE PITCH BEND"; l2 = "TO HIGHEST";
+    } else if (am.wstep == AM_WC_STEP_MOD_LOW) {
+        title = "MOD WHEEL CALIBRATION"; l1 = "MOVE MOD WHEEL"; l2 = "TO LOWEST";
+    } else if (am.wstep == AM_WC_STEP_MOD_HIGH) {
+        title = "MOD WHEEL CALIBRATION"; l1 = "MOVE MOD WHEEL"; l2 = "TO HIGHEST";
+    } else {
+        return;
+    }
+    am_cal_title(title);
+    str_cpy(b, "STEP ", sizeof b);
+    fmt_int(b + str_len(b), am.wstep <= AM_WC_STEP_BEND_HIGH ? (int32_t)am.wstep : (int32_t)am.wstep - 3);
+    str_cpy(b + str_len(b), am.wstep <= AM_WC_STEP_BEND_HIGH ? " OF 3" : " OF 2", sizeof b - str_len(b));
+    am_cal_text(40, &AF_S, b, T_MID);
+    am_cal_text(66, &AF_M, l1, RGB(250, 250, 250));
+    am_cal_text(90, &AF_M, l2, RGB(250, 250, 250));
+    am_cal_text(122, &AF_S, "POSITION", T_MID);
+    raw = fm1_in.wheel[am.wstep >= AM_WC_STEP_MOD_LOW ? 1 : 0];
+    fmt_int(b, raw);
+    am_big_text(40, 160, 148, 46, b, 3, RGB(255, 255, 255), T_BG);
+    am_cal_text(196, &AF_S, "PRESS SEQ REC TO CAPTURE", UX_NAME);
+    am_cal_text(212, &AF_S, "[ WAITING FOR CAPTURE ]", T_MID);
+    am_cal_text(228, &AF_S, "KNOB LEFT: CANCEL", T_DIM);
+}
+static void am_draw_cal(void)
+{
+    cv_begin(240, 120, T_BG);
+    cv_oy = 0;
+    am_cal_paint();
+    cv_blit(0, 0);
+    cv_begin(240, 120, T_BG);
+    cv_oy = -120;
+    am_cal_paint();
+    cv_blit(0, 120);
+    cv_oy = 0;
+    am_shown_ok = 0;
+    am_pp_shown_ok = 0;
+    am_kg_ok = 0;
+    am_kgp_ok = 0;
+}
+
 static void am_ui_frame(void)
 {
     uint32_t d = am.dirty, act;
@@ -2791,6 +2914,13 @@ static void am_ui_frame(void)
         am.bn_new = 0;
         am_shown_ok = 0;
         am_tshown_ok = 0;
+        if (d & AM_D_PADS)
+            am_draw_pads();
+        return;
+    }
+    if (AM_VP() == AM_P_DUMB && am.page == AM_PG_GLOBAL && am.gtab == AM_GT_CAL && (am.wcap || am.wcomp)) {
+        if (d & (AM_D_BODY | AM_D_CARDS))
+            am_draw_cal();
         if (d & AM_D_PADS)
             am_draw_pads();
         return;

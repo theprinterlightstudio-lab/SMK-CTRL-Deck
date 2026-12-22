@@ -74,7 +74,7 @@ static void am_uboot(const char *why)                   /* the manufacturer's up
 /* ---- inputs -> events ---- */
 static uint64_t am_keys_prev;
 static uint8_t am_fad_prev[4] = {0xFF, 0xFF, 0xFF, 0xFF}, am_modw_prev = 0xFF;
-static int16_t am_bend_prev = 0x7FFF;
+static int16_t am_bend_prev = 0;                        /* (0: a wheel at rest sends nothing at power-on) */
 
 static void am_ev(uint32_t kind, uint32_t id, int32_t val)
 {
@@ -90,12 +90,17 @@ static void am_ev(uint32_t kind, uint32_t id, int32_t val)
  * pitch wheel's rest is its centre (taken at power-on, followed slowly while it rests), each wheel's range grows
  * to what it has reached. Pitch: -8192..8191 with a dead band; mod: 0..127, up (lower raw) = more.
  * (v13) Calibrated on the GLOBAL page's CALIBRATE tab (am_tt.x.wcal): the bend's low / centre / high and the mod's
- * rest / full as measured, the dead band as set; else the automatic way above */
+ * rest / full as measured, the dead band as set; else the automatic way above.
+ * (2.2) No idle traffic: the centre drifts only inside a 2-unit window and no more than 16 units in all; the bend
+ * divisor is never below 32 units (a small move stays a small bend); the mod wheel goes from its rest (0) to what it
+ * reached (127), its way taken from its first move, and either value holds until the reading moves 3 units */
 static void am_wheels(int32_t *bend, int32_t *modw)
 {
-    enum { SPAN0 = 80 };
-    static int32_t pc, plo, phi, mlo, mhi, rest, minit;
-    int32_t p = fm1_in.wheel[0], m = fm1_in.wheel[1], d, b, mw, span;
+    enum { SPAN0 = 80, MOD_HYS = 3, BEND_MINSPAN = 32, DRIFT_WIN = 2, DRIFT_MAX = 16, BEND_HYS = 4 };
+    static int32_t pc, plo, phi, mlo, mhi, rest, minit, drift;
+    static int32_t mrest, mway, mraw = -1, mhold;
+    static int32_t bzone;                               /* (calibrated bend) 0 in the dead zone, +1 / -1 out */
+    int32_t p = fm1_in.wheel[0], m = fm1_in.wheel[1], d, b, mw, div;
     int32_t DEAD = am_tt.x.wdead ? am_tt.x.wdead : (int32_t)AM_XT_DEAD;
     *bend = 0;
     *modw = 0;
@@ -106,32 +111,73 @@ static void am_wheels(int32_t *bend, int32_t *modw)
         plo = p - SPAN0;
         phi = p + SPAN0;
     }
-    if (!minit) { mlo = m; mhi = m; minit = 1; }
+    if (!minit) { mlo = mhi = mrest = m; mway = 0; minit = 1; }
     if (p < plo) plo = p;
     if (p > phi) phi = p;
     if (m < mlo) mlo = m;
     if (m > mhi) mhi = m;
     d = p - pc;
     if (d > -DEAD && d < DEAD) {
-        b = 0;
-        if (++rest > 200) {                             /* resting: the centre follows a slow drift */
-            pc += d > 0 ? 1 : d < 0 ? -1 : 0;
+        b = 0;                                          /* resting: the centre follows a small drift, so far and no
+                                                         * further */
+        if (++rest > 200) {
             rest = 0;
+            if (d <= DRIFT_WIN && d >= -DRIFT_WIN && drift + d <= DRIFT_MAX && drift + d >= -DRIFT_MAX) {
+                pc += d;
+                drift += d;
+            }
         }
     } else {
         rest = 0;
-        b = d > 0 ? (d - DEAD) * 8191 / (phi - pc - DEAD > 1 ? phi - pc - DEAD : 1)
-                  : (d + DEAD) * 8192 / (pc - plo - DEAD > 1 ? pc - plo - DEAD : 1);
+        if (d > 0) {
+            div = phi - pc - DEAD;
+            if (div < BEND_MINSPAN) div = BEND_MINSPAN;
+            b = (d - DEAD) * 8191 / div;
+        } else {
+            div = pc - plo - DEAD;
+            if (div < BEND_MINSPAN) div = BEND_MINSPAN;
+            b = (d + DEAD) * 8192 / div;
+        }
         b = b < -8192 ? -8192 : b > 8191 ? 8191 : b;
     }
-    span = mhi - mlo;
-    if (span < 24) mw = 0;
-    else {
-        int32_t up = mhi - m;                           /* lower raw = up (common) */
-        int32_t dn = m - mlo;                           /* higher raw = up */
-        mw = (up > dn ? up : dn) * 127 / span;
+    if (!mway) {                                        /* the mod wheel's way: its first move from rest */
+        if (m - mrest >= MOD_HYS) mway = 1;             /* (higher raw = up) */
+        else if (mrest - m >= MOD_HYS) mway = -1;       /* (lower raw = up) */
+    }
+    mw = 0;
+    if (mway) {
+        div = mway > 0 ? mhi - mrest : mrest - mlo;     /* (what it reached) */
+        if (div < BEND_MINSPAN) div = BEND_MINSPAN;
+        mw = mway > 0 ? (m - mrest) * 127 / div : (mrest - m) * 127 / div;
+        mw = mw < 0 ? 0 : mw > 127 ? 127 : mw;
     }
     am_wcal_map(p, m, &b, &mw);                         /* (calibrated: as measured) */
+    if ((am_tt.x.wcal & AM_WC_BEND) && am_tt.x.bhi > am_tt.x.bmid && am_tt.x.bmid > am_tt.x.blo) {
+        int32_t db = p - (int32_t)am_tt.x.bmid;         /* (the dead zone: out at dead + 4, back in at dead) */
+        if (!bzone) {
+            if (db >= DEAD + BEND_HYS)
+                bzone = 1;
+            else if (db <= -(DEAD + BEND_HYS))
+                bzone = -1;
+            else
+                b = 0;
+        } else if (bzone > 0) {
+            if (db < DEAD) {
+                bzone = 0;
+                b = 0;
+            }
+        } else if (db > -DEAD) {
+            bzone = 0;
+            b = 0;
+        }
+    } else {
+        bzone = 0;
+    }
+    if (m - mraw >= MOD_HYS || mraw - m >= MOD_HYS) {   /* (holds through sensor noise) */
+        mraw = m;
+        mhold = mw;
+    } else
+        mw = mhold;
     *bend = b;
     *modw = mw < 0 ? 0 : mw > 127 ? 127 : mw;
 }
@@ -306,6 +352,7 @@ static void am_main(void)
     lcd_init();
     am_ui_boot();
     fm1_input_init();
+    am_battery_init();                                  /* battery percentage and charging detection */
     if (flash_ok)                                       /* the factory key / pad velocity curves (USRTRIM, read only) */
         smk_trim_load(fm1_xip_ptr(SMK_TRIM_FLASH));
     am_store_load(flash_ok);                            /* the learned CC numbers (am_store.c), else the defaults */
