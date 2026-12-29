@@ -1,0 +1,29 @@
+{
+  "manifestVersion": 1,
+  "files": {
+    "arbi-midi-smk37-elite.fwsc": {
+      "model": "SMK-37 Elite",
+      "identity": "SMK-37 Elite_900",
+      "build": "c504564f",
+      "built": "2026-12-27 14:07 UTC",
+      "size": 651458,
+      "sha256": "542d688b6b43a69056e0252eee9d9ec7918ef5d118dbfc9aa0d6bcda48279991"
+    },
+    "arbi-midi-smk37-mke.fwsc": {
+      "model": "SMK-37 MKE",
+      "identity": "SMK-37 MKE_900",
+      "build": "c504564f",
+      "built": "2026-12-27 14:07 UTC",
+      "size": 651454,
+      "sha256": "88101751317ee46b19ba220a9fe0ed4e0556c8a6fb09b2376f8120c33c6f72f2"
+    },
+    "arbi-midi-smk37-pro.fwsc": {
+      "model": "SMK-37 Pro",
+      "identity": "SMK-37 Pro_900",
+      "build": "c504564f",
+      "built": "2026-12-27 14:07 UTC",
+      "size": 651454,
+      "sha256": "563070bfc5637f31f6f2038dd6e8d5dd771b828e34e9c0b087ecb7ad7b82499d"
+    }
+  }
+}
